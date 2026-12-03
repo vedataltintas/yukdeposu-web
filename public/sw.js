@@ -1,7 +1,7 @@
-/* ulax Service Worker — offline shell + web push + background sync */
+/* Yükdeposu-web Service Worker — offline shell + web push + background sync */
 /* eslint-disable no-restricted-globals */
 
-const SW_VERSION = 'ulax-sw-v3';
+const SW_VERSION = 'yukdeposu-web-sw-v1';
 const STATIC_CACHE = `${SW_VERSION}-static`;
 const RUNTIME_CACHE = `${SW_VERSION}-runtime`;
 const OFFLINE_URL = '/offline.html';
@@ -33,7 +33,7 @@ self.addEventListener('activate', (event) => {
       const names = await caches.keys();
       await Promise.all(
         names
-          .filter((n) => n.startsWith('ulax-sw-') && !n.startsWith(SW_VERSION))
+          .filter((n) => (n.startsWith('ulax-sw-') || n.startsWith('yukdeposu-web-sw-')) && !n.startsWith(SW_VERSION))
           .map((n) => caches.delete(n)),
       );
       await self.clients.claim();
@@ -107,7 +107,7 @@ self.addEventListener('fetch', (event) => {
 
 // ---- Push notifications ----
 self.addEventListener('push', (event) => {
-  let payload = { title: 'ulax', body: 'Yeni bildirim' };
+  let payload = { title: 'Yükdeposu-web', body: 'Yeni bildirim' };
   try {
     if (event.data) payload = { ...payload, ...event.data.json() };
   } catch {
@@ -120,12 +120,12 @@ self.addEventListener('push', (event) => {
     badge: '/icon-192.png',
     data: { link: payload.link || '/panel', type: payload.type || 'generic' },
     vibrate: [80, 40, 80],
-    tag: payload.tag || payload.type || 'ulax',
+    tag: payload.tag || payload.type || 'yukdeposu-web',
     renotify: true,
     requireInteraction: false,
   };
 
-  event.waitUntil(self.registration.showNotification(payload.title || 'ulax', options));
+  event.waitUntil(self.registration.showNotification(payload.title || 'Yükdeposu-web', options));
 });
 
 self.addEventListener('notificationclick', (event) => {
@@ -152,7 +152,7 @@ self.addEventListener('notificationclick', (event) => {
 // IndexedDB helper
 function openOutbox() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open('ulax-outbox', 1);
+    const req = indexedDB.open('yukdeposu-web-outbox', 1);
     req.onupgradeneeded = () => req.result.createObjectStore('queue', { keyPath: 'id', autoIncrement: true });
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -183,7 +183,7 @@ async function drainOutbox() {
   }
 }
 self.addEventListener('sync', (event) => {
-  if (event.tag === 'ulax-outbox') event.waitUntil(drainOutbox());
+  if (event.tag === 'yukdeposu-web-outbox') event.waitUntil(drainOutbox());
 });
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'DRAIN_OUTBOX') event.waitUntil(drainOutbox());

@@ -1,6 +1,6 @@
 {
-  "name": "ulax — Lojistik Platformu",
-  "short_name": "ulax",
+  "name": "Yükdeposu-web — Lojistik Platformu",
+  "short_name": "Yükdeposu-web",
   "description": "Yük sahipleri ve taşıyıcıları buluşturan lojistik platformu.",
   "start_url": "/panel",
   "scope": "/",

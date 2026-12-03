@@ -31,8 +31,8 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     document.documentElement.lang = lang;
     document.title =
       lang === 'en'
-        ? "YÜK DEPOSU — Turkey's Trusted Logistics Platform"
-        : "YÜK DEPOSU — Türkiye'nin Güvenilir Lojistik Platformu";
+        ? "Yükdeposu-web — Turkey's Trusted Logistics Platform"
+        : "Yükdeposu-web — Türkiye'nin Güvenilir Lojistik Platformu";
   }, [lang]);
 
   const setLang = useCallback((next: AppLanguage) => {
