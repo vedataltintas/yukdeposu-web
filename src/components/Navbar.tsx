@@ -1,133 +1,262 @@
-import { Link, useNavigate } from "@tanstack/react-router";
-import { Truck, Package, MapPin, LogOut, LayoutGrid, PlusCircle, FileBox, Inbox, Shield, FileSignature } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Logo } from "@/components/Logo";
-import { useAuth } from "@/hooks/useAuth";
-import { useEffect } from "react";
-import { supabase } from "@/integrations/supabase/client";
-import { toast } from "sonner";
-import { PushToggle } from "@/components/PushToggle";
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Truck,
+  Package,
+  MapPin,
+  LogOut,
+  LayoutGrid,
+  PlusCircle,
+  FileBox,
+  Inbox,
+  Shield,
+  FileSignature,
+  Bell,
+} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Logo } from '@/components/Logo';
+import { useAuth } from '@/hooks/useAuth';
+import { useLanguage } from '@/hooks/useLanguage';
+import { apiFetch } from '@/lib/api';
 
-
+interface NotificationResponse {
+  unreadCount: number;
+  items: Array<{
+    id: string;
+    title: string;
+    body: string;
+    link: string | null;
+    isRead: number;
+    createdAt: string;
+  }>;
+}
 
 export function Navbar() {
   const { user, role, fullName, signOut } = useAuth();
+  const { lang, setLang, t } = useLanguage();
   const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [notifOpen, setNotifOpen] = useState(false);
 
-  useEffect(() => {
-    if (!user) return;
-    const ch = supabase
-      .channel(`notifications-${user.id}`)
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${user.id}` },
-        (payload) => {
-          const n = payload.new as { title: string; body: string | null; link: string | null };
-          toast(n.title, {
-            description: n.body ?? undefined,
-            action: n.link
-              ? {
-                  label: "Aç",
-                  onClick: () => {
-                    const hashIdx = n.link!.indexOf("#");
-                    const path = hashIdx >= 0 ? n.link!.slice(0, hashIdx) : n.link!;
-                    const hash = hashIdx >= 0 ? n.link!.slice(hashIdx + 1) : undefined;
-                    const requestId = path.split("/").pop();
-                    if (!requestId) return;
-                    navigate({ to: "/pazarlik/$id", params: { id: requestId }, hash });
-                  },
-                }
-              : undefined,
-          });
-        }
-      )
-      .subscribe();
-    return () => { supabase.removeChannel(ch); };
-  }, [user]);
+  const { data: notifData } = useQuery({
+    queryKey: ['notifications'],
+    queryFn: () => apiFetch<NotificationResponse>('/api/notifications'),
+    enabled: !!user,
+    refetchInterval: 30000,
+  });
 
+  const handleOpenNotif = async (id: string, link: string | null) => {
+    try {
+      await apiFetch('/api/notifications/read', {
+        method: 'POST',
+        body: JSON.stringify({ id }),
+      });
+      qc.invalidateQueries({ queryKey: ['notifications'] });
+    } catch {
+      // ignore
+    }
+    setNotifOpen(false);
+    navigate(link || '/panel');
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      await apiFetch('/api/notifications/read', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      qc.invalidateQueries({ queryKey: ['notifications'] });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut();
+    navigate('/');
+  };
 
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-border bg-card/80 backdrop-blur-md">
-      <div className="container mx-auto flex h-16 items-center justify-between px-4">
-        <Link to="/" className="flex items-center gap-2">
-          <div className="gradient-brand flex h-9 w-9 items-center justify-center rounded-lg shadow-brand">
-            <Truck className="h-5 w-5 text-brand-foreground" />
-          </div>
+    <header className="sticky top-0 z-40 w-full border-b border-border bg-card/85 backdrop-blur-md">
+      <div className="container mx-auto flex h-16 items-center justify-between gap-4 px-4">
+        <Link to="/" className="flex items-center gap-2 shrink-0 whitespace-nowrap">
           <Logo className="text-xl font-bold tracking-tight" />
         </Link>
 
-
-        <nav className="hidden items-center gap-1 md:flex">
+        <nav className="hidden items-center gap-1 md:flex overflow-x-auto">
           {user && (
             <>
-              <Button variant="ghost" size="sm" asChild>
-                <Link to="/panel"><LayoutGrid className="h-4 w-4" /> Panel</Link>
+              <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                <Link to="/panel">
+                  <LayoutGrid className="h-4 w-4" /> {t('Panel', 'Dashboard')}
+                </Link>
               </Button>
-              <Button variant="ghost" size="sm" asChild>
-                <Link to="/talepler"><Package className="h-4 w-4" /> Talepler</Link>
+              <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                <Link to="/talepler">
+                  <Package className="h-4 w-4" /> {t('Talepler', 'Loads')}
+                </Link>
               </Button>
-              {role === "musteri" && (
+              {(role === 'musteri' || role === 'admin') && (
                 <>
-                  <Button variant="ghost" size="sm" asChild>
-                    <Link to="/yeni-ilan"><PlusCircle className="h-4 w-4" /> Yük Oluştur</Link>
+                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                    <Link to="/yeni-ilan">
+                      <PlusCircle className="h-4 w-4" /> {t('Yük Oluştur', 'Post Load')}
+                    </Link>
                   </Button>
-                  <Button variant="ghost" size="sm" asChild>
-                    <Link to="/ilanlarim"><FileBox className="h-4 w-4" /> İlanlarım</Link>
-                  </Button>
-                  <Button variant="ghost" size="sm" asChild>
-                    <Link to="/gelen-teklifler"><Inbox className="h-4 w-4" /> Gelen Teklifler</Link>
-                  </Button>
-                  <Button variant="ghost" size="sm" asChild>
-                    <Link to="/sozlesmeler"><FileSignature className="h-4 w-4" /> Sözleşmeler</Link>
+                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                    <Link to="/gelen-teklifler">
+                      <Inbox className="h-4 w-4" /> {t('Gelen Teklifler', 'Incoming Offers')}
+                    </Link>
                   </Button>
                 </>
               )}
-              {role === "tasiyici" && (
+              {(role === 'tasiyici' || role === 'admin') && (
                 <>
-                  <Button variant="ghost" size="sm" asChild>
-                    <Link to="/tasiyici"><LayoutGrid className="h-4 w-4" /> Taşıyıcı Kartım</Link>
+                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                    <Link to="/tasiyici">
+                      <Truck className="h-4 w-4" /> {t('Filom', 'My Fleet')}
+                    </Link>
                   </Button>
-                  <Button variant="ghost" size="sm" asChild>
-                    <Link to="/tekliflerim"><FileBox className="h-4 w-4" /> Tekliflerim</Link>
+                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                    <Link to="/tekliflerim">
+                      <FileBox className="h-4 w-4" /> {t('Tekliflerim', 'My Offers')}
+                    </Link>
                   </Button>
-                  <Button variant="ghost" size="sm" asChild>
-                    <Link to="/konum"><MapPin className="h-4 w-4" /> Konum Paylaş</Link>
-                  </Button>
-                  <Button variant="ghost" size="sm" asChild>
-                    <Link to="/sozlesmeler"><FileSignature className="h-4 w-4" /> Sözleşmeler</Link>
+                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                    <Link to="/konum">
+                      <MapPin className="h-4 w-4" /> {t('Konum Paylaş', 'Share Location')}
+                    </Link>
                   </Button>
                 </>
               )}
-              {role === "admin" && (
-                <Button variant="ghost" size="sm" asChild>
-                  <Link to="/admin"><Shield className="h-4 w-4" /> Admin</Link>
+              <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                <Link to="/sozlesmeler">
+                  <FileSignature className="h-4 w-4" /> {t('Sözleşmeler', 'Contracts')}
+                </Link>
+              </Button>
+              {role === 'admin' && (
+                <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                  <Link to="/admin">
+                    <Shield className="h-4 w-4" /> {t('Yönetim Paneli', 'Admin Panel')}
+                  </Link>
                 </Button>
               )}
             </>
           )}
         </nav>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5 shrink-0">
+          {/* Language Switcher */}
+          <div
+            role="group"
+            aria-label={t('Dil seçimi', 'Language selector')}
+            className="flex items-center rounded-lg border border-border bg-muted/60 p-0.5 text-xs shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => setLang('tr')}
+              className={`rounded-md px-2 py-1 font-semibold whitespace-nowrap transition-colors ${
+                lang === 'tr'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              TR
+            </button>
+            <button
+              type="button"
+              onClick={() => setLang('en')}
+              className={`rounded-md px-2 py-1 font-semibold whitespace-nowrap transition-colors ${
+                lang === 'en'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              EN
+            </button>
+          </div>
+
           {user ? (
             <>
-              <PushToggle />
-              <span className="hidden text-sm text-muted-foreground md:inline">
+              <div className="relative">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t('Bildirimler', 'Notifications')}
+                  onClick={() => setNotifOpen((o) => !o)}
+                >
+                  <Bell className="h-4 w-4" />
+                  {(notifData?.unreadCount ?? 0) > 0 && (
+                    <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground tabular-nums">
+                      {notifData?.unreadCount}
+                    </span>
+                  )}
+                </Button>
+
+                {notifOpen && (
+                  <div className="absolute right-0 mt-2 w-80 rounded-xl border border-border bg-card p-3 shadow-lg z-50 space-y-2">
+                    <div className="flex items-center justify-between border-b pb-2">
+                      <span className="text-xs font-semibold">
+                        {t('Bildirimler', 'Notifications')}
+                      </span>
+                      {(notifData?.unreadCount ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleMarkAllRead}
+                          className="text-[11px] font-medium text-primary hover:underline"
+                        >
+                          {t('Tümünü Okundu İşaretle', 'Mark All Read')}
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-72 space-y-1.5 overflow-y-auto">
+                      {(notifData?.items ?? []).length === 0 ? (
+                        <p className="py-6 text-center text-xs text-muted-foreground">
+                          {t('Henüz bildiriminiz yok.', 'No notifications yet.')}
+                        </p>
+                      ) : (
+                        notifData?.items.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => handleOpenNotif(n.id, n.link)}
+                            className={`w-full rounded-lg p-2.5 text-left text-xs transition-colors ${
+                              n.isRead === 0 ? 'bg-primary/5 hover:bg-primary/10' : 'hover:bg-muted'
+                            }`}
+                          >
+                            <div className="font-semibold text-foreground">{n.title}</div>
+                            <div className="mt-0.5 text-muted-foreground">{n.body}</div>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <span className="hidden text-xs text-muted-foreground lg:inline whitespace-nowrap">
                 {fullName || user.email}
-                {role && <span className="ml-2 rounded-full bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground">{role === "musteri" ? "Müşteri" : role === "tasiyici" ? "Taşıyıcı" : "Admin"}</span>}
+                {role && (
+                  <span className="ml-1.5 font-medium text-foreground">
+                    ·{' '}
+                    {role === 'musteri'
+                      ? t('Müşteri', 'Customer')
+                      : role === 'tasiyici'
+                      ? t('Taşıyıcı', 'Carrier')
+                      : t('Yönetici', 'Admin')}
+                  </span>
+                )}
               </span>
-              <Button variant="outline" size="sm" onClick={() => signOut()}>
-                <LogOut className="h-4 w-4" /> Çıkış
+              <Button variant="outline" size="sm" className="whitespace-nowrap shrink-0" onClick={handleSignOut}>
+                <LogOut className="h-4 w-4" /> {t('Çıkış', 'Sign Out')}
               </Button>
             </>
           ) : (
-            <>
-              <Button variant="ghost" size="sm" asChild>
-                <Link to="/auth">Giriş</Link>
-              </Button>
-              <Button variant="hero" size="sm" asChild>
-                <Link to="/auth" search={{ mode: "register" }}>Kayıt Ol</Link>
-              </Button>
-            </>
+            <Button variant="hero" size="sm" className="whitespace-nowrap shrink-0" asChild>
+              <Link to="/auth">{t('Giriş Yap', 'Sign In')}</Link>
+            </Button>
           )}
         </div>
       </div>

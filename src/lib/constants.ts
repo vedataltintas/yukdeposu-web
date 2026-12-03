@@ -1,29 +1,60 @@
+import type { AppLanguage } from '@/hooks/useLanguage';
+
 export const VEHICLE_TYPES = [
-  { value: "panelvan", label: "Panelvan" },
-  { value: "kamyonet", label: "Kamyonet" },
-  { value: "kamyon_kucuk", label: "Küçük Kamyon (3.5 t)" },
-  { value: "kamyon_orta", label: "Orta Kamyon (7.5 t)" },
-  { value: "kamyon_buyuk", label: "Büyük Kamyon (15 t)" },
-  { value: "tir", label: "TIR" },
-  { value: "soguk_zincir", label: "Soğuk Zincir" },
-  { value: "acik_kasa", label: "Açık Kasa" },
-  { value: "pickup", label: "Pickup" },
+  { value: 'minibus', label: 'Minibüs', labelEn: 'Minibus' },
+  { value: 'kamyonet', label: 'Kamyonet', labelEn: 'Pickup Van' },
+  { value: 'kamyon_kucuk', label: 'Kamyon (3.5 t)', labelEn: 'Light Truck (3.5 t)' },
+  { value: 'kamyon_orta', label: 'Kamyon (7.5 t)', labelEn: 'Medium Truck (7.5 t)' },
+  { value: 'kamyon_buyuk', label: 'Kamyon (15 t)', labelEn: 'Heavy Truck (15 t)' },
+  { value: 'panelvan', label: 'Panelvan', labelEn: 'Panel Van' },
+  { value: 'tir', label: 'TIR', labelEn: 'Semi-Truck (TIR)' },
+  { value: 'soguk_zincir', label: 'Soğuk Zincir', labelEn: 'Cold Chain' },
+  { value: 'acik_kasa', label: 'Açık Kasa', labelEn: 'Flatbed' },
+  { value: 'pickup', label: 'Pickup', labelEn: 'Pickup' },
 ] as const;
 
-export const vehicleLabel = (value: string) =>
-  VEHICLE_TYPES.find((v) => v.value === value)?.label ?? value;
+export const vehicleLabel = (value: string, lang: AppLanguage = 'tr') => {
+  const found = VEHICLE_TYPES.find((v) => v.value === value);
+  if (!found) return value;
+  return lang === 'en' ? found.labelEn : found.label;
+};
 
 export const STATUS_LABEL: Record<string, string> = {
-  open: "Açık",
-  assigned: "Atandı",
-  in_transit: "Yolda",
-  completed: "Tamamlandı",
-  cancelled: "İptal",
+  open: 'Açık',
+  assigned: 'Atandı',
+  in_transit: 'Yolda',
+  completed: 'Tamamlandı',
+  cancelled: 'İptal',
 };
 
-export const OFFER_STATUS_LABEL: Record<string, string> = {
-  pending: "Beklemede",
-  accepted: "Kabul Edildi",
-  rejected: "Reddedildi",
-  withdrawn: "Geri Çekildi",
+export const STATUS_LABEL_EN: Record<string, string> = {
+  open: 'Open',
+  assigned: 'Assigned',
+  in_transit: 'In Transit',
+  completed: 'Completed',
+  cancelled: 'Cancelled',
 };
+
+export const statusLabel = (value: string, lang: AppLanguage = 'tr') =>
+  lang === 'en'
+    ? STATUS_LABEL_EN[value] ?? value
+    : STATUS_LABEL[value] ?? value;
+
+export const OFFER_STATUS_LABEL: Record<string, string> = {
+  pending: 'Beklemede',
+  accepted: 'Kabul Edildi',
+  rejected: 'Reddedildi',
+  withdrawn: 'Geri Çekildi',
+};
+
+export const OFFER_STATUS_LABEL_EN: Record<string, string> = {
+  pending: 'Pending',
+  accepted: 'Accepted',
+  rejected: 'Rejected',
+  withdrawn: 'Withdrawn',
+};
+
+export const offerStatusLabel = (value: string, lang: AppLanguage = 'tr') =>
+  lang === 'en'
+    ? OFFER_STATUS_LABEL_EN[value] ?? value
+    : OFFER_STATUS_LABEL[value] ?? value;

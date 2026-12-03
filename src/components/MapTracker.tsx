@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { AlertCircle, RefreshCw, MapPin } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useLanguage } from "@/hooks/useLanguage";
 
 interface MarkerInput {
   lat: number;
@@ -18,6 +19,7 @@ export function MapTracker({
   center?: [number, number];
   className?: string;
 }) {
+  const { t } = useLanguage();
   const [hasError, setHasError] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [retryKey, setRetryKey] = useState(0);
@@ -59,14 +61,19 @@ export function MapTracker({
           <AlertCircle className="h-8 w-8 text-destructive" />
         </div>
         <div className="space-y-1">
-          <h3 className="text-lg font-semibold">Harita yüklenemedi</h3>
+          <h3 className="text-lg font-semibold">
+            {t("Harita yüklenemedi", "Map failed to load")}
+          </h3>
           <p className="max-w-sm text-sm text-muted-foreground">
-            Harita servisine şu an ulaşılamıyor. İnternet bağlantınızı kontrol edin veya daha sonra tekrar deneyin.
+            {t(
+              "Harita servisine şu an ulaşılamıyor. İnternet bağlantınızı kontrol edin veya daha sonra tekrar deneyin.",
+              "The map service is currently unavailable. Please check your connection and try again."
+            )}
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={handleRetry}>
           <RefreshCw className="mr-2 h-4 w-4" />
-          Tekrar dene
+          {t("Tekrar dene", "Retry")}
         </Button>
       </div>
     );
@@ -77,12 +84,14 @@ export function MapTracker({
       {isLoading && (
         <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-muted/30">
           <MapPin className="h-8 w-8 animate-bounce text-primary" />
-          <span className="text-sm text-muted-foreground">Harita yükleniyor…</span>
+          <span className="text-sm text-muted-foreground">
+            {t("Harita yükleniyor…", "Loading map…")}
+          </span>
         </div>
       )}
       <iframe
         key={retryKey}
-        title="Canlı konum haritası"
+        title={t("Canlı konum haritası", "Live location map")}
         src={src}
         className="h-full min-h-[320px] w-full rounded-lg"
         loading="lazy"
@@ -99,4 +108,3 @@ export function MapTracker({
     </div>
   );
 }
-
