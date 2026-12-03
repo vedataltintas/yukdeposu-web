@@ -1,0 +1,13 @@
+node_modules
+dist
+dist-ssr
+.git
+.gitignore
+.aistudio
+.env
+.env.*
+!.env.example
+android
+*.log
+npm-debug.log*
+.DS_Store
