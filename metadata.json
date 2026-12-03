@@ -1,0 +1,6 @@
+{
+  "name": "RepoBaşlat",
+  "description": "GitHub depolarından veya yerel dosyalardan hazır dosyaları yükleyerek yeni bir web projesi başlatın, düzenleyin, önizleyin ve ZIP olarak indirin.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

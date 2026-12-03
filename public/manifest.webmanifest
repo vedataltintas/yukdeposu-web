@@ -1,0 +1,74 @@
+{
+  "name": "ulax — Lojistik Platformu",
+  "short_name": "ulax",
+  "description": "Yük sahipleri ve taşıyıcıları buluşturan lojistik platformu.",
+  "start_url": "/panel",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B1F3A",
+  "theme_color": "#1E3A8A",
+  "lang": "tr",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Panel",
+      "short_name": "Panel",
+      "description": "Kontrol paneline git",
+      "url": "/panel",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Yeni Yük Oluştur",
+      "short_name": "Yeni Yük",
+      "description": "Hızlıca yeni ilan oluştur",
+      "url": "/yeni-ilan",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Talepler",
+      "short_name": "Talepler",
+      "description": "Açık taşıma taleplerini gör",
+      "url": "/talepler",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "İlanlarım",
+      "short_name": "İlanlarım",
+      "description": "Kendi ilanlarını yönet",
+      "url": "/ilanlarim",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Gelen Teklifler",
+      "short_name": "Teklifler",
+      "description": "İlanına gelen teklifler",
+      "url": "/gelen-teklifler",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Tekliflerim",
+      "short_name": "Tekliflerim",
+      "description": "Verdiğin teklifleri gör",
+      "url": "/tekliflerim",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Sözleşmeler",
+      "short_name": "Sözleşme",
+      "description": "Sözleşmeleri yönet",
+      "url": "/sozlesmeler",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Konum Paylaş",
+      "short_name": "Konum",
+      "description": "Canlı konum paylaşımı",
+      "url": "/konum",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}

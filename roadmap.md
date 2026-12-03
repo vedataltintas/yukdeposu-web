@@ -1,0 +1,2 @@
+- [ ] Brevo bağlantısı ve lead e-posta doğrulaması (bağlantı kartı iptal edildi)
+- [x] İş sohbeti: müşteri+taşıyıcı+asistan, onaylı işlemler
