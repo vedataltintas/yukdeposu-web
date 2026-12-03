@@ -15,7 +15,7 @@ import {
 import { apiFetch } from '@/lib/api';
 import { auth, googleAuthProvider } from '@/lib/firebase';
 
-export type AppRole = 'musteri' | 'tasiyici' | 'admin';
+export type AppRole = 'musteri' | 'tasiyici' | 'surucu' | 'admin';
 export type AdminDepartment = string;
 
 export interface DbUserProfile {

@@ -59,7 +59,7 @@ export function DashboardPage() {
   const [taxNo, setTaxNo] = useState('');
   const [taxOffice, setTaxOffice] = useState('');
   const [address, setAddress] = useState('');
-  const [selectedRole, setSelectedRole] = useState<'musteri' | 'tasiyici'>('musteri');
+  const [selectedRole, setSelectedRole] = useState<'musteri' | 'tasiyici' | 'surucu'>('musteri');
   const [saving, setSaving] = useState(false);
 
   const { data: summary } = useQuery({
@@ -76,7 +76,7 @@ export function DashboardPage() {
     setTaxNo(dbUser.taxNo ?? '');
     setTaxOffice(dbUser.taxOffice ?? '');
     setAddress(dbUser.address ?? '');
-    if (dbUser.role === 'musteri' || dbUser.role === 'tasiyici') {
+    if (dbUser.role === 'musteri' || dbUser.role === 'tasiyici' || dbUser.role === 'surucu') {
       setSelectedRole(dbUser.role);
     }
   }, [dbUser]);
@@ -162,6 +162,8 @@ export function DashboardPage() {
                 ? t('Sistem Yöneticisi', 'System Admin')
                 : role === 'tasiyici'
                 ? t('Taşıyıcı', 'Carrier')
+                : role === 'surucu'
+                ? t('Sürücü', 'Driver')
                 : t('Müşteri', 'Customer')}
             </span>
           </p>
@@ -187,10 +189,11 @@ export function DashboardPage() {
               <Truck className="h-4 w-4" /> {t('Tüm Talepler', 'All Loads')}
             </Link>
           </Button>
-          {(role === 'tasiyici' || role === 'admin') && (
+          {(role === 'tasiyici' || role === 'surucu' || role === 'admin') && (
             <Button variant="outline" asChild>
               <Link to="/tasiyici">
-                <Truck className="h-4 w-4" /> {t('Filo & Görevler', 'Fleet & Jobs')}
+                <Truck className="h-4 w-4" />{' '}
+                {role === 'surucu' ? t('Sürücü Görevlerim', 'My Driver Jobs') : t('Filo & Görevler', 'Fleet & Jobs')}
               </Link>
             </Button>
           )}
@@ -296,7 +299,7 @@ export function DashboardPage() {
                 {role !== 'admin' && (
                   <div className="space-y-1.5">
                     <Label>{t('Hesap Rolü', 'Account Role')}</Label>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid gap-2.5 sm:grid-cols-3">
                       <button
                         type="button"
                         onClick={() => setSelectedRole('musteri')}
@@ -317,7 +320,18 @@ export function DashboardPage() {
                             : 'border-border hover:bg-muted'
                         }`}
                       >
-                        {t('Taşıyıcı (Lojistik / Nakliye)', 'Carrier (Logistics)')}
+                        {t('Taşıyıcı (Lojistik)', 'Carrier (Logistics)')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRole('surucu')}
+                        className={`rounded-lg border p-3 text-left text-sm transition-colors ${
+                          selectedRole === 'surucu'
+                            ? 'border-primary bg-primary/5 font-semibold text-primary'
+                            : 'border-border hover:bg-muted'
+                        }`}
+                      >
+                        {t('Sürücü (Şoför)', 'Driver')}
                       </button>
                     </div>
                   </div>

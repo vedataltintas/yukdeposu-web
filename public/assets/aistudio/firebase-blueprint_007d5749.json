@@ -1,0 +1,346 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile containing PII and role.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "email": { "type": "string", "format": "email" },
+        "role": { "type": "string", "enum": ["musteri", "tasiyici", "admin"] },
+        "fullName": { "type": "string" },
+        "phone": { "type": "string" },
+        "companyName": { "type": "string" },
+        "taxNo": { "type": "string" },
+        "taxOffice": { "type": "string" },
+        "address": { "type": "string" },
+        "department": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client submits FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Client submits FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "email", "role", "fullName", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Non-PII public display directory entry for marketplace participants.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "companyName": { "type": "string" },
+        "role": { "type": "string", "enum": ["musteri", "tasiyici", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin allowlist record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "createdAt"]
+    },
+    "LoadRequest": {
+      "title": "LoadRequest",
+      "description": "Freight listing and shipment lifecycle record.",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "assignedCarrierId": { "type": "string" },
+        "assignedCarrierName": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "weightKg": { "type": "number" },
+        "lengthCm": { "type": "number" },
+        "widthCm": { "type": "number" },
+        "heightCm": { "type": "number" },
+        "vehicleType": { "type": "string" },
+        "pickupAddress": { "type": "string" },
+        "deliveryAddress": { "type": "string" },
+        "pickupLat": { "type": "number" },
+        "pickupLng": { "type": "number" },
+        "deliveryLat": { "type": "number" },
+        "deliveryLng": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "assigned", "in_transit", "completed", "cancelled"] },
+        "recipientName": { "type": "string" },
+        "recipientPhone": { "type": "string" },
+        "recipientRole": { "type": "string" },
+        "deliveredAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "customerName", "title", "weightKg", "vehicleType", "pickupAddress", "deliveryAddress", "status", "createdAt", "updatedAt"]
+    },
+    "Offer": {
+      "title": "Offer",
+      "description": "Carrier bid for a load request.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "carrierId": { "type": "string" },
+        "carrierName": { "type": "string" },
+        "price": { "type": "number" },
+        "message": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected", "withdrawn"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "customerId", "carrierId", "carrierName", "price", "status", "createdAt", "updatedAt"]
+    },
+    "Contract": {
+      "title": "Contract",
+      "description": "Digital freight agreement between customer and carrier.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "offerId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "carrierId": { "type": "string" },
+        "price": { "type": "number" },
+        "content": { "type": "string" },
+        "customerApprovedAt": { "type": "string", "format": "date-time" },
+        "carrierApprovedAt": { "type": "string", "format": "date-time" },
+        "fullySignedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "offerId", "customerId", "carrierId", "price", "content", "createdAt", "updatedAt"]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Carrier fleet vehicle specification.",
+      "type": "object",
+      "properties": {
+        "carrierId": { "type": "string" },
+        "plate": { "type": "string" },
+        "brandModel": { "type": "string" },
+        "loadLengthCm": { "type": "number" },
+        "loadWidthCm": { "type": "number" },
+        "loadHeightCm": { "type": "number" },
+        "loadCapacityKg": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["carrierId", "plate", "createdAt", "updatedAt"]
+    },
+    "Driver": {
+      "title": "Driver",
+      "description": "Carrier driver record.",
+      "type": "object",
+      "properties": {
+        "carrierId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "phone": { "type": "string" },
+        "licenseNo": { "type": "string" },
+        "licenseImageUri": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["carrierId", "fullName", "createdAt", "updatedAt"]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Vehicle and driver assignment to a load request.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "carrierId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "driverId": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "carrierId", "createdAt", "updatedAt"]
+    },
+    "LiveLocation": {
+      "title": "LiveLocation",
+      "description": "Carrier live GPS telemetry visible to assigned customers and admins.",
+      "type": "object",
+      "properties": {
+        "carrierId": { "type": "string" },
+        "carrierName": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "speedKmh": { "type": "number" },
+        "heading": { "type": "number" },
+        "activeCustomerIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["carrierId", "carrierName", "latitude", "longitude", "activeCustomerIds", "createdAt", "updatedAt"]
+    },
+    "JobMessage": {
+      "title": "JobMessage",
+      "description": "Job chat message and confirmation-gated assistant action card.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "participantIds": { "type": "array" },
+        "kind": { "type": "string", "enum": ["user", "agent", "action"] },
+        "content": { "type": "string" },
+        "actionType": { "type": "string" },
+        "actionParam1": { "type": "string" },
+        "actionParam2": { "type": "string" },
+        "actionStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "actionFor": { "type": "string" },
+        "resolvedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "participantIds", "kind", "content", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Automated or manual shipment invoice.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "carrierId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "amount": { "type": "number" },
+        "source": { "type": "string", "enum": ["auto", "manual"] },
+        "notes": { "type": "string" },
+        "issuedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["amount", "source", "issuedAt", "createdAt"]
+    },
+    "AdminLedger": {
+      "title": "AdminLedger",
+      "description": "Platform commission ledger entry.",
+      "type": "object",
+      "properties": {
+        "invoiceId": { "type": "string" },
+        "requestId": { "type": "string" },
+        "carrierId": { "type": "string" },
+        "amount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["amount", "createdAt"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Inbound contact or corporate quote request.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "message": { "type": "string" },
+        "status": { "type": "string", "enum": ["yeni", "arandi", "teklif_verildi", "kapandi"] },
+        "notes": { "type": "string" },
+        "source": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fullName", "status", "source", "createdAt", "updatedAt"]
+    },
+    "RoleAudit": {
+      "title": "RoleAudit",
+      "description": "Audit log of role grants and updates.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "action": { "type": "string" },
+        "role": { "type": "string", "enum": ["musteri", "tasiyici", "admin"] },
+        "changedBy": { "type": "string" },
+        "changedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "action", "role", "changedBy", "changedAt", "createdAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "User-scoped notification item.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "linkRoute": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "senderId", "title", "read", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles isolated by UID and admin."
+    },
+    "/public_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Non-PII display names and roles for signed-in marketplace users."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin allowlist documents."
+    },
+    "/load_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/LoadRequest" },
+      "description": "Load listings and shipment statuses."
+    },
+    "/load_requests/{requestId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/JobMessage" },
+      "description": "Job chat messages and confirmation-gated assistant actions."
+    },
+    "/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/Offer" },
+      "description": "Carrier bids scoped to carrier, load customer, and admin."
+    },
+    "/contracts/{contractId}": {
+      "schema": { "$ref": "#/entities/Contract" },
+      "description": "Digital transport agreements scoped to parties and admin."
+    },
+    "/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "Carrier fleet vehicles scoped to carrier and admin."
+    },
+    "/drivers/{driverId}": {
+      "schema": { "$ref": "#/entities/Driver" },
+      "description": "Carrier drivers scoped to carrier and admin."
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Carrier job assignments scoped to carrier and admin."
+    },
+    "/live_locations/{carrierId}": {
+      "schema": { "$ref": "#/entities/LiveLocation" },
+      "description": "Carrier live GPS locations visible to assigned customers and admin."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Invoices scoped to involved customer/carrier and admin."
+    },
+    "/admin_ledger/{ledgerId}": {
+      "schema": { "$ref": "#/entities/AdminLedger" },
+      "description": "Commission ledger entries scoped to carrier and admin."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "Contact lead requests managed by admins."
+    },
+    "/role_audit_log/{auditId}": {
+      "schema": { "$ref": "#/entities/RoleAudit" },
+      "description": "Role change audit log."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Private notifications per user."
+    }
+  }
+}

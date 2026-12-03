@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, ne, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/index.ts';
@@ -126,7 +126,7 @@ const profileUpdateSchema = z.object({
   taxNo: z.string().trim().max(50).nullable().optional(),
   taxOffice: z.string().trim().max(200).nullable().optional(),
   address: z.string().trim().max(500).nullable().optional(),
-  role: z.enum(['musteri', 'tasiyici']).optional(),
+  role: z.enum(['musteri', 'tasiyici', 'surucu']).optional(),
 });
 
 apiRouter.patch('/auth/profile', requireAuth, async (req: AuthRequest, res) => {
@@ -136,7 +136,7 @@ apiRouter.patch('/auth/profile', requireAuth, async (req: AuthRequest, res) => {
   }
   const current = req.dbUser!;
 
-  // Admins keep admin role via self-service; role switches only between musteri/tasiyici for non-admins
+  // Admins keep admin role via self-service; role switches between musteri/tasiyici/surucu for non-admins
   const nextRole =
     current.role === 'admin'
       ? 'admin'
@@ -233,7 +233,9 @@ apiRouter.get('/dashboard/summary', requireAuth, async (req: AuthRequest, res) =
               : or(
                   eq(loadRequests.status, 'open'),
                   eq(loadRequests.customerId, me.id),
-                  eq(loadRequests.assignedCarrierId, me.id)
+                  eq(loadRequests.assignedCarrierId, me.id),
+                  eq(loadRequests.assignedDriverUserId, me.id),
+                  sql`lower(${loadRequests.assignedDriverEmail}) = ${me.email.toLowerCase()}`
                 )
           )
           .orderBy(desc(loadRequests.createdAt)),
@@ -280,7 +282,9 @@ apiRouter.get('/dashboard/summary', requireAuth, async (req: AuthRequest, res) =
         (l.status === 'assigned' || l.status === 'in_transit') &&
         (me.role === 'admin' ||
           l.customerId === me.id ||
-          l.assignedCarrierId === me.id)
+          l.assignedCarrierId === me.id ||
+          l.assignedDriverUserId === me.id ||
+          (l.assignedDriverEmail?.toLowerCase() === me.email.toLowerCase()))
     );
 
     const locMap = new Map(locs.map((loc) => [loc.carrierId, loc]));
@@ -295,7 +299,9 @@ apiRouter.get('/dashboard/summary', requireAuth, async (req: AuthRequest, res) =
             l.status === 'completed' &&
             (me.role === 'admin' ||
               l.customerId === me.id ||
-              l.assignedCarrierId === me.id)
+              l.assignedCarrierId === me.id ||
+              l.assignedDriverUserId === me.id ||
+              (l.assignedDriverEmail?.toLowerCase() === me.email.toLowerCase()))
         ).length,
         pendingOffers:
           me.role === 'tasiyici'
@@ -337,7 +343,9 @@ apiRouter.get('/loads', requireAuth, async (req: AuthRequest, res) => {
         .where(
           or(
             eq(loadRequests.customerId, me.id),
-            eq(loadRequests.assignedCarrierId, me.id)
+            eq(loadRequests.assignedCarrierId, me.id),
+            eq(loadRequests.assignedDriverUserId, me.id),
+            sql`lower(${loadRequests.assignedDriverEmail}) = ${me.email.toLowerCase()}`
           )
         )
         .orderBy(desc(loadRequests.createdAt));
@@ -358,7 +366,9 @@ apiRouter.get('/loads', requireAuth, async (req: AuthRequest, res) => {
             : or(
                 eq(loadRequests.status, 'open'),
                 eq(loadRequests.customerId, me.id),
-                eq(loadRequests.assignedCarrierId, me.id)
+                eq(loadRequests.assignedCarrierId, me.id),
+                eq(loadRequests.assignedDriverUserId, me.id),
+                sql`lower(${loadRequests.assignedDriverEmail}) = ${me.email.toLowerCase()}`
               )
         )
         .orderBy(desc(loadRequests.createdAt))
@@ -505,10 +515,16 @@ apiRouter.get('/loads/:id', requireAuth, async (req: AuthRequest, res) => {
       .where(eq(offers.requestId, id))
       .orderBy(asc(offers.price), desc(offers.createdAt));
 
+    const isAssignedDriver =
+      load.assignedDriverUserId === me.id ||
+      (!!load.assignedDriverEmail &&
+        load.assignedDriverEmail.toLowerCase() === me.email.toLowerCase());
+
     const isParticipant =
       me.role === 'admin' ||
       load.customerId === me.id ||
       load.assignedCarrierId === me.id ||
+      isAssignedDriver ||
       offerRows.some((o) => o.carrierId === me.id);
 
     if (load.status !== 'open' && !isParticipant) {
@@ -660,10 +676,16 @@ apiRouter.patch('/loads/:id/status', requireAuth, async (req: AuthRequest, res) 
     const load = existing[0];
     if (!load) return res.status(404).json({ error: 'İlan bulunamadı.' });
 
+    const isAssignedDriver =
+      load.assignedDriverUserId === me.id ||
+      (!!load.assignedDriverEmail &&
+        load.assignedDriverEmail.toLowerCase() === me.email.toLowerCase());
+
     const allowed =
       me.role === 'admin' ||
       load.customerId === me.id ||
-      load.assignedCarrierId === me.id;
+      load.assignedCarrierId === me.id ||
+      isAssignedDriver;
     if (!allowed) {
       return res.status(403).json({ error: 'Bu ilanı güncelleme yetkiniz yok.' });
     }
@@ -685,6 +707,16 @@ apiRouter.patch('/loads/:id/status', requireAuth, async (req: AuthRequest, res) 
         })
         .where(eq(loadRequests.id, id))
         .returning();
+
+      if (parsed.data.status === 'completed' || parsed.data.status === 'in_transit') {
+        await tx
+          .update(assignments)
+          .set({
+            status: parsed.data.status === 'completed' ? 'completed' : 'in_transit',
+            updatedAt: new Date(),
+          })
+          .where(eq(assignments.requestId, id));
+      }
 
       if (parsed.data.status === 'completed' && load.status !== 'completed') {
         const existingInv = await tx
@@ -770,6 +802,9 @@ apiRouter.patch('/loads/:id/status', requireAuth, async (req: AuthRequest, res) 
 const createOfferSchema = z.object({
   price: z.number().positive(),
   message: z.string().trim().max(500).optional(),
+  vehicleId: z.string().uuid().nullable().optional(),
+  vehiclePlate: z.string().trim().max(30).nullable().optional(),
+  vehicleBrandModel: z.string().trim().max(100).nullable().optional(),
 });
 
 apiRouter.post('/loads/:id/offers', requireAuth, async (req: AuthRequest, res) => {
@@ -795,11 +830,31 @@ apiRouter.post('/loads/:id/offers', requireAuth, async (req: AuthRequest, res) =
       return res.status(400).json({ error: 'Kendi ilanınıza teklif veremezsiniz.' });
     }
 
+    let resolvedVehicleId = parsed.data.vehicleId ?? null;
+    let resolvedVehiclePlate = parsed.data.vehiclePlate ?? null;
+    let resolvedVehicleBrandModel = parsed.data.vehicleBrandModel ?? null;
+
+    if (!resolvedVehicleId) {
+      const myVehs = await db
+        .select()
+        .from(vehicles)
+        .where(eq(vehicles.carrierId, me.id))
+        .limit(2);
+      if (myVehs.length === 1) {
+        resolvedVehicleId = myVehs[0].id;
+        resolvedVehiclePlate = myVehs[0].plate;
+        resolvedVehicleBrandModel = myVehs[0].brandModel;
+      }
+    }
+
     const created = await db
       .insert(offers)
       .values({
         requestId,
         carrierId: me.id,
+        vehicleId: resolvedVehicleId,
+        vehiclePlate: resolvedVehiclePlate,
+        vehicleBrandModel: resolvedVehicleBrandModel,
         price: parsed.data.price,
         message: parsed.data.message || null,
         status: 'pending',
@@ -990,10 +1045,36 @@ apiRouter.patch('/offers/:id', requireAuth, async (req: AuthRequest, res) => {
         .update(loadRequests)
         .set({
           assignedCarrierId: offer.carrierId,
+          ...(offer.vehicleId ? { assignedVehicleId: offer.vehicleId } : {}),
+          ...(offer.vehiclePlate ? { assignedVehiclePlate: offer.vehiclePlate } : {}),
+          ...(offer.vehicleBrandModel
+            ? { assignedVehicleBrandModel: offer.vehicleBrandModel }
+            : {}),
           status: 'assigned',
           updatedAt: new Date(),
         })
         .where(eq(loadRequests.id, load.id));
+
+      if (offer.vehicleId) {
+        await tx
+          .insert(assignments)
+          .values({
+            requestId: load.id,
+            carrierId: offer.carrierId,
+            vehicleId: offer.vehicleId,
+            status: 'auto_assigned',
+            autoAssigned: 1,
+          })
+          .onConflictDoUpdate({
+            target: assignments.requestId,
+            set: {
+              vehicleId: offer.vehicleId,
+              status: 'auto_assigned',
+              autoAssigned: 1,
+              updatedAt: new Date(),
+            },
+          });
+      }
 
       const existingContract = await tx
         .select()
@@ -1354,15 +1435,18 @@ const driverSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
   phone: z.string().trim().max(40).optional(),
   licenseNo: z.string().trim().max(60).optional(),
+  driverEmail: z.string().trim().email().max(200).nullable().optional().or(z.literal('')),
+  driverUserId: z.number().int().positive().nullable().optional(),
   vehicleId: z.string().uuid().nullable().optional(),
   licensePhotoUrl: z
     .string()
     .max(600000)
-    .refine((v) => v.startsWith('data:image/'), {
+    .refine((v) => v.startsWith('data:image/') || v.startsWith('https://'), {
       message: 'Geçersiz ehliyet görseli formatı.',
     })
     .nullable()
     .optional(),
+  licenseImageUri: z.string().max(600000).nullable().optional(),
 });
 
 apiRouter.post('/carrier/drivers', requireAuth, async (req: AuthRequest, res) => {
@@ -1387,6 +1471,23 @@ apiRouter.post('/carrier/drivers', requireAuth, async (req: AuthRequest, res) =>
       }
     }
 
+    const cleanDriverEmail = parsed.data.driverEmail?.trim().toLowerCase() || null;
+    let resolvedDriverUserId = parsed.data.driverUserId ?? null;
+    if (!resolvedDriverUserId && cleanDriverEmail) {
+      const matchedUsers = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(sql`lower(${users.email}) = ${cleanDriverEmail}`)
+        .limit(1);
+      resolvedDriverUserId = matchedUsers[0]?.id ?? null;
+    }
+
+    const rawImg = parsed.data.licensePhotoUrl ?? parsed.data.licenseImageUri ?? null;
+    const safePhoto =
+      rawImg && (rawImg.startsWith('data:image/') || rawImg.startsWith('https://'))
+        ? rawImg
+        : null;
+
     const created = await db
       .insert(drivers)
       .values({
@@ -1394,8 +1495,10 @@ apiRouter.post('/carrier/drivers', requireAuth, async (req: AuthRequest, res) =>
         fullName: parsed.data.fullName,
         phone: parsed.data.phone || null,
         licenseNo: parsed.data.licenseNo || null,
+        driverEmail: cleanDriverEmail,
+        driverUserId: resolvedDriverUserId,
         vehicleId: parsed.data.vehicleId ?? null,
-        licensePhotoUrl: parsed.data.licensePhotoUrl ?? null,
+        licensePhotoUrl: safePhoto,
       })
       .returning();
     res.status(201).json(created[0]);
@@ -1445,9 +1548,10 @@ apiRouter.post('/carrier/assignments', requireAuth, async (req: AuthRequest, res
       return res.status(403).json({ error: 'Bu işe araç/sürücü atama yetkiniz yok.' });
     }
 
+    let vehRecord: typeof vehicles.$inferSelect | null = null;
     if (parsed.data.vehicleId) {
       const ownVeh = await db
-        .select({ id: vehicles.id })
+        .select()
         .from(vehicles)
         .where(
           and(
@@ -1459,11 +1563,13 @@ apiRouter.post('/carrier/assignments', requireAuth, async (req: AuthRequest, res
       if (!ownVeh[0]) {
         return res.status(403).json({ error: 'Seçilen araç filonuza ait değil.' });
       }
+      vehRecord = ownVeh[0];
     }
 
+    let drvRecord: typeof drivers.$inferSelect | null = null;
     if (parsed.data.driverId) {
       const ownDrv = await db
-        .select({ id: drivers.id })
+        .select()
         .from(drivers)
         .where(
           and(
@@ -1475,7 +1581,21 @@ apiRouter.post('/carrier/assignments', requireAuth, async (req: AuthRequest, res
       if (!ownDrv[0]) {
         return res.status(403).json({ error: 'Seçilen sürücü filonuza ait değil.' });
       }
+      drvRecord = ownDrv[0];
     }
+
+    let resolvedDrvUid = drvRecord?.driverUserId ?? null;
+    if (!resolvedDrvUid && drvRecord?.driverEmail) {
+      const matched = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(sql`lower(${users.email}) = ${drvRecord.driverEmail.toLowerCase()}`)
+        .limit(1);
+      resolvedDrvUid = matched[0]?.id ?? null;
+    }
+
+    const assignStatus = drvRecord ? 'pending_driver' : 'auto_assigned';
+    const autoAssignedVal = drvRecord ? 0 : 1;
 
     const saved = await db
       .insert(assignments)
@@ -1484,6 +1604,10 @@ apiRouter.post('/carrier/assignments', requireAuth, async (req: AuthRequest, res
         carrierId: load.assignedCarrierId ?? me.id,
         vehicleId: parsed.data.vehicleId ?? null,
         driverId: parsed.data.driverId ?? null,
+        driverUserId: resolvedDrvUid,
+        driverEmail: drvRecord?.driverEmail ?? null,
+        status: assignStatus,
+        autoAssigned: autoAssignedVal,
         notes: parsed.data.notes || null,
       })
       .onConflictDoUpdate({
@@ -1491,11 +1615,29 @@ apiRouter.post('/carrier/assignments', requireAuth, async (req: AuthRequest, res
         set: {
           vehicleId: parsed.data.vehicleId ?? null,
           driverId: parsed.data.driverId ?? null,
+          driverUserId: resolvedDrvUid,
+          driverEmail: drvRecord?.driverEmail ?? null,
+          status: assignStatus,
+          autoAssigned: autoAssignedVal,
           notes: parsed.data.notes || null,
           updatedAt: new Date(),
         },
       })
       .returning();
+
+    await db
+      .update(loadRequests)
+      .set({
+        assignedVehicleId: vehRecord?.id ?? null,
+        assignedVehiclePlate: vehRecord?.plate ?? null,
+        assignedVehicleBrandModel: vehRecord?.brandModel ?? null,
+        assignedDriverId: drvRecord?.id ?? null,
+        assignedDriverUserId: resolvedDrvUid,
+        assignedDriverEmail: drvRecord?.driverEmail ?? null,
+        assignedDriverName: drvRecord?.fullName ?? null,
+        updatedAt: new Date(),
+      })
+      .where(eq(loadRequests.id, load.id));
 
     await pushNotification(
       load.customerId,
@@ -1503,6 +1645,14 @@ apiRouter.post('/carrier/assignments', requireAuth, async (req: AuthRequest, res
       `"${load.title}" sevkiyatınız için araç ve sürücü ataması güncellendi.`,
       '/talepler'
     );
+    if (resolvedDrvUid) {
+      await pushNotification(
+        resolvedDrvUid,
+        'Yeni Taşıma Görevi Atandı',
+        `${load.title} (${load.pickupAddress} → ${load.deliveryAddress})`,
+        '/tasiyici'
+      );
+    }
 
     res.json(saved[0]);
   } catch (err) {
@@ -1511,11 +1661,173 @@ apiRouter.post('/carrier/assignments', requireAuth, async (req: AuthRequest, res
   }
 });
 
+// Driver (surucu) assignments & response endpoints (Android FirestoreRepository parity)
+apiRouter.get('/driver/assignments', requireAuth, async (req: AuthRequest, res) => {
+  const me = req.dbUser!;
+  try {
+    const myAssignments = await db
+      .select()
+      .from(assignments)
+      .where(
+        or(
+          eq(assignments.driverUserId, me.id),
+          sql`lower(${assignments.driverEmail}) = ${me.email.toLowerCase()}`
+        )
+      )
+      .orderBy(desc(assignments.updatedAt));
+
+    const reqIds = myAssignments.map((a) => a.requestId);
+    const vehIds = myAssignments
+      .map((a) => a.vehicleId)
+      .filter((v): v is string => !!v);
+
+    const [loadRows, vehRows] = await Promise.all([
+      reqIds.length
+        ? db.select().from(loadRequests).where(inArray(loadRequests.id, reqIds))
+        : Promise.resolve([]),
+      vehIds.length
+        ? db.select().from(vehicles).where(inArray(vehicles.id, vehIds))
+        : Promise.resolve([]),
+    ]);
+
+    const loadMap = new Map(loadRows.map((l) => [l.id, l]));
+    const vehMap = new Map(vehRows.map((v) => [v.id, v]));
+
+    res.json(
+      myAssignments.map((a) => {
+        const load = loadMap.get(a.requestId) ?? null;
+        const veh = a.vehicleId ? vehMap.get(a.vehicleId) ?? null : null;
+        return {
+          ...a,
+          loadTitle: load?.title ?? null,
+          pickupAddress: load?.pickupAddress ?? null,
+          deliveryAddress: load?.deliveryAddress ?? null,
+          weightKg: load?.weightKg ?? null,
+          vehicleType: load?.vehicleType ?? null,
+          loadStatus: load?.status ?? null,
+          vehiclePlate: veh?.plate ?? load?.assignedVehiclePlate ?? null,
+          vehicleBrandModel: veh?.brandModel ?? load?.assignedVehicleBrandModel ?? null,
+        };
+      })
+    );
+  } catch (err) {
+    console.error('Failed to fetch driver assignments:', err);
+    res.status(500).json({ error: 'Sürücü görevleri alınamadı.' });
+  }
+});
+
+const driverRespondSchema = z.object({
+  accept: z.boolean(),
+  startTransit: z.boolean().optional().default(true),
+});
+
+apiRouter.post('/driver/assignments/:id/respond', requireAuth, async (req: AuthRequest, res) => {
+  const assignId = String(req.params.id);
+  const me = req.dbUser!;
+  const parsed = driverRespondSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Geçersiz yanıt verisi.' });
+  }
+
+  try {
+    const rows = await db
+      .select()
+      .from(assignments)
+      .where(eq(assignments.id, assignId))
+      .limit(1);
+    const assign = rows[0];
+    if (!assign) return res.status(404).json({ error: 'Atama bulunamadı.' });
+
+    const isOwner =
+      me.role === 'admin' ||
+      assign.driverUserId === me.id ||
+      (!!assign.driverEmail &&
+        assign.driverEmail.toLowerCase() === me.email.toLowerCase());
+    if (!isOwner) {
+      return res.status(403).json({ error: 'Bu görevi yanıtlama yetkiniz yok.' });
+    }
+
+    const loadRows = await db
+      .select()
+      .from(loadRequests)
+      .where(eq(loadRequests.id, assign.requestId))
+      .limit(1);
+    const load = loadRows[0];
+    if (!load) return res.status(404).json({ error: 'İlan bulunamadı.' });
+
+    const now = new Date();
+    const newAssignStatus = parsed.data.accept
+      ? parsed.data.startTransit
+        ? 'in_transit'
+        : 'accepted'
+      : 'rejected';
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(assignments)
+        .set({
+          driverUserId: me.id,
+          status: newAssignStatus,
+          ...(parsed.data.accept ? { acceptedAt: now } : {}),
+          updatedAt: now,
+        })
+        .where(eq(assignments.id, assignId));
+
+      if (
+        parsed.data.accept &&
+        load.status !== 'completed' &&
+        load.status !== 'cancelled'
+      ) {
+        await tx
+          .update(loadRequests)
+          .set({
+            assignedDriverUserId: me.id,
+            driverAcceptedAt: now,
+            status: parsed.data.startTransit ? 'in_transit' : 'assigned',
+            updatedAt: now,
+          })
+          .where(eq(loadRequests.id, load.id));
+      }
+    });
+
+    if (parsed.data.accept) {
+      await Promise.all([
+        pushNotification(
+          assign.carrierId,
+          'Sürücü Görevi Kabul Etti',
+          `${load.title}: ${me.fullName || me.email} görevi kabul etti.`,
+          '/tasiyici'
+        ),
+        pushNotification(
+          load.customerId,
+          'Aracınız Yola Çıktı',
+          `${load.title} için sürücü sevkiyata başladı.`,
+          '/talepler'
+        ),
+      ]);
+    } else {
+      await pushNotification(
+        assign.carrierId,
+        'Sürücü Görevi Reddetti',
+        `${load.title} görevi sürücü tarafından reddedildi.`,
+        '/tasiyici'
+      );
+    }
+
+    res.json({ ok: true, status: newAssignStatus });
+  } catch (err) {
+    console.error('Failed to respond to driver assignment:', err);
+    res.status(500).json({ error: 'Görev yanıtı kaydedilemedi.' });
+  }
+});
+
 const locationSchema = z.object({
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
   speedKmh: z.number().nonnegative().nullable().optional(),
   heading: z.number().nullable().optional(),
+  activeRequestId: z.string().uuid().nullable().optional(),
+  vehiclePlate: z.string().trim().max(30).nullable().optional(),
 });
 
 apiRouter.post('/carrier/location', requireAuth, async (req: AuthRequest, res) => {
@@ -1525,10 +1837,37 @@ apiRouter.post('/carrier/location', requireAuth, async (req: AuthRequest, res) =
   }
   const me = req.dbUser!;
   try {
+    let targetCarrierId = me.id;
+    let resolvedPlate = parsed.data.vehiclePlate ?? null;
+    if (parsed.data.activeRequestId) {
+      const loadRows = await db
+        .select()
+        .from(loadRequests)
+        .where(eq(loadRequests.id, parsed.data.activeRequestId))
+        .limit(1);
+      const l = loadRows[0];
+      if (
+        l &&
+        (l.assignedCarrierId === me.id ||
+          l.assignedDriverUserId === me.id ||
+          l.assignedDriverEmail?.toLowerCase() === me.email.toLowerCase())
+      ) {
+        if (l.assignedCarrierId) targetCarrierId = l.assignedCarrierId;
+        if (!resolvedPlate && l.assignedVehiclePlate) {
+          resolvedPlate = l.assignedVehiclePlate;
+        }
+      }
+    }
+
+    const isDriver = me.role === 'surucu' || targetCarrierId !== me.id;
     const saved = await db
       .insert(liveLocations)
       .values({
-        carrierId: me.id,
+        carrierId: targetCarrierId,
+        driverUserId: isDriver ? me.id : null,
+        driverName: isDriver ? me.fullName || me.email : null,
+        vehiclePlate: resolvedPlate,
+        activeRequestId: parsed.data.activeRequestId ?? null,
         latitude: parsed.data.latitude,
         longitude: parsed.data.longitude,
         speedKmh: parsed.data.speedKmh ?? null,
@@ -1538,6 +1877,10 @@ apiRouter.post('/carrier/location', requireAuth, async (req: AuthRequest, res) =
       .onConflictDoUpdate({
         target: liveLocations.carrierId,
         set: {
+          driverUserId: isDriver ? me.id : null,
+          driverName: isDriver ? me.fullName || me.email : null,
+          vehiclePlate: resolvedPlate,
+          activeRequestId: parsed.data.activeRequestId ?? null,
           latitude: parsed.data.latitude,
           longitude: parsed.data.longitude,
           speedKmh: parsed.data.speedKmh ?? null,
@@ -1586,6 +1929,7 @@ apiRouter.get('/admin/overview', async (_req, res) => {
 
     res.json({
       carriers: allUsers.filter((u) => u.role === 'tasiyici').length,
+      drivers: allUsers.filter((u) => u.role === 'surucu').length,
       customers: allUsers.filter((u) => u.role === 'musteri').length,
       admins: allUsers.filter((u) => u.role === 'admin').length,
       open_requests: allLoads.filter((l) => l.status === 'open').length,
@@ -1593,7 +1937,7 @@ apiRouter.get('/admin/overview', async (_req, res) => {
         (l) => l.status === 'assigned' || l.status === 'in_transit'
       ).length,
       completed_requests: allLoads.filter((l) => l.status === 'completed').length,
-      new_leads: allLeads.filter((l) => l.status === 'new').length,
+      new_leads: allLeads.filter((l) => l.status === 'new' || l.status === 'yeni').length,
       revenue_month: sumPeriod(
         allInvoices.map((i) => ({ amount: i.amount, date: i.issuedAt })),
         ym
@@ -1628,7 +1972,7 @@ apiRouter.get('/admin/users', async (_req, res) => {
 });
 
 const rolePatchSchema = z.object({
-  role: z.enum(['musteri', 'tasiyici', 'admin']),
+  role: z.enum(['musteri', 'tasiyici', 'surucu', 'admin']),
   department: z.string().trim().max(50).nullable().optional(),
 });
 
@@ -1967,7 +2311,18 @@ apiRouter.get('/admin/leads', async (_req, res) => {
 });
 
 const leadPatchSchema = z.object({
-  status: z.enum(['new', 'contacted', 'qualified', 'closed']).optional(),
+  status: z
+    .enum([
+      'new',
+      'contacted',
+      'qualified',
+      'closed',
+      'yeni',
+      'arandi',
+      'teklif_verildi',
+      'kapandi',
+    ])
+    .optional(),
   notes: z.string().trim().max(1000).nullable().optional(),
 });
 

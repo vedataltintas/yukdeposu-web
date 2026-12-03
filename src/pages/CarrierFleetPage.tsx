@@ -17,7 +17,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { MapTracker } from '@/components/MapTracker';
 import { apiFetch } from '@/lib/api';
-import { statusLabel } from '@/lib/constants';
+import { statusLabel, vehicleLabel } from '@/lib/constants';
+import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { toast } from 'sonner';
 
@@ -33,6 +34,7 @@ interface FleetResponse {
     fullName: string;
     phone: string | null;
     licenseNo: string | null;
+    driverEmail: string | null;
     licensePhotoUrl: string | null;
     vehicleId: string | null;
   }>;
@@ -48,8 +50,23 @@ interface FleetResponse {
     requestId: string;
     vehicleId: string | null;
     driverId: string | null;
+    status: string | null;
     notes: string | null;
   }>;
+}
+
+interface DriverAssignmentItem {
+  id: string;
+  requestId: string;
+  status: string;
+  loadTitle: string | null;
+  pickupAddress: string | null;
+  deliveryAddress: string | null;
+  weightKg: number | null;
+  vehicleType: string | null;
+  loadStatus: string | null;
+  vehiclePlate: string | null;
+  vehicleBrandModel: string | null;
 }
 
 async function compressImageToDataUrl(file: File): Promise<string> {
@@ -77,6 +94,7 @@ async function compressImageToDataUrl(file: File): Promise<string> {
 }
 
 export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'location' }) {
+  const { role } = useAuth();
   const { lang, t } = useLanguage();
   const qc = useQueryClient();
 
@@ -87,6 +105,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
   const [driverName, setDriverName] = useState('');
   const [driverPhone, setDriverPhone] = useState('');
   const [driverLicense, setDriverLicense] = useState('');
+  const [driverEmail, setDriverEmail] = useState('');
   const [driverLicensePhoto, setDriverLicensePhoto] = useState<string | null>(null);
 
   const [assignVehicle, setAssignVehicle] = useState<Record<string, string>>({});
@@ -104,6 +123,13 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
   const { data, isLoading } = useQuery({
     queryKey: ['carrier-fleet'],
     queryFn: () => apiFetch<FleetResponse>('/api/carrier/fleet'),
+    enabled: mode === 'fleet' && role !== 'surucu',
+  });
+
+  const { data: driverTasks = [], isLoading: driverTasksLoading } = useQuery({
+    queryKey: ['driver-assignments'],
+    queryFn: () => apiFetch<DriverAssignmentItem[]>('/api/driver/assignments'),
+    enabled: mode === 'fleet' && role === 'surucu',
   });
 
   const handleAddVehicle = async (e: React.FormEvent) => {
@@ -162,18 +188,39 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
           fullName: driverName,
           phone: driverPhone,
           licenseNo: driverLicense,
+          driverEmail: driverEmail.trim() || null,
           licensePhotoUrl: driverLicensePhoto,
         }),
       });
       setDriverName('');
       setDriverPhone('');
       setDriverLicense('');
+      setDriverEmail('');
       setDriverLicensePhoto(null);
       toast.success(t('Sürücü eklendi.', 'Driver added.'));
       qc.invalidateQueries({ queryKey: ['carrier-fleet'] });
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : t('Sürücü eklenemedi.', 'Could not add driver.')
+      );
+    }
+  };
+
+  const handleDriverRespond = async (assignmentId: string, accept: boolean) => {
+    try {
+      await apiFetch(`/api/driver/assignments/${assignmentId}/respond`, {
+        method: 'POST',
+        body: JSON.stringify({ accept, startTransit: true }),
+      });
+      toast.success(
+        accept
+          ? t('Görev kabul edildi ve yola çıkıldı.', 'Job accepted and transit started.')
+          : t('Görev reddedildi.', 'Job declined.')
+      );
+      qc.invalidateQueries({ queryKey: ['driver-assignments'] });
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t('İşlem başarısız.', 'Action failed.')
       );
     }
   };
@@ -250,6 +297,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
       setRecipientName('');
       setRecipientPhone('');
       qc.invalidateQueries({ queryKey: ['carrier-fleet'] });
+      qc.invalidateQueries({ queryKey: ['driver-assignments'] });
     } catch (err) {
       toast.error(
         err instanceof Error
@@ -418,6 +466,120 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
     );
   }
 
+  if (role === 'surucu') {
+    return (
+      <div className="container mx-auto px-4 py-8 space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">
+            {t('Sürücü Görevlerim', 'My Driver Assignments')}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {t(
+              'Filo yöneticiniz tarafından atanan taşıma görevlerini kabul edin, sevkiyatı başlatın ve teslimatı tamamlayın.',
+              'Accept assigned transport jobs from your carrier fleet, start transit, and confirm delivery.'
+            )}
+          </p>
+        </div>
+
+        {driverTasksLoading ? (
+          <div className="text-sm text-muted-foreground">{t('Yükleniyor...', 'Loading...')}</div>
+        ) : driverTasks.length === 0 ? (
+          <Card>
+            <CardContent className="py-10 text-center text-sm text-muted-foreground">
+              {t('Henüz hesabınıza atanmış bir sürücü görevi yok.', 'No driver tasks assigned to your account yet.')}
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="space-y-4">
+            {driverTasks.map((task) => (
+              <Card key={task.id}>
+                <CardContent className="p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="font-semibold text-base">
+                        {task.loadTitle || t('Taşıma Görevi', 'Transport Job')}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {task.pickupAddress} → {task.deliveryAddress}
+                        {task.vehicleType ? ` · ${vehicleLabel(task.vehicleType, lang)}` : ''}
+                        {task.vehiclePlate ? ` · ${task.vehiclePlate}` : ''}
+                      </div>
+                    </div>
+                    <span className="text-xs font-semibold text-primary">
+                      {statusLabel(task.loadStatus || task.status, lang)}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {(task.status === 'pending_driver' || task.status === 'auto_assigned') && (
+                      <>
+                        <Button size="sm" onClick={() => handleDriverRespond(task.id, true)}>
+                          {t('Kabul Et & Yola Çık', 'Accept & Start Transit')}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleDriverRespond(task.id, false)}
+                        >
+                          {t('Reddet', 'Decline')}
+                        </Button>
+                      </>
+                    )}
+                    {task.loadStatus === 'in_transit' && (
+                      <Button size="sm" onClick={() => setCompletingJobId(task.requestId)}>
+                        <CheckCircle2 className="h-4 w-4" />{' '}
+                        {t('Teslimatı Tamamla', 'Complete Delivery')}
+                      </Button>
+                    )}
+                  </div>
+
+                  {completingJobId === task.requestId && (
+                    <form
+                      onSubmit={handleCompleteDelivery}
+                      className="rounded-lg border bg-muted/20 p-3 space-y-3"
+                    >
+                      <div className="grid gap-2 sm:grid-cols-3">
+                        <Input
+                          required
+                          value={recipientName}
+                          onChange={(e) => setRecipientName(e.target.value)}
+                          placeholder={t('Teslim Alan Ad Soyad', 'Recipient Full Name')}
+                        />
+                        <Input
+                          value={recipientPhone}
+                          onChange={(e) => setRecipientPhone(e.target.value)}
+                          placeholder={t('Teslim Alan Telefon', 'Recipient Phone')}
+                        />
+                        <Input
+                          value={recipientRole}
+                          onChange={(e) => setRecipientRole(e.target.value)}
+                          placeholder={t('Görevi', 'Role')}
+                        />
+                      </div>
+                      <div className="flex gap-2">
+                        <Button type="submit" size="sm">
+                          {t('Teslimatı Onayla', 'Confirm Delivery')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setCompletingJobId(null)}
+                        >
+                          {t('Vazgeç', 'Cancel')}
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="container mx-auto px-4 py-8 space-y-8">
       <div>
@@ -512,12 +674,18 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
               </CardHeader>
               <CardContent className="space-y-4">
                 <form onSubmit={handleAddDriver} className="space-y-2.5">
-                  <div className="grid gap-2 sm:grid-cols-3">
+                  <div className="grid gap-2 sm:grid-cols-2">
                     <Input
                       required
                       value={driverName}
                       onChange={(e) => setDriverName(e.target.value)}
                       placeholder={t('Ad Soyad', 'Full Name')}
+                    />
+                    <Input
+                      type="email"
+                      value={driverEmail}
+                      onChange={(e) => setDriverEmail(e.target.value)}
+                      placeholder={t('Sürücü E-posta (Android/Web)', 'Driver Email (Android/Web)')}
                     />
                     <Input
                       value={driverPhone}
@@ -569,9 +737,10 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                           )}
                           <div className="min-w-0">
                             <div className="font-semibold truncate">{d.fullName}</div>
-                            <div className="text-xs text-muted-foreground">
+                            <div className="text-xs text-muted-foreground truncate">
                               {d.phone || '-'}
                               {d.licenseNo ? ` · ${d.licenseNo}` : ''}
+                              {d.driverEmail ? ` · ${d.driverEmail}` : ''}
                             </div>
                           </div>
                         </div>

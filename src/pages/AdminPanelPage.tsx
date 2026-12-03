@@ -89,7 +89,7 @@ export function AdminPanelPage() {
           id: number;
           email: string;
           fullName: string | null;
-          role: 'musteri' | 'tasiyici' | 'admin';
+          role: 'musteri' | 'tasiyici' | 'surucu' | 'admin';
           department: string | null;
           phone: string | null;
           createdAt: string;
@@ -276,7 +276,7 @@ export function AdminPanelPage() {
 
   const handleRoleUpdate = async (
     userId: number,
-    nextRole: 'musteri' | 'tasiyici' | 'admin',
+    nextRole: 'musteri' | 'tasiyici' | 'surucu' | 'admin',
     nextDept?: string | null
   ) => {
     try {
@@ -493,7 +493,7 @@ export function AdminPanelPage() {
                       </td>
                       <td className="py-3 pr-4">
                         <div className="flex flex-wrap gap-1.5">
-                          {(['musteri', 'tasiyici', 'admin'] as const).map((r) => (
+                          {(['musteri', 'tasiyici', 'surucu', 'admin'] as const).map((r) => (
                             <Button
                               key={r}
                               size="sm"

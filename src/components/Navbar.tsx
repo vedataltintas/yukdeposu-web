@@ -130,6 +130,20 @@ export function Navbar() {
                   </Button>
                 </>
               )}
+              {role === 'surucu' && (
+                <>
+                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                    <Link to="/tasiyici">
+                      <Truck className="h-4 w-4" /> {t('Görevlerim', 'My Jobs')}
+                    </Link>
+                  </Button>
+                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                    <Link to="/konum">
+                      <MapPin className="h-4 w-4" /> {t('Konum Paylaş', 'Share Location')}
+                    </Link>
+                  </Button>
+                </>
+              )}
               <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
                 <Link to="/sozlesmeler">
                   <FileSignature className="h-4 w-4" /> {t('Sözleşmeler', 'Contracts')}
@@ -245,6 +259,8 @@ export function Navbar() {
                       ? t('Müşteri', 'Customer')
                       : role === 'tasiyici'
                       ? t('Taşıyıcı', 'Carrier')
+                      : role === 'surucu'
+                      ? t('Sürücü', 'Driver')
                       : t('Yönetici', 'Admin')}
                   </span>
                 )}

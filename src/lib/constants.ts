@@ -25,6 +25,10 @@ export const STATUS_LABEL: Record<string, string> = {
   in_transit: 'Yolda',
   completed: 'Tamamlandı',
   cancelled: 'İptal',
+  pending_driver: 'Sürücü Onayı Bekliyor',
+  auto_assigned: 'Otomatik Atandı',
+  accepted: 'Kabul Edildi',
+  rejected: 'Reddedildi',
 };
 
 export const STATUS_LABEL_EN: Record<string, string> = {
@@ -33,6 +37,10 @@ export const STATUS_LABEL_EN: Record<string, string> = {
   in_transit: 'In Transit',
   completed: 'Completed',
   cancelled: 'Cancelled',
+  pending_driver: 'Pending Driver',
+  auto_assigned: 'Auto-Assigned',
+  accepted: 'Accepted',
+  rejected: 'Rejected',
 };
 
 export const statusLabel = (value: string, lang: AppLanguage = 'tr') =>

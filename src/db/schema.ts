@@ -13,7 +13,7 @@ export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
-  role: text('role').notNull().default('musteri'), // 'musteri' | 'tasiyici' | 'admin'
+  role: text('role').notNull().default('musteri'), // 'musteri' | 'tasiyici' | 'surucu' | 'admin'
   department: text('department'), // 'mudur' | 'muhasebe' | 'yazilim' | 'pazarlama' | 'satis' | custom
   fullName: text('full_name'),
   phone: text('phone'),
@@ -33,6 +33,13 @@ export const loadRequests = pgTable('load_requests', {
   assignedCarrierId: integer('assigned_carrier_id').references(() => users.id, {
     onDelete: 'set null',
   }),
+  assignedVehicleId: uuid('assigned_vehicle_id'),
+  assignedVehiclePlate: text('assigned_vehicle_plate'),
+  assignedVehicleBrandModel: text('assigned_vehicle_brand_model'),
+  assignedDriverId: uuid('assigned_driver_id'),
+  assignedDriverUserId: integer('assigned_driver_user_id'),
+  assignedDriverEmail: text('assigned_driver_email'),
+  assignedDriverName: text('assigned_driver_name'),
   title: text('title').notNull(),
   description: text('description'),
   vehicleType: text('vehicle_type').notNull(),
@@ -50,6 +57,7 @@ export const loadRequests = pgTable('load_requests', {
   recipientName: text('recipient_name'),
   recipientPhone: text('recipient_phone'),
   recipientRole: text('recipient_role'),
+  driverAcceptedAt: timestamp('driver_accepted_at'),
   deliveredAt: timestamp('delivered_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -63,6 +71,9 @@ export const offers = pgTable('offers', {
   carrierId: integer('carrier_id')
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
+  vehicleId: uuid('vehicle_id'),
+  vehiclePlate: text('vehicle_plate'),
+  vehicleBrandModel: text('vehicle_brand_model'),
   price: doublePrecision('price').notNull(),
   counterPrice: doublePrecision('counter_price'),
   counterBy: integer('counter_by').references(() => users.id, { onDelete: 'set null' }),
@@ -119,6 +130,8 @@ export const drivers = pgTable('drivers', {
   vehicleId: uuid('vehicle_id').references(() => vehicles.id, {
     onDelete: 'set null',
   }),
+  driverUserId: integer('driver_user_id'),
+  driverEmail: text('driver_email'),
   fullName: text('full_name').notNull(),
   phone: text('phone'),
   licenseNo: text('license_no'),
@@ -142,6 +155,11 @@ export const assignments = pgTable('assignments', {
   driverId: uuid('driver_id').references(() => drivers.id, {
     onDelete: 'set null',
   }),
+  driverUserId: integer('driver_user_id'),
+  driverEmail: text('driver_email'),
+  status: text('status').notNull().default('pending_driver'), // 'auto_assigned' | 'pending_driver' | 'accepted' | 'in_transit' | 'completed' | 'rejected'
+  autoAssigned: integer('auto_assigned').notNull().default(0),
+  acceptedAt: timestamp('accepted_at'),
   notes: text('notes'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -151,6 +169,10 @@ export const liveLocations = pgTable('live_locations', {
   carrierId: integer('carrier_id')
     .references(() => users.id, { onDelete: 'cascade' })
     .primaryKey(),
+  driverUserId: integer('driver_user_id'),
+  driverName: text('driver_name'),
+  vehiclePlate: text('vehicle_plate'),
+  activeRequestId: uuid('active_request_id'),
   latitude: doublePrecision('latitude').notNull(),
   longitude: doublePrecision('longitude').notNull(),
   speedKmh: doublePrecision('speed_kmh'),
