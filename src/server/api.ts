@@ -19,7 +19,8 @@ import {
   users,
   vehicles,
 } from '../db/schema.ts';
-import { AuthRequest, requireAdmin, requireAuth } from '../middleware/auth.ts';
+import type { AuthRequest } from '../middleware/auth.ts';
+import { requireAdmin, requireAuth } from '../middleware/auth.ts';
 
 async function pushNotification(
   userId: number | null | undefined,
@@ -41,6 +42,155 @@ export const apiRouter = Router();
 
 apiRouter.get('/health', (_req, res) => {
   res.json({ ok: true, service: 'yuk-deposu-cloud-backend' });
+});
+
+apiRouter.get('/public/firebase-config', (_req, res) => {
+  const apiKey =
+    process.env.FIREBASE_API_KEY?.trim() ||
+    process.env.VITE_FIREBASE_API_KEY?.trim() ||
+    '';
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    apiKey,
+    authDomain: 'gen-lang-client-0309774494.firebaseapp.com',
+    projectId: 'gen-lang-client-0309774494',
+    storageBucket: 'gen-lang-client-0309774494.firebasestorage.app',
+    messagingSenderId: '171186845993',
+    appId: '1:171186845993:web:34196fb59aee53abc05f38',
+    firestoreDatabaseId: 'ai-studio-android-ykdeposu-f8545bca-2c96-4f73-a259-36f9e29e0b31',
+    configured: Boolean(apiKey),
+  });
+});
+
+apiRouter.get('/public/maps-config', (_req, res) => {
+  const apiKey =
+    process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ||
+    process.env.GOOGLE_MAPS_API_KEY?.trim() ||
+    '';
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ apiKey, configured: Boolean(apiKey) });
+});
+
+apiRouter.get('/public/geocode', async (req, res) => {
+  const rawAddress = typeof req.query.address === 'string' ? req.query.address.trim() : '';
+  const lang = req.query.lang === 'en' ? 'en' : 'tr';
+  if (rawAddress.length < 3 || rawAddress.length > 300) {
+    return res.status(400).json({ error: 'Geçerli bir teslimat adresi girin.' });
+  }
+
+  const apiKey =
+    process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ||
+    process.env.GOOGLE_MAPS_API_KEY?.trim() ||
+    '';
+  if (!apiKey) {
+    return res.status(503).json({ error: 'Google Maps API anahtarı yapılandırılmamış.' });
+  }
+
+  const headers = {
+    'X-Goog-Api-Key': apiKey,
+    'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+  };
+
+  try {
+    // 1. Primary: Modern Geocoding API v4 with Field Mask
+    const v4Url = `https://geocode.googleapis.com/v4/geocode/address/${encodeURIComponent(
+      rawAddress
+    )}?regionCode=TR&languageCode=${lang}`;
+    const v4Res = await fetch(v4Url, {
+      method: 'GET',
+      headers: {
+        ...headers,
+        'X-Goog-FieldMask': 'results.placeId,results.location,results.formattedAddress',
+      },
+    });
+
+    if (v4Res.status === 429) {
+      return res.status(429).json({ error: 'RESOURCE_EXHAUSTED', quotaExceeded: true });
+    }
+
+    if (v4Res.ok) {
+      const data = (await v4Res.json()) as {
+        results?: Array<{
+          placeId?: string;
+          formattedAddress?: string;
+          location?: { latitude?: number; longitude?: number };
+        }>;
+      };
+      const first = data.results?.[0];
+      if (
+        first?.location &&
+        typeof first.location.latitude === 'number' &&
+        typeof first.location.longitude === 'number'
+      ) {
+        return res.json({
+          lat: first.location.latitude,
+          lng: first.location.longitude,
+          formattedAddress: first.formattedAddress || rawAddress,
+          placeId: first.placeId || null,
+        });
+      }
+    } else {
+      const errText = await v4Res.text().catch(() => '');
+      if (errText.includes('RESOURCE_EXHAUSTED') || errText.includes('OVER_QUERY_LIMIT')) {
+        return res.status(429).json({ error: 'RESOURCE_EXHAUSTED', quotaExceeded: true });
+      }
+    }
+
+    // 2. Fallback: Places API (New) Text Search with Field Mask
+    const placesRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': 'application/json',
+        'X-Goog-FieldMask': 'places.id,places.location,places.formattedAddress,places.displayName',
+      },
+      body: JSON.stringify({
+        textQuery: rawAddress,
+        regionCode: 'TR',
+        languageCode: lang,
+        maxResultCount: 1,
+      }),
+    });
+
+    if (placesRes.status === 429) {
+      return res.status(429).json({ error: 'RESOURCE_EXHAUSTED', quotaExceeded: true });
+    }
+
+    if (placesRes.ok) {
+      const pData = (await placesRes.json()) as {
+        places?: Array<{
+          id?: string;
+          formattedAddress?: string;
+          displayName?: { text?: string };
+          location?: { latitude?: number; longitude?: number };
+        }>;
+      };
+      const firstPlace = pData.places?.[0];
+      if (
+        firstPlace?.location &&
+        typeof firstPlace.location.latitude === 'number' &&
+        typeof firstPlace.location.longitude === 'number'
+      ) {
+        return res.json({
+          lat: firstPlace.location.latitude,
+          lng: firstPlace.location.longitude,
+          formattedAddress:
+            firstPlace.formattedAddress || firstPlace.displayName?.text || rawAddress,
+          placeId: firstPlace.id || null,
+        });
+      }
+    } else {
+      const pErrText = await placesRes.text().catch(() => '');
+      if (pErrText.includes('RESOURCE_EXHAUSTED') || pErrText.includes('OVER_QUERY_LIMIT')) {
+        return res.status(429).json({ error: 'RESOURCE_EXHAUSTED', quotaExceeded: true });
+      }
+    }
+
+    return res.status(404).json({ error: 'Adres haritada bulunamadı.' });
+  } catch (err) {
+    console.error('Geocode proxy failed:', err);
+    return res.status(502).json({ error: 'Adres sorgulanırken bir hata oluştu.' });
+  }
 });
 
 apiRouter.get('/public/loads', async (_req, res) => {

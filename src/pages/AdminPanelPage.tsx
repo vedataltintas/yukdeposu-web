@@ -43,7 +43,7 @@ export function AdminPanelPage() {
   const { lang, t } = useLanguage();
   const qc = useQueryClient();
   const [section, setSection] = useState<AdminSectionKey>('overview');
-  const [selectedCarrierId, setSelectedCarrierId] = useState<number | null>(null);
+  const [selectedCarrierId, setSelectedCarrierId] = useState<string | null>(null);
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
 
   const fmtMoney = (n: number) =>
@@ -86,7 +86,7 @@ export function AdminPanelPage() {
     queryFn: () =>
       apiFetch<
         Array<{
-          id: number;
+          id: string;
           email: string;
           fullName: string | null;
           role: 'musteri' | 'tasiyici' | 'surucu' | 'admin';
@@ -103,7 +103,7 @@ export function AdminPanelPage() {
     queryFn: () =>
       apiFetch<
         Array<{
-          id: number;
+          id: string;
           fullName: string | null;
           email: string;
           phone: string | null;
@@ -139,7 +139,7 @@ export function AdminPanelPage() {
     queryFn: () =>
       apiFetch<
         Array<{
-          id: number;
+          id: string;
           fullName: string | null;
           email: string;
           phone: string | null;
@@ -207,7 +207,7 @@ export function AdminPanelPage() {
     queryFn: () =>
       apiFetch<{
         carriers: Array<{
-          carrierId: number;
+          carrierId: string;
           carrierName: string;
           latitude: number;
           longitude: number;
@@ -275,7 +275,7 @@ export function AdminPanelPage() {
   }
 
   const handleRoleUpdate = async (
-    userId: number,
+    userId: string,
     nextRole: 'musteri' | 'tasiyici' | 'surucu' | 'admin',
     nextDept?: string | null
   ) => {

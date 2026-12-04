@@ -12,8 +12,8 @@ interface ContractItem {
   id: string;
   requestId: string;
   loadTitle: string;
-  customerId: number;
-  carrierId: number;
+  customerId: string;
+  carrierId: string;
   price: number;
   content: string;
   customerApprovedAt: string | null;

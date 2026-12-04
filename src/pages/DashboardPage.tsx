@@ -41,7 +41,7 @@ interface DashboardSummary {
     deliveryAddress: string;
     status: string;
     liveLocation: {
-      carrierId: number;
+      carrierId: string;
       latitude: number;
       longitude: number;
       speedKmh: number | null;

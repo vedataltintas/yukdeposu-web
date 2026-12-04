@@ -1,5 +1,11 @@
 import type { AppLanguage } from '@/hooks/useLanguage';
 
+export const ALL_VEHICLE_OPTION = {
+  value: 'hepsi',
+  label: 'Hepsi',
+  labelEn: 'All',
+} as const;
+
 export const VEHICLE_TYPES = [
   { value: 'minibus', label: 'Minibüs', labelEn: 'Minibus' },
   { value: 'kamyonet', label: 'Kamyonet', labelEn: 'Pickup Van' },
@@ -13,7 +19,12 @@ export const VEHICLE_TYPES = [
   { value: 'pickup', label: 'Pickup', labelEn: 'Pickup' },
 ] as const;
 
+export const LOAD_VEHICLE_TYPES = [ALL_VEHICLE_OPTION, ...VEHICLE_TYPES] as const;
+
 export const vehicleLabel = (value: string, lang: AppLanguage = 'tr') => {
+  if (value === ALL_VEHICLE_OPTION.value) {
+    return lang === 'en' ? ALL_VEHICLE_OPTION.labelEn : ALL_VEHICLE_OPTION.label;
+  }
   const found = VEHICLE_TYPES.find((v) => v.value === value);
   if (!found) return value;
   return lang === 'en' ? found.labelEn : found.label;

@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
   Loader2,
+  MapPin,
   MessageSquare,
   Package,
   PlusCircle,
@@ -15,15 +16,24 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { DeliveryGoogleMap } from '@/components/DeliveryGoogleMap';
+import type { ResolvedDeliveryLocation } from '@/components/DeliveryGoogleMap';
 import { MapTracker } from '@/components/MapTracker';
 import { apiFetch } from '@/lib/api';
 import {
+  LOAD_VEHICLE_TYPES,
   offerStatusLabel,
   statusLabel,
-  VEHICLE_TYPES,
   vehicleLabel,
 } from '@/lib/constants';
 import { useAuth } from '@/hooks/useAuth';
@@ -32,14 +42,19 @@ import { toast } from 'sonner';
 
 interface LoadItem {
   id: string;
-  customerId: number;
-  assignedCarrierId: number | null;
+  customerId: string;
+  assignedCarrierId: string | null;
   title: string;
   description: string | null;
   vehicleType: string;
   pickupAddress: string;
   deliveryAddress: string;
+  deliveryLat?: number | null;
+  deliveryLng?: number | null;
   weightKg: number | null;
+  lengthCm?: number | null;
+  widthCm?: number | null;
+  heightCm?: number | null;
   status: string;
   customerName: string;
   carrierName: string | null;
@@ -55,12 +70,12 @@ interface LoadDetailResponse {
   offers: Array<{
     id: string;
     rank: number;
-    carrierId: number;
+    carrierId: string;
     carrierName: string;
     carrierCompany: string | null;
     price: number;
     counterPrice: number | null;
-    counterBy: number | null;
+    counterBy: string | null;
     message: string | null;
     status: string;
   }>;
@@ -94,18 +109,35 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [mapModalLoad, setMapModalLoad] = useState<LoadItem | null>(null);
   const [scope, setScope] = useState<'all' | 'open' | 'mine' | 'active' | 'completed'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [vehicleFilter, setVehicleFilter] = useState('');
 
   // Create Load form
   const [title, setTitle] = useState('');
-  const [vehicleType, setVehicleType] = useState<string>(VEHICLE_TYPES[0].value);
+  const [vehicleType, setVehicleType] = useState<string>(LOAD_VEHICLE_TYPES[0].value);
+  const [loadModes, setLoadModes] = useState<Array<'komple' | 'parsiyel'>>([]);
   const [pickupAddress, setPickupAddress] = useState('');
   const [deliveryAddress, setDeliveryAddress] = useState('');
+  const [deliveryLocation, setDeliveryLocation] = useState<ResolvedDeliveryLocation | null>(null);
   const [weightKg, setWeightKg] = useState('');
+  const [palletCount, setPalletCount] = useState('');
+  const [lengthCm, setLengthCm] = useState('');
+  const [widthCm, setWidthCm] = useState('');
+  const [heightCm, setHeightCm] = useState('');
   const [description, setDescription] = useState('');
   const [creating, setCreating] = useState(false);
+
+  const toggleLoadMode = (modeKey: 'komple' | 'parsiyel') => {
+    setLoadModes((prev) =>
+      prev.includes(modeKey) ? prev.filter((m) => m !== modeKey) : [...prev, modeKey]
+    );
+  };
+
+  const handleDeliveryLocationChange = useCallback((loc: ResolvedDeliveryLocation | null) => {
+    setDeliveryLocation(loc);
+  }, []);
 
   // Offer & Negotiation & Message forms
   const [offerPrice, setOfferPrice] = useState('');
@@ -135,6 +167,33 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
     e.preventDefault();
     setCreating(true);
     try {
+      const metaParts: string[] = [];
+      if (loadModes.length > 0) {
+        const labels = loadModes.map((m) =>
+          m === 'komple' ? 'Komple Araç' : 'Parsiyel'
+        );
+        metaParts.push(`Taşıma Tipi: ${labels.join(', ')}`);
+      }
+      if (palletCount.trim()) {
+        metaParts.push(`Palet Sayısı: ${palletCount.trim()}`);
+      }
+      if (lengthCm.trim() || widthCm.trim() || heightCm.trim()) {
+        const dims = [
+          lengthCm.trim() ? `${lengthCm.trim()}` : '-',
+          widthCm.trim() ? `${widthCm.trim()}` : '-',
+          heightCm.trim() ? `${heightCm.trim()}` : '-',
+        ].join(' × ');
+        metaParts.push(`Yük Ölçüleri: ${dims} cm`);
+      }
+
+      const trimmedDesc = description.trim();
+      const combinedDescription =
+        metaParts.length > 0
+          ? trimmedDesc
+            ? `${metaParts.join(' · ')}\n${trimmedDesc}`
+            : metaParts.join(' · ')
+          : trimmedDesc;
+
       await apiFetch('/api/loads', {
         method: 'POST',
         body: JSON.stringify({
@@ -142,8 +201,13 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
           vehicleType,
           pickupAddress,
           deliveryAddress,
+          deliveryLat: deliveryLocation?.lat ?? null,
+          deliveryLng: deliveryLocation?.lng ?? null,
           weightKg: weightKg ? Number(weightKg) : null,
-          description,
+          lengthCm: lengthCm ? Number(lengthCm) : null,
+          widthCm: widthCm ? Number(widthCm) : null,
+          heightCm: heightCm ? Number(heightCm) : null,
+          description: combinedDescription,
         }),
       });
       toast.success(t('Yük ilanı oluşturuldu.', 'Load request published.'));
@@ -273,7 +337,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
 
   if (mode === 'create') {
     return (
-      <div className="container mx-auto max-w-2xl px-4 py-8">
+      <div className="container mx-auto max-w-3xl px-4 py-8">
         <Card>
           <CardHeader>
             <CardTitle>{t('Yeni Yük İlanı Oluştur', 'Create New Load Request')}</CardTitle>
@@ -285,7 +349,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <form onSubmit={handleCreateLoad} className="space-y-4">
+            <form onSubmit={handleCreateLoad} className="space-y-5">
               <div className="space-y-1.5">
                 <Label htmlFor="load-title">{t('İlan Başlığı *', 'Load Title *')}</Label>
                 <Input
@@ -300,8 +364,8 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                 />
               </div>
 
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="space-y-1.5">
+              <div className="grid gap-4 md:grid-cols-12 items-end">
+                <div className="space-y-1.5 md:col-span-4">
                   <Label htmlFor="load-vehicle">{t('Araç Tipi *', 'Vehicle Type *')}</Label>
                   <select
                     id="load-vehicle"
@@ -309,14 +373,15 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                     onChange={(e) => setVehicleType(e.target.value)}
                     className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
                   >
-                    {VEHICLE_TYPES.map((v) => (
+                    {LOAD_VEHICLE_TYPES.map((v) => (
                       <option key={v.value} value={v.value}>
                         {lang === 'en' ? v.labelEn : v.label}
                       </option>
                     ))}
                   </select>
                 </div>
-                <div className="space-y-1.5">
+
+                <div className="space-y-1.5 md:col-span-3">
                   <Label htmlFor="load-weight">{t('Ağırlık (kg)', 'Weight (kg)')}</Label>
                   <Input
                     id="load-weight"
@@ -326,6 +391,36 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                     onChange={(e) => setWeightKg(e.target.value)}
                     placeholder={t('ör. 4500', 'e.g. 4500')}
                   />
+                </div>
+
+                <div className="space-y-1.5 md:col-span-5">
+                  <Label>{t('Yükleme Tipi (Çoklu Seçim)', 'Load Type (Multi-select)')}</Label>
+                  <div className="grid grid-cols-2 gap-2" role="group" aria-label={t('Yükleme Tipi', 'Load Type')}>
+                    {(
+                      [
+                        { key: 'komple', label: t('Komple Araç', 'Full Truckload') },
+                        { key: 'parsiyel', label: t('Parsiyel', 'Partial') },
+                      ] as const
+                    ).map((opt) => {
+                      const active = loadModes.includes(opt.key);
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleLoadMode(opt.key)}
+                          className={`flex h-9 items-center justify-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                            active
+                              ? 'border-primary bg-primary text-primary-foreground shadow-xs'
+                              : 'border-input bg-background text-foreground hover:bg-muted'
+                          }`}
+                        >
+                          {active && <Check className="h-3.5 w-3.5 shrink-0" />}
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -352,17 +447,85 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="load-desc">{t('Açıklama', 'Description')}</Label>
-                <Textarea
-                  id="load-desc"
-                  rows={3}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder={t(
-                    'Yükleme saati, paketleme veya ek gereksinimler',
-                    'Loading window, packaging, or special instructions'
-                  )}
+              <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-4">
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="load-pallets" className="text-xs">
+                      {t('Palet Sayısı', 'Pallet Count')}
+                    </Label>
+                    <Input
+                      id="load-pallets"
+                      type="number"
+                      min="0"
+                      value={palletCount}
+                      onChange={(e) => setPalletCount(e.target.value)}
+                      placeholder={t('ör. 12', 'e.g. 12')}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="load-length" className="text-xs">
+                      {t('Uzunluk (cm)', 'Length (cm)')}
+                    </Label>
+                    <Input
+                      id="load-length"
+                      type="number"
+                      min="0"
+                      value={lengthCm}
+                      onChange={(e) => setLengthCm(e.target.value)}
+                      placeholder={t('ör. 120', 'e.g. 120')}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="load-width" className="text-xs">
+                      {t('Genişlik (cm)', 'Width (cm)')}
+                    </Label>
+                    <Input
+                      id="load-width"
+                      type="number"
+                      min="0"
+                      value={widthCm}
+                      onChange={(e) => setWidthCm(e.target.value)}
+                      placeholder={t('ör. 80', 'e.g. 80')}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="load-height" className="text-xs">
+                      {t('Yükseklik (cm)', 'Height (cm)')}
+                    </Label>
+                    <Input
+                      id="load-height"
+                      type="number"
+                      min="0"
+                      value={heightCm}
+                      onChange={(e) => setHeightCm(e.target.value)}
+                      placeholder={t('ör. 150', 'e.g. 150')}
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="load-desc">{t('Açıklama', 'Description')}</Label>
+                  <Textarea
+                    id="load-desc"
+                    rows={3}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder={t(
+                      'Palet sayısı, yük ölçüleri, yükleme saati, paketleme veya ek gereksinimler',
+                      'Pallet count, cargo dimensions, loading window, packaging, or special instructions'
+                    )}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label>{t('Teslimat Adresi Haritası (Google Maps)', 'Delivery Address Map (Google Maps)')}</Label>
+                <DeliveryGoogleMap
+                  address={deliveryAddress}
+                  interactive
+                  heightClass="h-[280px]"
+                  title={t('Teslimat Adresi', 'Delivery Address')}
+                  onLocationChange={handleDeliveryLocationChange}
                 />
               </div>
 
@@ -419,7 +582,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
             className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
           >
             <option value="">{t('Tüm Araç Tipleri', 'All Vehicle Types')}</option>
-            {VEHICLE_TYPES.map((v) => (
+            {LOAD_VEHICLE_TYPES.map((v) => (
               <option key={v.value} value={v.value}>
                 {lang === 'en' ? v.labelEn : v.label}
               </option>
@@ -467,32 +630,58 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
             </Card>
           ) : (
             loads.map((item) => (
-              <button
+              <div
                 key={item.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => setSelectedId(item.id)}
-                className={`w-full text-left rounded-xl border p-4 transition-colors ${
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedId(item.id);
+                  }
+                }}
+                className={`w-full text-left rounded-xl border p-4 transition-colors cursor-pointer ${
                   selectedId === item.id
                     ? 'border-primary bg-primary/5'
                     : 'border-border bg-card hover:bg-muted/40'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>
-                    {vehicleLabel(item.vehicleType, lang)} · {statusLabel(item.status, lang)}
-                  </span>
-                  <span className="tabular-nums">
-                    {item.offerCount} {t('teklif', 'bids')}
-                    {item.lowestOffer
-                      ? ` · ${t('En düşük', 'Lowest')} ${item.lowestOffer.toLocaleString(numLocale)} TL`
-                      : ''}
-                  </span>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span>
+                        {vehicleLabel(item.vehicleType, lang)} · {statusLabel(item.status, lang)}
+                      </span>
+                      <span className="tabular-nums">
+                        {item.offerCount} {t('teklif', 'bids')}
+                        {item.lowestOffer
+                          ? ` · ${t('En düşük', 'Lowest')} ${item.lowestOffer.toLocaleString(numLocale)} TL`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="mt-1 font-semibold text-foreground">{item.title}</div>
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {item.pickupAddress} → {item.deliveryAddress}
+                    </div>
+                  </div>
+                  <div className="shrink-0 flex items-center">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-8 gap-1.5 px-2.5 text-xs whitespace-nowrap"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMapModalLoad(item);
+                      }}
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-primary" />
+                      {t('Teslim Adresini Haritada gör', 'View Delivery Address on Map')}
+                    </Button>
+                  </div>
                 </div>
-                <div className="mt-1 font-semibold text-foreground">{item.title}</div>
-                <div className="mt-1 text-xs text-muted-foreground">
-                  {item.pickupAddress} → {item.deliveryAddress}
-                </div>
-              </button>
+              </div>
             ))
           )}
         </div>
@@ -517,20 +706,36 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
           ) : (
             <Card>
               <CardHeader>
-                <div className="text-xs text-muted-foreground">
-                  {vehicleLabel(detail.load.vehicleType, lang)} ·{' '}
-                  {statusLabel(detail.load.status, lang)} · {t('Sahibi', 'Owner')}:{' '}
-                  {detail.load.customerName}
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="text-xs text-muted-foreground">
+                      {vehicleLabel(detail.load.vehicleType, lang)} ·{' '}
+                      {statusLabel(detail.load.status, lang)} · {t('Sahibi', 'Owner')}:{' '}
+                      {detail.load.customerName}
+                    </div>
+                    <CardTitle>{detail.load.title}</CardTitle>
+                    <CardDescription>
+                      {detail.load.pickupAddress} → {detail.load.deliveryAddress}
+                      {detail.load.weightKg ? ` (${detail.load.weightKg} kg)` : ''}
+                    </CardDescription>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="gap-1.5 text-xs shrink-0"
+                    onClick={() => setMapModalLoad(detail.load)}
+                  >
+                    <MapPin className="h-3.5 w-3.5 text-primary" />
+                    {t('Teslim Adresini Haritada gör', 'View Delivery Address on Map')}
+                  </Button>
                 </div>
-                <CardTitle>{detail.load.title}</CardTitle>
-                <CardDescription>
-                  {detail.load.pickupAddress} → {detail.load.deliveryAddress}
-                  {detail.load.weightKg ? ` (${detail.load.weightKg} kg)` : ''}
-                </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">
                 {detail.load.description && (
-                  <p className="text-sm text-muted-foreground">{detail.load.description}</p>
+                  <p className="whitespace-pre-line text-sm text-muted-foreground">
+                    {detail.load.description}
+                  </p>
                 )}
 
                 {detail.load.assignedCarrierId && (
@@ -850,6 +1055,30 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
           )}
         </div>
       </div>
+
+      <Dialog open={Boolean(mapModalLoad)} onOpenChange={(open) => !open && setMapModalLoad(null)}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <MapPin className="h-4 w-4 text-primary" />
+              {mapModalLoad?.title || t('Teslimat Adresi', 'Delivery Address')}
+            </DialogTitle>
+            <DialogDescription>
+              {t('Teslimat Adresi', 'Delivery Address')}: {mapModalLoad?.deliveryAddress}
+            </DialogDescription>
+          </DialogHeader>
+          {mapModalLoad && (
+            <DeliveryGoogleMap
+              key={mapModalLoad.id}
+              address={mapModalLoad.deliveryAddress}
+              initialLat={mapModalLoad.deliveryLat}
+              initialLng={mapModalLoad.deliveryLng}
+              title={mapModalLoad.title}
+              heightClass="h-[380px]"
+            />
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

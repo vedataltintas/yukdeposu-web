@@ -13,12 +13,12 @@ interface IncomingOffer {
   id: string;
   requestId: string;
   loadTitle: string;
-  carrierId: number;
+  carrierId: string;
   carrierName: string;
   carrierCompany: string | null;
   price: number;
   counterPrice: number | null;
-  counterBy: number | null;
+  counterBy: string | null;
   message: string | null;
   status: string;
 }
@@ -31,7 +31,7 @@ interface MyOffer {
   deliveryAddress: string;
   price: number;
   counterPrice: number | null;
-  counterBy: number | null;
+  counterBy: string | null;
   message: string | null;
   status: string;
 }

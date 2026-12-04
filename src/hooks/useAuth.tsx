@@ -7,19 +7,33 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPhoneNumber,
   signInWithPopup,
   signOut as firebaseSignOut,
+  updateProfile,
+  type ConfirmationResult,
+  type RecaptchaVerifier,
   type User,
 } from 'firebase/auth';
 import { apiFetch } from '@/lib/api';
-import { auth, googleAuthProvider } from '@/lib/firebase';
+import {
+  ensureFirebaseReady,
+  getFirebaseAuth,
+  getFirebaseAuthOrNull,
+  googleAuthProvider,
+} from '@/lib/firebase';
+import { setPendingSignupProfile } from '@/lib/firestore-api';
 
 export type AppRole = 'musteri' | 'tasiyici' | 'surucu' | 'admin';
+export type SelectableRole = 'musteri' | 'tasiyici' | 'surucu';
 export type AdminDepartment = string;
 
 export interface DbUserProfile {
-  id: number;
+  id: string;
   uid: string;
   email: string;
   role: AppRole;
@@ -39,7 +53,28 @@ interface AuthContextValue {
   department: AdminDepartment | null;
   fullName: string | null;
   loading: boolean;
+  firebaseConfigured: boolean;
   signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (params: {
+    email: string;
+    password: string;
+    fullName: string;
+    role: SelectableRole;
+  }) => Promise<void>;
+  sendPasswordReset: (email: string, lang?: 'tr' | 'en') => Promise<void>;
+  sendPhoneOtp: (
+    phoneE164: string,
+    verifier: RecaptchaVerifier,
+    lang?: 'tr' | 'en'
+  ) => Promise<ConfirmationResult>;
+  verifyPhoneOtp: (params: {
+    confirmationResult: ConfirmationResult;
+    code: string;
+    fullName?: string;
+    role?: SelectableRole;
+    phoneE164?: string;
+  }) => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -50,6 +85,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [dbUser, setDbUser] = useState<DbUserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [firebaseConfigured, setFirebaseConfigured] = useState(true);
 
   const fetchBackendProfile = useCallback(async () => {
     try {
@@ -62,30 +98,141 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      setUser(firebaseUser);
-      if (firebaseUser) {
-        await fetchBackendProfile();
-      } else {
-        setDbUser(null);
-      }
-      setLoading(false);
-    });
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
 
-    return () => unsubscribe();
+    (async () => {
+      const ready = await ensureFirebaseReady();
+      if (!active) return;
+
+      setFirebaseConfigured(ready);
+      if (!ready) {
+        setLoading(false);
+        return;
+      }
+
+      const auth = getFirebaseAuth();
+      unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+        if (!active) return;
+        setUser(firebaseUser);
+        if (firebaseUser) {
+          await fetchBackendProfile();
+        } else {
+          setDbUser(null);
+        }
+        if (active) setLoading(false);
+      });
+    })();
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
   }, [fetchBackendProfile]);
 
+  const requireAuthInstance = async () => {
+    const ready = await ensureFirebaseReady();
+    setFirebaseConfigured(ready);
+    if (!ready) {
+      throw new Error(
+        'Firebase API anahtarı bulunamadı. Lütfen ortam değişkeni olarak FIREBASE_API_KEY veya VITE_FIREBASE_API_KEY ekleyin.'
+      );
+    }
+    return getFirebaseAuth();
+  };
+
   const signInWithGoogle = async () => {
+    const auth = await requireAuthInstance();
     await signInWithPopup(auth, googleAuthProvider);
   };
 
+  const signInWithEmail = async (email: string, password: string) => {
+    const auth = await requireAuthInstance();
+    await signInWithEmailAndPassword(auth, email.trim(), password);
+  };
+
+  const signUpWithEmail = async (params: {
+    email: string;
+    password: string;
+    fullName: string;
+    role: SelectableRole;
+  }) => {
+    const auth = await requireAuthInstance();
+    const cleanName = params.fullName.trim();
+    setPendingSignupProfile({
+      fullName: cleanName,
+      role: params.role,
+    });
+    try {
+      const cred = await createUserWithEmailAndPassword(
+        auth,
+        params.email.trim(),
+        params.password
+      );
+      if (cleanName) {
+        await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+      }
+      await fetchBackendProfile();
+    } catch (err) {
+      setPendingSignupProfile(null);
+      throw err;
+    }
+  };
+
+  const sendPasswordReset = async (email: string, lang: 'tr' | 'en' = 'tr') => {
+    const auth = await requireAuthInstance();
+    auth.languageCode = lang;
+    await sendPasswordResetEmail(auth, email.trim());
+  };
+
+  const sendPhoneOtp = async (
+    phoneE164: string,
+    verifier: RecaptchaVerifier,
+    lang: 'tr' | 'en' = 'tr'
+  ) => {
+    const auth = await requireAuthInstance();
+    auth.languageCode = lang;
+    return signInWithPhoneNumber(auth, phoneE164, verifier);
+  };
+
+  const verifyPhoneOtp = async (params: {
+    confirmationResult: ConfirmationResult;
+    code: string;
+    fullName?: string;
+    role?: SelectableRole;
+    phoneE164?: string;
+  }) => {
+    const cleanName = params.fullName?.trim() || undefined;
+    if (cleanName || params.role || params.phoneE164) {
+      setPendingSignupProfile({
+        fullName: cleanName,
+        role: params.role,
+        phone: params.phoneE164,
+      });
+    }
+    try {
+      const cred = await params.confirmationResult.confirm(params.code.trim());
+      if (cleanName && !cred.user.displayName) {
+        await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+      }
+      await fetchBackendProfile();
+    } catch (err) {
+      setPendingSignupProfile(null);
+      throw err;
+    }
+  };
+
   const signOut = async () => {
-    await firebaseSignOut(auth);
+    const auth = getFirebaseAuthOrNull();
+    if (auth) {
+      await firebaseSignOut(auth);
+    }
     setDbUser(null);
   };
 
   const refreshProfile = async () => {
-    if (auth.currentUser) {
+    const auth = getFirebaseAuthOrNull();
+    if (auth?.currentUser) {
       await fetchBackendProfile();
     }
   };
@@ -99,7 +246,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         department: dbUser?.department ?? null,
         fullName: dbUser?.fullName ?? user?.displayName ?? null,
         loading,
+        firebaseConfigured,
         signInWithGoogle,
+        signInWithEmail,
+        signUpWithEmail,
+        sendPasswordReset,
+        sendPhoneOtp,
+        verifyPhoneOtp,
         signOut,
         refreshProfile,
       }}
