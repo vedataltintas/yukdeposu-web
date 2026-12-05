@@ -60,30 +60,40 @@ export function LandingPage() {
     <>
       <section className="gradient-hero relative overflow-hidden text-brand-foreground">
         <div className="absolute inset-0 opacity-10 [background-image:radial-gradient(circle_at_1px_1px,white_1px,transparent_0)] [background-size:24px_24px]" />
-        <div className="container relative mx-auto px-4 py-20 md:py-28">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none select-none absolute inset-x-0 top-12 sm:top-10 md:top-12 flex justify-center px-4"
+        >
+          <img
+            src="/assets/aistudio/yukdeposu-png_8b5c41fe.png"
+            alt=""
+            className="w-[360px] sm:w-[600px] md:w-[760px] max-w-[94%] h-auto object-contain mix-blend-multiply opacity-35 brightness-105 contrast-125"
+          />
+        </div>
+        <div className="container relative z-10 mx-auto px-4 pt-6 pb-16 sm:pt-8 md:pt-12 md:pb-20">
           <div className="mx-auto max-w-4xl text-center">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-white/90">
+            <span className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3.5 py-1 text-xs font-medium text-white/95 backdrop-blur-xs">
               <ShieldCheck className="h-4 w-4 text-accent" />{' '}
               {t('Lisanslı ve sigortalı taşıyıcı ağı', 'Licensed & insured carrier network')}
             </span>
-            <h1 className="mt-5 text-4xl font-bold leading-tight md:text-6xl">
+            <h1 className="mt-20 sm:mt-28 md:mt-32 text-4xl font-bold leading-tight md:text-6xl">
               {lang === 'en' ? (
                 <>
-                  Turkey&apos;s trusted <span className="text-accent">logistics</span> infrastructure
+                  Secure Global <span className="text-accent">Logistics</span> Infrastructure
                 </>
               ) : (
                 <>
-                  Türkiye&apos;nin güvenilir <span className="text-accent">lojistik</span> altyapısı
+                  Güvenli Küresel <span className="text-accent">Lojistik</span> Altyapı
                 </>
               )}
             </h1>
-            <p className="mx-auto mt-6 max-w-2xl text-lg text-white/85 md:text-xl">
+            <p className="mx-auto mt-5 max-w-2xl text-lg text-white/85 md:text-xl">
               {t(
                 'YÜK DEPOSU; karadan denize, demiryolundan havayoluna kadar tüm taşıma modlarında yük sahiplerini doğrulanmış taşıyıcılarla güvenle buluşturur.',
                 'YÜK DEPOSU safely connects shippers with verified carriers across road, rail, sea, and air freight.'
               )}
             </p>
-            <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
               <Button size="lg" variant="hero" asChild>
                 <Link to="/auth">
                   {t('Google ile Giriş / Kayıt', 'Sign In / Register with Google')}

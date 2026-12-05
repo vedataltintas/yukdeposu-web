@@ -27,6 +27,7 @@ import {
   googleAuthProvider,
 } from '@/lib/firebase';
 import { setPendingSignupProfile } from '@/lib/firestore-api';
+import { buildDemoSignupPayload } from '@/lib/demo-signup';
 
 export type AppRole = 'musteri' | 'tasiyici' | 'surucu' | 'admin';
 export type SelectableRole = 'musteri' | 'tasiyici' | 'surucu';
@@ -75,6 +76,10 @@ interface AuthContextValue {
     role?: SelectableRole;
     phoneE164?: string;
   }) => Promise<void>;
+  signUpDemoAccount: (params: {
+    role: SelectableRole;
+    fullName?: string;
+  }) => Promise<{ email: string; fullName: string; role: SelectableRole }>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -222,6 +227,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const signUpDemoAccount = async (params: {
+    role: SelectableRole;
+    fullName?: string;
+  }) => {
+    const payload = buildDemoSignupPayload(params.role, params.fullName);
+    await signUpWithEmail(payload);
+    return {
+      email: payload.email,
+      fullName: payload.fullName,
+      role: payload.role,
+    };
+  };
+
   const signOut = async () => {
     const auth = getFirebaseAuthOrNull();
     if (auth) {
@@ -253,6 +271,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         sendPasswordReset,
         sendPhoneOtp,
         verifyPhoneOtp,
+        signUpDemoAccount,
         signOut,
         refreshProfile,
       }}
