@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { toast } from 'sonner';
 import {
   Truck,
   Package,
@@ -13,12 +15,15 @@ import {
   Shield,
   FileSignature,
   Bell,
+  User,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Logo } from '@/components/Logo';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { apiFetch } from '@/lib/api';
+import { ensureFirebaseReady, getFirestoreDb } from '@/lib/firebase';
+import { isNewLoadBroadcastNotification } from '@/lib/notifications';
 
 interface NotificationResponse {
   unreadCount: number;
@@ -38,13 +43,97 @@ export function Navbar() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [notifOpen, setNotifOpen] = useState(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const snapshotInitializedRef = useRef(false);
 
   const { data: notifData } = useQuery({
-    queryKey: ['notifications'],
+    queryKey: ['notifications', user?.uid, role],
     queryFn: () => apiFetch<NotificationResponse>('/api/notifications'),
-    enabled: !!user,
-    refetchInterval: 30000,
+    enabled: !!user && !!role,
   });
+
+  useEffect(() => {
+    if (!user?.uid || !role) {
+      seenNotifIdsRef.current.clear();
+      snapshotInitializedRef.current = false;
+      return;
+    }
+
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+    seenNotifIdsRef.current.clear();
+    snapshotInitializedRef.current = false;
+
+    (async () => {
+      const ready = await ensureFirebaseReady();
+      if (!active || !ready) return;
+
+      const db = getFirestoreDb();
+      const q = query(
+        collection(db, 'users', user.uid, 'notifications'),
+        where('read', '==', false),
+        limit(20)
+      );
+
+      unsubscribe = onSnapshot(
+        q,
+        (snap) => {
+          if (!active) return;
+
+          if (!snapshotInitializedRef.current) {
+            for (const d of snap.docs) {
+              seenNotifIdsRef.current.add(d.id);
+            }
+            snapshotInitializedRef.current = true;
+            return;
+          }
+
+          let hasRelevantChange = false;
+          for (const change of snap.docChanges()) {
+            if (change.type !== 'added') {
+              hasRelevantChange = true;
+              continue;
+            }
+            const docId = change.doc.id;
+            if (seenNotifIdsRef.current.has(docId)) continue;
+            seenNotifIdsRef.current.add(docId);
+
+            const data = change.doc.data();
+            const isNewLoadAlert = isNewLoadBroadcastNotification({
+              title: data.title,
+              linkRoute: data.linkRoute,
+            });
+
+            // Customers must never receive alerts for other customers' new load listings
+            if (role === 'musteri' && isNewLoadAlert) {
+              continue;
+            }
+
+            hasRelevantChange = true;
+
+            // Only carriers & drivers get live new-load listing alerts; other personal alerts show normally
+            if (!isNewLoadAlert || role === 'tasiyici' || role === 'surucu') {
+              const titleText = String(data.title ?? t('Yeni Bildirim', 'New Notification'));
+              const bodyText = typeof data.body === 'string' ? data.body : undefined;
+              toast.info(titleText, { description: bodyText });
+            }
+          }
+
+          if (hasRelevantChange) {
+            qc.invalidateQueries({ queryKey: ['notifications'] });
+          }
+        },
+        (err) => {
+          console.warn('Notification listener error:', err);
+        }
+      );
+    })();
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [user?.uid, role, qc, t]);
 
   const handleOpenNotif = async (id: string, link: string | null) => {
     try {
@@ -148,6 +237,15 @@ export function Navbar() {
                 <Link to="/sozlesmeler">
                   <FileSignature className="h-4 w-4" /> {t('Sözleşmeler', 'Contracts')}
                 </Link>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="whitespace-nowrap shrink-0"
+                onClick={() => navigate('/panel?profil=1', { state: { openProfileAt: Date.now() } })}
+              >
+                <User className="h-4 w-4" /> {t('Profil', 'Profile')}
               </Button>
               {role === 'admin' && (
                 <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>

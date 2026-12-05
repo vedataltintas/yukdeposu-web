@@ -18,7 +18,8 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { LeadForm } from '@/components/LeadForm';
-import { vehicleLabel } from '@/lib/constants';
+import { statusLabel, vehicleLabel } from '@/lib/constants';
+import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { apiFetch } from '@/lib/api';
 
@@ -33,6 +34,7 @@ interface PublicLoad {
 }
 
 export function LandingPage() {
+  const { user, role } = useAuth();
   const { lang, t } = useLanguage();
   const { data: openLoads = [] } = useQuery({
     queryKey: ['public-loads'],
@@ -166,21 +168,56 @@ export function LandingPage() {
             </Button>
           </div>
           <div className="grid gap-4 md:grid-cols-3">
-            {openLoads.slice(0, 6).map((item) => (
-              <div
-                key={item.id}
-                className="rounded-xl border border-border bg-card p-5 shadow-card space-y-2"
-              >
-                <div className="text-xs text-muted-foreground">
-                  {vehicleLabel(item.vehicleType, lang)}
-                  {item.weightKg ? ` · ${item.weightKg} kg` : ''}
+            {openLoads.slice(0, 6).map((item) => {
+              const isOpen = item.status === 'open';
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-col justify-between rounded-xl border border-border bg-card p-5 shadow-card space-y-3"
+                >
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span>
+                        {vehicleLabel(item.vehicleType, lang)}
+                        {item.weightKg ? ` · ${item.weightKg} kg` : ''}
+                      </span>
+                      <span
+                        className={`font-medium ${
+                          isOpen ? 'text-primary' : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {statusLabel(item.status, lang)}
+                      </span>
+                    </div>
+                    <h3 className="font-semibold text-foreground">{item.title}</h3>
+                    <p className="text-xs text-muted-foreground">
+                      {item.pickupAddress} → {item.deliveryAddress}
+                    </p>
+                  </div>
+                  {role !== 'musteri' && (
+                    <div className="pt-1">
+                      {isOpen ? (
+                        <Button size="sm" className="w-full" asChild>
+                          <Link to={user ? '/talepler' : '/auth'}>
+                            {t('Teklif Ver', 'Place Bid')}
+                          </Link>
+                        </Button>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled
+                          className="w-full opacity-60"
+                        >
+                          {t('Teklif Ver', 'Place Bid')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <h3 className="font-semibold text-foreground">{item.title}</h3>
-                <p className="text-xs text-muted-foreground">
-                  {item.pickupAddress} → {item.deliveryAddress}
-                </p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}

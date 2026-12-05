@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Package,
@@ -9,6 +9,9 @@ import {
   Save,
   Loader2,
   MapPin,
+  User,
+  X,
+  ChevronRight,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -20,6 +23,33 @@ import { useLanguage } from '@/hooks/useLanguage';
 import { apiFetch } from '@/lib/api';
 import { statusLabel, vehicleLabel } from '@/lib/constants';
 import { toast } from 'sonner';
+
+const PROFILE_SAVED_KEY_PREFIX = 'yukdeposu_profile_saved_';
+
+function hasCompletedProfile(
+  dbUser: {
+    id: string;
+    companyName: string | null;
+    taxNo: string | null;
+    taxOffice: string | null;
+    address: string | null;
+  } | null
+): boolean {
+  if (!dbUser) return false;
+  try {
+    if (localStorage.getItem(`${PROFILE_SAVED_KEY_PREFIX}${dbUser.id}`) === '1') {
+      return true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return Boolean(
+    dbUser.companyName?.trim() ||
+      dbUser.taxNo?.trim() ||
+      dbUser.taxOffice?.trim() ||
+      dbUser.address?.trim()
+  );
+}
 
 interface DashboardSummary {
   kpis: {
@@ -53,6 +83,8 @@ interface DashboardSummary {
 export function DashboardPage() {
   const { dbUser, role, refreshProfile } = useAuth();
   const { lang, t } = useLanguage();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [companyName, setCompanyName] = useState('');
@@ -61,6 +93,9 @@ export function DashboardPage() {
   const [address, setAddress] = useState('');
   const [selectedRole, setSelectedRole] = useState<'musteri' | 'tasiyici' | 'surucu'>('musteri');
   const [saving, setSaving] = useState(false);
+  const [showProfileCard, setShowProfileCard] = useState(false);
+  const initializedUserIdRef = useRef<string | null>(null);
+  const profileCardRef = useRef<HTMLDivElement | null>(null);
 
   const { data: summary } = useQuery({
     queryKey: ['dashboard-summary', role],
@@ -79,7 +114,50 @@ export function DashboardPage() {
     if (dbUser.role === 'musteri' || dbUser.role === 'tasiyici' || dbUser.role === 'surucu') {
       setSelectedRole(dbUser.role);
     }
-  }, [dbUser]);
+
+    if (initializedUserIdRef.current !== dbUser.id) {
+      initializedUserIdRef.current = dbUser.id;
+      const requestedOpen =
+        searchParams.get('profil') === '1' ||
+        Boolean((location.state as { openProfileAt?: number } | null)?.openProfileAt);
+      setShowProfileCard(requestedOpen || !hasCompletedProfile(dbUser));
+    }
+  }, [dbUser, location.state, searchParams]);
+
+  const openProfileAt = (location.state as { openProfileAt?: number } | null)?.openProfileAt;
+  const profileParam = searchParams.get('profil');
+  const lastHandledOpenRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const hasNewStateTrigger =
+      typeof openProfileAt === 'number' && lastHandledOpenRef.current !== openProfileAt;
+    if (hasNewStateTrigger) {
+      lastHandledOpenRef.current = openProfileAt;
+    }
+    if (profileParam === '1' || hasNewStateTrigger) {
+      setShowProfileCard(true);
+      requestAnimationFrame(() => {
+        profileCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    }
+  }, [profileParam, openProfileAt]);
+
+  const handleToggleProfileCard = () => {
+    setShowProfileCard((prev) => {
+      const next = !prev;
+      if (!next && searchParams.get('profil') === '1') {
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete('profil');
+        setSearchParams(nextParams, { replace: true });
+      }
+      if (next) {
+        requestAnimationFrame(() => {
+          profileCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      }
+      return next;
+    });
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,7 +175,20 @@ export function DashboardPage() {
           ...(role !== 'admin' ? { role: selectedRole } : {}),
         }),
       });
+      if (dbUser?.id) {
+        try {
+          localStorage.setItem(`${PROFILE_SAVED_KEY_PREFIX}${dbUser.id}`, '1');
+        } catch {
+          // ignore storage errors
+        }
+      }
       await refreshProfile();
+      setShowProfileCard(false);
+      if (searchParams.get('profil') === '1') {
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete('profil');
+        setSearchParams(nextParams, { replace: true });
+      }
       toast.success(t('Profil ve hesap ayarları kaydedildi.', 'Profile and account settings saved.'));
     } catch (err) {
       toast.error(
@@ -113,30 +204,78 @@ export function DashboardPage() {
   const kpis = summary?.kpis;
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
   const roleCards =
-    role === 'tasiyici'
+    role === 'tasiyici' || role === 'surucu'
       ? [
-          { label: t('Açık Yük İhalesi', 'Open Tenders'), value: kpis?.openLoads ?? 0 },
-          { label: t('Aktif Sevkiyatım', 'My Active Shipments'), value: kpis?.activeShipments ?? 0 },
-          { label: t('Bekleyen Teklifim', 'My Pending Bids'), value: kpis?.pendingOffers ?? 0 },
           {
-            label: t('Filo (Araç / Sürücü)', 'Fleet (Vehicles / Drivers)'),
-            value: `${kpis?.vehicleCount ?? 0} / ${kpis?.driverCount ?? 0}`,
+            label: t('Açık Yük İhalesi', 'Open Tenders'),
+            value: kpis?.openLoads ?? 0,
+            to: '/talepler?scope=open',
           },
-          { label: t('Onay Bekleyen Sözleşme', 'Pending Contracts'), value: kpis?.unsignedContracts ?? 0 },
+          {
+            label: t('Aktif Sevkiyatım', 'My Active Shipments'),
+            value: kpis?.activeShipments ?? 0,
+            to: '/talepler?scope=active',
+          },
+          {
+            label:
+              role === 'surucu'
+                ? t('Sürücü Görevlerim', 'My Driver Jobs')
+                : t('Bekleyen Teklifim', 'My Pending Bids'),
+            value: role === 'surucu' ? kpis?.myLoads ?? 0 : kpis?.pendingOffers ?? 0,
+            to: role === 'surucu' ? '/tasiyici' : '/tekliflerim',
+          },
+          {
+            label:
+              role === 'surucu'
+                ? t('Canlı Konum', 'Live Location')
+                : t('Filo (Araç / Sürücü)', 'Fleet (Vehicles / Drivers)'),
+            value:
+              role === 'surucu'
+                ? t('Paylaş', 'Share')
+                : `${kpis?.vehicleCount ?? 0} / ${kpis?.driverCount ?? 0}`,
+            to: role === 'surucu' ? '/konum' : '/tasiyici',
+          },
+          {
+            label: t('Onay Bekleyen Sözleşme', 'Pending Contracts'),
+            value: kpis?.unsignedContracts ?? 0,
+            to: '/sozlesmeler',
+          },
           {
             label: t('Taşıma Hacmi', 'Freight Volume'),
             value: `${(kpis?.totalVolume ?? 0).toLocaleString(numLocale)} TL`,
+            to: '/sozlesmeler',
           },
         ]
       : [
-          { label: t('Yük Taleplerim', 'My Load Requests'), value: kpis?.myLoads ?? 0 },
-          { label: t('Aktif Sevkiyat', 'Active Shipments'), value: kpis?.activeShipments ?? 0 },
-          { label: t('Bekleyen Teklif', 'Pending Offers'), value: kpis?.pendingOffers ?? 0 },
-          { label: t('Tamamlanan Taşıma', 'Completed Shipments'), value: kpis?.completedJobs ?? 0 },
-          { label: t('Onay Bekleyen Sözleşme', 'Pending Contracts'), value: kpis?.unsignedContracts ?? 0 },
+          {
+            label: t('Yük Taleplerim', 'My Load Requests'),
+            value: kpis?.myLoads ?? 0,
+            to: '/talepler?scope=all',
+          },
+          {
+            label: t('Aktif Sevkiyat', 'Active Shipments'),
+            value: kpis?.activeShipments ?? 0,
+            to: '/talepler?scope=active',
+          },
+          {
+            label: t('Bekleyen Teklif', 'Pending Offers'),
+            value: kpis?.pendingOffers ?? 0,
+            to: '/gelen-teklifler',
+          },
+          {
+            label: t('Tamamlanan Taşıma', 'Completed Shipments'),
+            value: kpis?.completedJobs ?? 0,
+            to: '/talepler?scope=completed',
+          },
+          {
+            label: t('Onay Bekleyen Sözleşme', 'Pending Contracts'),
+            value: kpis?.unsignedContracts ?? 0,
+            to: '/sozlesmeler',
+          },
           {
             label: t('Toplam İşlem Hacmi', 'Total Volume'),
             value: `${(kpis?.totalVolume ?? 0).toLocaleString(numLocale)} TL`,
+            to: '/sozlesmeler',
           },
         ];
 
@@ -186,7 +325,8 @@ export function DashboardPage() {
           )}
           <Button variant="outline" asChild>
             <Link to="/talepler">
-              <Truck className="h-4 w-4" /> {t('Tüm Talepler', 'All Loads')}
+              <Truck className="h-4 w-4" />{' '}
+              {role === 'musteri' ? t('Taleplerim', 'My Loads') : t('Tüm Talepler', 'All Loads')}
             </Link>
           </Button>
           {(role === 'tasiyici' || role === 'surucu' || role === 'admin') && (
@@ -202,26 +342,40 @@ export function DashboardPage() {
               <FileSignature className="h-4 w-4" /> {t('Sözleşmeler', 'Contracts')}
             </Link>
           </Button>
+          <Button
+            type="button"
+            variant={showProfileCard ? 'default' : 'outline'}
+            onClick={handleToggleProfileCard}
+          >
+            <User className="h-4 w-4" /> {t('Profil', 'Profile')}
+          </Button>
         </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         {roleCards.map((c) => (
-          <Card key={c.label}>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-xs font-medium text-muted-foreground">
-                {c.label}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-xl font-bold tabular-nums">{c.value}</div>
-            </CardContent>
-          </Card>
+          <Link
+            key={c.label}
+            to={c.to}
+            className="group block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <Card className="h-full transition-all duration-150 hover:-translate-y-0.5 hover:border-primary/60 hover:shadow-md cursor-pointer">
+              <CardHeader className="pb-2 flex flex-row items-center justify-between gap-1 space-y-0">
+                <CardTitle className="text-xs font-medium text-muted-foreground group-hover:text-foreground transition-colors">
+                  {c.label}
+                </CardTitle>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-primary" />
+              </CardHeader>
+              <CardContent>
+                <div className="text-xl font-bold tabular-nums">{c.value}</div>
+              </CardContent>
+            </Card>
+          </Link>
         ))}
       </div>
 
       <div className="grid gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-6 space-y-4">
+        <div className={`${showProfileCard ? 'lg:col-span-6' : 'lg:col-span-12'} space-y-4`}>
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
@@ -260,7 +414,11 @@ export function DashboardPage() {
               ) : (
                 <div className="divide-y rounded-lg border">
                   {summary?.activeShipments.map((s) => (
-                    <div key={s.id} className="p-3 text-xs space-y-1">
+                    <Link
+                      key={s.id}
+                      to={`/talepler?scope=active&load=${encodeURIComponent(s.id)}`}
+                      className="block p-3 text-xs space-y-1 transition-colors hover:bg-muted/50"
+                    >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-sm text-foreground">{s.title}</span>
                         <span className="font-medium text-primary">
@@ -275,7 +433,7 @@ export function DashboardPage() {
                           GPS: {s.liveLocation.latitude.toFixed(4)}, {s.liveLocation.longitude.toFixed(4)}
                         </div>
                       )}
-                    </div>
+                    </Link>
                   ))}
                 </div>
               )}
@@ -283,18 +441,31 @@ export function DashboardPage() {
           </Card>
         </div>
 
-        <div className="lg:col-span-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>{t('Profil ve Firma Bilgileri', 'Profile & Company Details')}</CardTitle>
-              <CardDescription>
-                {t(
-                  'Hesap bilgileriniz ve rol tercihiniz merkezi olarak yönetilir.',
-                  'Your account information and role preferences are managed centrally.'
-                )}
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
+        {showProfileCard && (
+          <div ref={profileCardRef} className="lg:col-span-6">
+            <Card>
+              <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+                <div className="space-y-1.5">
+                  <CardTitle>{t('Profil ve Firma Bilgileri', 'Profile & Company Details')}</CardTitle>
+                  <CardDescription>
+                    {t(
+                      'Hesap bilgileriniz ve rol tercihiniz merkezi olarak yönetilir.',
+                      'Your account information and role preferences are managed centrally.'
+                    )}
+                  </CardDescription>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8 shrink-0"
+                  aria-label={t('Profil kartını gizle', 'Hide profile card')}
+                  onClick={handleToggleProfileCard}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </CardHeader>
+              <CardContent>
               <form onSubmit={handleSave} className="space-y-4">
                 {role !== 'admin' && (
                   <div className="space-y-1.5">
@@ -408,6 +579,7 @@ export function DashboardPage() {
             </CardContent>
           </Card>
         </div>
+        )}
       </div>
     </div>
   );

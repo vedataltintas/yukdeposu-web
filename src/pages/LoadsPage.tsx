@@ -1,6 +1,6 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Loader2,
   MapPin,
@@ -105,14 +105,51 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
   const { dbUser } = useAuth();
   const { lang, t } = useLanguage();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const parseScopeParam = (val: string | null): 'all' | 'open' | 'mine' | 'active' | 'completed' => {
+    if (val === 'open' || val === 'mine' || val === 'active' || val === 'completed' || val === 'all') {
+      return val;
+    }
+    return 'all';
+  };
+
+  const [selectedId, setSelectedId] = useState<string | null>(() => searchParams.get('load'));
   const [mapModalLoad, setMapModalLoad] = useState<LoadItem | null>(null);
-  const [scope, setScope] = useState<'all' | 'open' | 'mine' | 'active' | 'completed'>('all');
+  const [scope, setScope] = useState<'all' | 'open' | 'mine' | 'active' | 'completed'>(() =>
+    parseScopeParam(searchParams.get('scope'))
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [vehicleFilter, setVehicleFilter] = useState('');
+  const offerInputRef = useRef<HTMLInputElement | null>(null);
+  const isCustomer = dbUser?.role === 'musteri';
+  const canBidRole =
+    dbUser?.role === 'tasiyici' || dbUser?.role === 'surucu' || dbUser?.role === 'admin';
+
+  const scopeParam = searchParams.get('scope');
+  const loadParam = searchParams.get('load');
+
+  useEffect(() => {
+    if (scopeParam) {
+      setScope(parseScopeParam(scopeParam));
+    }
+    if (loadParam) {
+      setSelectedId(loadParam);
+    }
+  }, [scopeParam, loadParam]);
+
+  const handleSelectScope = (nextScope: 'all' | 'open' | 'mine' | 'active' | 'completed') => {
+    setScope(nextScope);
+    const nextParams = new URLSearchParams(searchParams);
+    if (nextScope === 'all') {
+      nextParams.delete('scope');
+    } else {
+      nextParams.set('scope', nextScope);
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
 
   // Create Load form
   const [title, setTitle] = useState('');
@@ -551,18 +588,27 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
     <div className="container mx-auto px-4 py-8 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t('Yük Talepleri', 'Load Requests')}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">
+            {isCustomer ? t('Taleplerim', 'My Load Requests') : t('Yük Talepleri', 'Load Requests')}
+          </h1>
           <p className="text-sm text-muted-foreground">
-            {t(
-              'Açık ihaleleri filtreleyin, en uygun teklifleri karşılaştırın ve pazarlık yapın.',
-              'Filter open tenders, compare ranked offers, and negotiate directly.'
-            )}
+            {isCustomer
+              ? t(
+                  'Yalnızca kendi oluşturduğunuz yük taleplerini görüntüleyin, gelen teklifleri karşılaştırın ve sevkiyatları takip edin.',
+                  'View your own load requests, compare incoming bids, and track shipments.'
+                )
+              : t(
+                  'Vitrindeki ihaleleri filtreleyin, açık ilanlara teklif verin ve pazarlık yapın.',
+                  'Filter showcase tenders, submit offers on open loads, and negotiate directly.'
+                )}
           </p>
         </div>
 
-        <Button variant="hero" size="sm" onClick={() => navigate('/yeni-ilan')}>
-          <PlusCircle className="h-4 w-4" /> {t('Yeni İlan', 'New Load')}
-        </Button>
+        {(isCustomer || dbUser?.role === 'admin') && (
+          <Button variant="hero" size="sm" onClick={() => navigate('/yeni-ilan')}>
+            <PlusCircle className="h-4 w-4" /> {t('Yeni İlan', 'New Load')}
+          </Button>
+        )}
       </div>
 
       <div className="grid gap-3 md:grid-cols-12 items-center">
@@ -591,18 +637,25 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
         </div>
         <div className="md:col-span-5 flex flex-wrap items-center rounded-lg bg-muted p-1 text-xs">
           {(
-            [
-              { key: 'all', label: t('Tümü', 'All') },
-              { key: 'open', label: t('Açık İhaleler', 'Open Tenders') },
-              { key: 'active', label: t('Aktif Taşıma', 'In Transit') },
-              { key: 'completed', label: t('Tamamlanan', 'Completed') },
-              { key: 'mine', label: t('Benim İşlerim', 'My Jobs') },
-            ] as const
+            isCustomer
+              ? ([
+                  { key: 'all', label: t('Tümü', 'All') },
+                  { key: 'open', label: t('Açık & Taşımada', 'Open & Active') },
+                  { key: 'active', label: t('Aktif Taşıma', 'In Transit') },
+                  { key: 'completed', label: t('Tamamlanan', 'Completed') },
+                ] as const)
+              : ([
+                  { key: 'all', label: t('Tümü', 'All') },
+                  { key: 'open', label: t('Vitrin İhaleleri', 'Showcase') },
+                  { key: 'active', label: t('Aktif Taşıma', 'In Transit') },
+                  { key: 'completed', label: t('Tamamlanan', 'Completed') },
+                  { key: 'mine', label: t('Benim İşlerim', 'My Jobs') },
+                ] as const)
           ).map((tab) => (
             <button
               key={tab.key}
               type="button"
-              onClick={() => setScope(tab.key)}
+              onClick={() => handleSelectScope(tab.key)}
               className={`rounded-md px-2.5 py-1.5 font-medium whitespace-nowrap transition-colors ${
                 scope === tab.key
                   ? 'bg-card text-foreground shadow-xs'
@@ -665,7 +718,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                       {item.pickupAddress} → {item.deliveryAddress}
                     </div>
                   </div>
-                  <div className="shrink-0 flex items-center">
+                  <div className="shrink-0 flex flex-col items-end gap-1.5">
                     <Button
                       type="button"
                       size="sm"
@@ -679,6 +732,25 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                       <MapPin className="h-3.5 w-3.5 text-primary" />
                       {t('Teslim Adresini Haritada gör', 'View Delivery Address on Map')}
                     </Button>
+                    {canBidRole && item.customerId !== dbUser?.id && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={item.status === 'open' ? 'default' : 'secondary'}
+                        disabled={item.status !== 'open'}
+                        className="h-8 px-3 text-xs whitespace-nowrap disabled:opacity-55"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (item.status !== 'open') return;
+                          setSelectedId(item.id);
+                          setTimeout(() => {
+                            offerInputRef.current?.focus();
+                          }, 120);
+                        }}
+                      >
+                        {t('Teklif Ver', 'Place Bid')}
+                      </Button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -804,32 +876,52 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                     </div>
                   )}
 
-                {detail.load.status === 'open' && detail.load.customerId !== dbUser?.id && (
-                  <form onSubmit={handleSubmitOffer} className="space-y-3 rounded-lg border p-4 bg-muted/20">
-                    <div className="text-sm font-semibold">{t('Teklif Ver', 'Submit a Bid')}</div>
-                    <div className="grid gap-3 md:grid-cols-3">
-                      <Input
-                        type="number"
-                        required
-                        min="1"
-                        value={offerPrice}
-                        onChange={(e) => setOfferPrice(e.target.value)}
-                        placeholder={t('Fiyat (TL)', 'Price (TL)')}
-                      />
-                      <Input
-                        className="md:col-span-2"
-                        value={offerMessage}
-                        onChange={(e) => setOfferMessage(e.target.value)}
-                        placeholder={t(
-                          'Not (ör. Yarın sabah yükleyebiliriz)',
-                          'Note (e.g. Ready for pickup tomorrow morning)'
-                        )}
-                      />
+                {canBidRole && detail.load.customerId !== dbUser?.id && (
+                  detail.load.status === 'open' ? (
+                    <form onSubmit={handleSubmitOffer} className="space-y-3 rounded-lg border p-4 bg-muted/20">
+                      <div className="text-sm font-semibold">{t('Teklif Ver', 'Submit a Bid')}</div>
+                      <div className="grid gap-3 md:grid-cols-3">
+                        <Input
+                          ref={offerInputRef}
+                          type="number"
+                          required
+                          min="1"
+                          value={offerPrice}
+                          onChange={(e) => setOfferPrice(e.target.value)}
+                          placeholder={t('Fiyat (TL)', 'Price (TL)')}
+                        />
+                        <Input
+                          className="md:col-span-2"
+                          value={offerMessage}
+                          onChange={(e) => setOfferMessage(e.target.value)}
+                          placeholder={t(
+                            'Not (ör. Yarın sabah yükleyebiliriz)',
+                            'Note (e.g. Ready for pickup tomorrow morning)'
+                          )}
+                        />
+                      </div>
+                      <Button type="submit" size="sm" disabled={submittingOffer}>
+                        {t('Teklif Ver', 'Place Bid')}
+                      </Button>
+                    </form>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/25 p-4">
+                      <div className="space-y-0.5">
+                        <div className="text-sm font-semibold text-foreground">
+                          {statusLabel(detail.load.status, lang)}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {t(
+                            'Bu ihale taşımaya döndüğü için vitrinde görüntülenir ancak yeni tekliflere kapalıdır.',
+                            'This tender has transitioned to active transit and is no longer accepting new bids.'
+                          )}
+                        </p>
+                      </div>
+                      <Button type="button" size="sm" variant="secondary" disabled className="opacity-60">
+                        {t('Teklif Ver', 'Place Bid')}
+                      </Button>
                     </div>
-                    <Button type="submit" size="sm" disabled={submittingOffer}>
-                      {t('Teklif Gönder', 'Send Offer')}
-                    </Button>
-                  </form>
+                  )
                 )}
 
                 <div className="space-y-2 border-t pt-4">
@@ -1043,10 +1135,15 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                     </>
                   ) : (
                     <p className="text-xs text-muted-foreground">
-                      {t(
-                        'İlan sahibiyle mesajlaşabilmek için önce bu ilana teklif verin.',
-                        'Submit a bid on this load first to chat with the shipper.'
-                      )}
+                      {detail.load.status !== 'open'
+                        ? t(
+                            'Bu ihale taşımaya döndüğü için mesajlaşma yalnızca ilan sahibi ve atanan taşıyıcıya açıktır.',
+                            'This load is already in transit; messaging is restricted to the shipper and assigned carrier.'
+                          )
+                        : t(
+                            'İlan sahibiyle mesajlaşabilmek için önce bu ilana teklif verin.',
+                            'Submit a bid on this load first to chat with the shipper.'
+                          )}
                     </p>
                   )}
                 </div>

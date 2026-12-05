@@ -13,6 +13,7 @@ import {
   Package,
   UserCog,
   Plus,
+  ChevronRight,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -419,25 +420,33 @@ export function AdminPanelPage() {
             </div>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {[
-                { label: t('Taşıyıcı Sayısı', 'Carriers'), value: overview?.carriers ?? 0 },
-                { label: t('Müşteri Sayısı', 'Customers'), value: overview?.customers ?? 0 },
-                { label: t('Açık Yük İlanı', 'Open Loads'), value: overview?.open_requests ?? 0 },
-                { label: t('Aktif Taşıma', 'Active Shipments'), value: overview?.active_requests ?? 0 },
-                { label: t('Yeni İletişim Talebi', 'New Leads'), value: overview?.new_leads ?? 0 },
-                { label: t('Bu Ay Ciro', 'Monthly Revenue'), value: fmtMoney(overview?.revenue_month ?? 0) },
-                { label: t('Bu Yıl Ciro', 'Annual Revenue'), value: fmtMoney(overview?.revenue_year ?? 0) },
-                { label: t('Kasa Toplamı', 'Ledger Balance'), value: fmtMoney(overview?.cash_total ?? 0) },
+                { label: t('Taşıyıcı Sayısı', 'Carriers'), value: overview?.carriers ?? 0, target: 'carriers' as const },
+                { label: t('Müşteri Sayısı', 'Customers'), value: overview?.customers ?? 0, target: 'customers' as const },
+                { label: t('Açık Yük İlanı', 'Open Loads'), value: overview?.open_requests ?? 0, target: 'loads' as const },
+                { label: t('Aktif Taşıma', 'Active Shipments'), value: overview?.active_requests ?? 0, target: 'loads' as const },
+                { label: t('Yeni İletişim Talebi', 'New Leads'), value: overview?.new_leads ?? 0, target: 'leads' as const },
+                { label: t('Bu Ay Ciro', 'Monthly Revenue'), value: fmtMoney(overview?.revenue_month ?? 0), target: 'invoices' as const },
+                { label: t('Bu Yıl Ciro', 'Annual Revenue'), value: fmtMoney(overview?.revenue_year ?? 0), target: 'invoices' as const },
+                { label: t('Kasa Toplamı', 'Ledger Balance'), value: fmtMoney(overview?.cash_total ?? 0), target: 'ledger' as const },
               ].map((stat) => (
-                <Card key={stat.label}>
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-xs font-medium text-muted-foreground">
-                      {stat.label}
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="text-2xl font-bold tabular-nums">{stat.value}</div>
-                  </CardContent>
-                </Card>
+                <button
+                  key={stat.label}
+                  type="button"
+                  onClick={() => setSection(stat.target)}
+                  className="group block w-full text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  <Card className="h-full transition-all duration-150 hover:-translate-y-0.5 hover:border-primary/60 hover:shadow-md cursor-pointer">
+                    <CardHeader className="pb-2 flex flex-row items-center justify-between gap-1 space-y-0">
+                      <CardTitle className="text-xs font-medium text-muted-foreground group-hover:text-foreground transition-colors">
+                        {stat.label}
+                      </CardTitle>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-primary" />
+                    </CardHeader>
+                    <CardContent>
+                      <div className="text-2xl font-bold tabular-nums">{stat.value}</div>
+                    </CardContent>
+                  </Card>
+                </button>
               ))}
             </div>
           </div>

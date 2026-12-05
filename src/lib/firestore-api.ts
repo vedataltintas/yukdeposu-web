@@ -22,6 +22,7 @@ import {
   getFirestoreDb,
 } from './firebase';
 import { handleFirestoreError, OperationType } from './firestore-errors';
+import { isNewLoadBroadcastNotification } from './notifications';
 
 const VERIFIED_ADMIN_EMAIL = 'pedroalenzinho@gmail.com';
 
@@ -182,7 +183,8 @@ function dedupeById<T extends { id: string }>(items: T[]): T[] {
 async function fetchUserLoads(
   uid: string,
   email: string | null,
-  isAdmin: boolean
+  isAdmin: boolean,
+  userRole?: AppRole | null
 ): Promise<FirestoreRecord[]> {
   const db = getFirestoreDb();
   const auth = getFirebaseAuthOrNull();
@@ -195,16 +197,41 @@ async function fetchUserLoads(
     }
   }
 
+  // Customers strictly see only their own load requests
+  if (userRole === 'musteri') {
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'load_requests'), where('customerId', '==', uid), limit(100))
+      );
+      return snap.docs.map((d): FirestoreRecord => ({ id: d.id, ...d.data() }));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'load_requests', auth);
+    }
+  }
+
   const queries = [
-    getDocs(query(collection(db, 'load_requests'), where('status', '==', 'open'))),
-    getDocs(query(collection(db, 'load_requests'), where('customerId', '==', uid))),
-    getDocs(query(collection(db, 'load_requests'), where('assignedCarrierId', '==', uid))),
-    getDocs(query(collection(db, 'load_requests'), where('assignedDriverUserId', '==', uid))),
+    getDocs(query(collection(db, 'load_requests'), where('status', '==', 'open'), limit(100))),
+    getDocs(
+      query(
+        collection(db, 'load_requests'),
+        where('status', 'in', ['assigned', 'in_transit']),
+        limit(100)
+      )
+    ),
+    getDocs(query(collection(db, 'load_requests'), where('customerId', '==', uid), limit(100))),
+    getDocs(query(collection(db, 'load_requests'), where('assignedCarrierId', '==', uid), limit(100))),
+    getDocs(query(collection(db, 'load_requests'), where('assignedDriverUserId', '==', uid), limit(100))),
   ];
   const cleanEmail = email?.trim().toLowerCase();
   if (cleanEmail) {
     queries.push(
-      getDocs(query(collection(db, 'load_requests'), where('assignedDriverEmail', '==', cleanEmail)))
+      getDocs(
+        query(
+          collection(db, 'load_requests'),
+          where('assignedDriverEmail', '==', cleanEmail),
+          limit(100)
+        )
+      )
     );
   }
 
@@ -349,23 +376,42 @@ export async function firestoreApiFetch<T>(
     }
     const db = getFirestoreDb();
     try {
-      const snap = await getDocs(
-        query(collection(db, 'load_requests'), where('status', '==', 'open'), limit(24))
-      );
-      const items = snap.docs
-        .map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            title: String(data.title ?? ''),
-            vehicleType: String(data.vehicleType ?? 'minibus'),
-            pickupAddress: String(data.pickupAddress ?? ''),
-            deliveryAddress: String(data.deliveryAddress ?? ''),
-            weightKg: typeof data.weightKg === 'number' ? data.weightKg : null,
-            status: String(data.status ?? 'open'),
-            createdAt: toIso(data.createdAt),
-          };
-        })
+      const uid = auth.currentUser.uid;
+      const results = await Promise.allSettled([
+        getDocs(query(collection(db, 'load_requests'), where('status', '==', 'open'), limit(24))),
+        getDocs(
+          query(
+            collection(db, 'load_requests'),
+            where('status', 'in', ['assigned', 'in_transit']),
+            limit(24)
+          )
+        ),
+        getDocs(query(collection(db, 'load_requests'), where('customerId', '==', uid), limit(24))),
+        getDocs(
+          query(collection(db, 'load_requests'), where('assignedCarrierId', '==', uid), limit(24))
+        ),
+      ]);
+      const raw: FirestoreRecord[] = [];
+      for (const res of results) {
+        if (res.status === 'fulfilled') {
+          for (const d of res.value.docs) {
+            raw.push({ id: d.id, ...d.data() });
+          }
+        }
+      }
+      const showcaseStatuses = new Set(['open', 'assigned', 'in_transit']);
+      const items = dedupeById(raw)
+        .filter((data) => showcaseStatuses.has(String(data.status ?? 'open')))
+        .map((data) => ({
+          id: data.id,
+          title: String(data.title ?? ''),
+          vehicleType: String(data.vehicleType ?? 'minibus'),
+          pickupAddress: String(data.pickupAddress ?? ''),
+          deliveryAddress: String(data.deliveryAddress ?? ''),
+          weightKg: typeof data.weightKg === 'number' ? data.weightKg : null,
+          status: String(data.status ?? 'open'),
+          createdAt: toIso(data.createdAt),
+        }))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       return items as unknown as T;
     } catch {
@@ -555,8 +601,20 @@ export async function firestoreApiFetch<T>(
     const { auth, db, user } = await requireSignedIn();
     const path = `users/${user.uid}/notifications`;
     try {
-      const snap = await getDocs(collection(db, 'users', user.uid, 'notifications'));
+      const [snap, profile] = await Promise.all([
+        getDocs(query(collection(db, 'users', user.uid, 'notifications'), limit(50))),
+        getCurrentProfile(user.uid),
+      ]);
+      const isCustomer = profile?.role === 'musteri';
       const items = snap.docs
+        .filter((d) => {
+          if (!isCustomer) return true;
+          const data = d.data();
+          return !isNewLoadBroadcastNotification({
+            title: data.title,
+            linkRoute: data.linkRoute,
+          });
+        })
         .map((d) => {
           const data = d.data();
           const isRead = data.read ? 1 : 0;
@@ -611,9 +669,10 @@ export async function firestoreApiFetch<T>(
   if (pathname === '/api/dashboard/summary' && method === 'GET') {
     const { db, user } = await requireSignedIn();
     const uid = user.uid;
-    const isAdmin = await checkIsAdmin(uid);
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+    const userRole = (profile?.role as AppRole | undefined) ?? null;
     const [loads, offers, contracts, liveLocs, vehiclesSnap, driversSnap] = await Promise.all([
-      fetchUserLoads(uid, user.email, isAdmin),
+      fetchUserLoads(uid, user.email, isAdmin, userRole),
       fetchAccessibleOffers(uid, isAdmin),
       fetchAccessibleContracts(uid, isAdmin),
       fetchAccessibleLiveLocations(uid, isAdmin),
@@ -688,9 +747,11 @@ export async function firestoreApiFetch<T>(
   if (pathname === '/api/loads' && method === 'GET') {
     const { user } = await requireSignedIn();
     const uid = user.uid;
-    const isAdmin = await checkIsAdmin(uid);
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+    const userRole = (profile?.role as AppRole | undefined) ?? null;
+    const isCustomer = !isAdmin && userRole === 'musteri';
     const [loads, offers] = await Promise.all([
-      fetchUserLoads(uid, user.email, isAdmin),
+      fetchUserLoads(uid, user.email, isAdmin, userRole),
       fetchAccessibleOffers(uid, isAdmin),
     ]);
 
@@ -700,7 +761,16 @@ export async function firestoreApiFetch<T>(
 
     const filtered = loads
       .filter((l) => {
-        if (scope === 'open' && l.status !== 'open') return false;
+        if (isCustomer && l.customerId !== uid) return false;
+        // Showcase ("open") keeps assigned/in_transit loads visible with passive bid button
+        if (
+          scope === 'open' &&
+          l.status !== 'open' &&
+          l.status !== 'assigned' &&
+          l.status !== 'in_transit'
+        ) {
+          return false;
+        }
         if (
           scope === 'mine' &&
           l.customerId !== uid &&
@@ -817,6 +887,45 @@ export async function firestoreApiFetch<T>(
           updatedAt: serverTimestamp(),
         })
       );
+
+      // Notify ONLY carriers (tasiyici) and drivers (surucu) — never other customers (musteri)
+      try {
+        const recipientsSnap = await getDocs(
+          query(
+            collection(db, 'public_profiles'),
+            where('role', 'in', ['tasiyici', 'surucu']),
+            limit(100)
+          )
+        );
+        const targetIds = recipientsSnap.docs
+          .filter((d) => {
+            const targetRole = String(d.data().role ?? '');
+            return d.id !== uid && (targetRole === 'tasiyici' || targetRole === 'surucu');
+          })
+          .map((d) => d.id);
+
+        if (targetIds.length > 0) {
+          const notifBatch = writeBatch(db);
+          const notifBody = `${title} (${pickupAddress} → ${deliveryAddress})`.slice(0, 1000);
+          for (const targetUid of targetIds) {
+            const notifRef = doc(collection(db, 'users', targetUid, 'notifications'));
+            notifBatch.set(notifRef, {
+              userId: targetUid,
+              senderId: uid,
+              title: 'Yeni Yük İlanı',
+              body: notifBody,
+              linkRoute: '/talepler',
+              read: false,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await notifBatch.commit();
+        }
+      } catch (notifyErr) {
+        console.warn('New load carrier/driver notification dispatch skipped:', notifyErr);
+      }
+
       return { id: ref.id } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `load_requests/${ref.id}`, auth);
@@ -829,7 +938,7 @@ export async function firestoreApiFetch<T>(
     const { auth, db, user } = await requireSignedIn();
     const requestId = decodeURIComponent(loadDetailMatch[1]);
     const uid = user.uid;
-    const isAdmin = await checkIsAdmin(uid);
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
 
     let loadSnap;
     try {
@@ -839,6 +948,20 @@ export async function firestoreApiFetch<T>(
     }
     if (!loadSnap.exists()) throw new Error('İlan bulunamadı.');
     const l = loadSnap.data();
+
+    if (!isAdmin && profile?.role === 'musteri' && String(l.customerId ?? '') !== uid) {
+      throw new Error('Sadece kendi oluşturduğunuz yük taleplerini görüntüleyebilirsiniz.');
+    }
+
+    const isParticipant =
+      isAdmin ||
+      String(l.customerId ?? '') === uid ||
+      String(l.assignedCarrierId ?? '') === uid ||
+      String(l.assignedDriverUserId ?? '') === uid ||
+      Boolean(
+        user.email &&
+          String(l.assignedDriverEmail ?? '').toLowerCase() === user.email.toLowerCase()
+      );
 
     const [offersAll, profilesMap, liveLocs] = await Promise.all([
       fetchAccessibleOffers(uid, isAdmin),
@@ -907,35 +1030,37 @@ export async function firestoreApiFetch<T>(
       driverPhone: string | null;
       notes: string | null;
     } | null = null;
-    try {
-      const aSnap = await getDoc(doc(db, 'assignments', requestId));
-      if (aSnap.exists()) {
-        const a = aSnap.data();
-        assignment = {
-          vehiclePlate: (a.vehiclePlate as string | null) ?? (l.assignedVehiclePlate as string | null) ?? null,
-          vehicleModel: (a.vehicleBrandModel as string | null) ?? (l.assignedVehicleBrandModel as string | null) ?? null,
-          driverName: (a.driverName as string | null) ?? (l.assignedDriverName as string | null) ?? null,
-          driverPhone: (a.driverPhone as string | null) ?? null,
-          notes: (a.notes as string | null) ?? null,
-        };
-      } else if (l.assignedVehiclePlate || l.assignedDriverName) {
-        assignment = {
-          vehiclePlate: (l.assignedVehiclePlate as string | null) ?? null,
-          vehicleModel: (l.assignedVehicleBrandModel as string | null) ?? null,
-          driverName: (l.assignedDriverName as string | null) ?? null,
-          driverPhone: null,
-          notes: null,
-        };
-      }
-    } catch {
-      if (l.assignedVehiclePlate || l.assignedDriverName) {
-        assignment = {
-          vehiclePlate: (l.assignedVehiclePlate as string | null) ?? null,
-          vehicleModel: (l.assignedVehicleBrandModel as string | null) ?? null,
-          driverName: (l.assignedDriverName as string | null) ?? null,
-          driverPhone: null,
-          notes: null,
-        };
+    if (isParticipant) {
+      try {
+        const aSnap = await getDoc(doc(db, 'assignments', requestId));
+        if (aSnap.exists()) {
+          const a = aSnap.data();
+          assignment = {
+            vehiclePlate: (a.vehiclePlate as string | null) ?? (l.assignedVehiclePlate as string | null) ?? null,
+            vehicleModel: (a.vehicleBrandModel as string | null) ?? (l.assignedVehicleBrandModel as string | null) ?? null,
+            driverName: (a.driverName as string | null) ?? (l.assignedDriverName as string | null) ?? null,
+            driverPhone: (a.driverPhone as string | null) ?? null,
+            notes: (a.notes as string | null) ?? null,
+          };
+        } else if (l.assignedVehiclePlate || l.assignedDriverName) {
+          assignment = {
+            vehiclePlate: (l.assignedVehiclePlate as string | null) ?? null,
+            vehicleModel: (l.assignedVehicleBrandModel as string | null) ?? null,
+            driverName: (l.assignedDriverName as string | null) ?? null,
+            driverPhone: null,
+            notes: null,
+          };
+        }
+      } catch {
+        if (l.assignedVehiclePlate || l.assignedDriverName) {
+          assignment = {
+            vehiclePlate: (l.assignedVehiclePlate as string | null) ?? null,
+            vehicleModel: (l.assignedVehicleBrandModel as string | null) ?? null,
+            driverName: (l.assignedDriverName as string | null) ?? null,
+            driverPhone: null,
+            notes: null,
+          };
+        }
       }
     }
 
@@ -999,12 +1124,23 @@ export async function firestoreApiFetch<T>(
       throw new Error('Teklif tutarı 0’dan büyük olmalıdır.');
     }
 
-    const loadSnap = await getDoc(doc(db, 'load_requests', requestId));
+    const [loadSnap, profile, isAdmin] = await Promise.all([
+      getDoc(doc(db, 'load_requests', requestId)),
+      getCurrentProfile(uid),
+      checkIsAdmin(uid),
+    ]);
     if (!loadSnap.exists()) throw new Error('İlan bulunamadı.');
     const load = loadSnap.data();
-    if (load.status !== 'open') throw new Error('Bu ilan teklife kapalı.');
+    if (!isAdmin && profile?.role === 'musteri') {
+      throw new Error('Müşteri hesapları yük ilanlarına teklif veremez.');
+    }
+    if (String(load.customerId ?? '') === uid) {
+      throw new Error('Kendi ilanınıza teklif veremezsiniz.');
+    }
+    if (load.status !== 'open') {
+      throw new Error('Bu ihale taşımaya döndüğü için teklife kapalıdır.');
+    }
 
-    const profile = await getCurrentProfile(uid);
     const carrierName =
       cleanString(profile?.fullName, 120) ||
       cleanString(user.displayName, 120) ||
@@ -1579,11 +1715,13 @@ export async function firestoreApiFetch<T>(
     const { auth, db, user } = await requireSignedIn();
     const uid = user.uid;
     try {
-      const [vehiclesSnap, driversSnap, jobsSnap, assignSnap] = await Promise.all([
+      const isAdmin = await checkIsAdmin(uid);
+      const [vehiclesSnap, driversSnap, jobsSnap, assignSnap, liveLocs] = await Promise.all([
         getDocs(query(collection(db, 'vehicles'), where('carrierId', '==', uid))),
         getDocs(query(collection(db, 'drivers'), where('carrierId', '==', uid))),
         getDocs(query(collection(db, 'load_requests'), where('assignedCarrierId', '==', uid))),
         getDocs(query(collection(db, 'assignments'), where('carrierId', '==', uid))),
+        fetchAccessibleLiveLocations(uid, isAdmin),
       ]);
 
       return {
@@ -1600,6 +1738,7 @@ export async function firestoreApiFetch<T>(
           phone: (d.data().phone as string | null) ?? null,
           licenseNo: (d.data().licenseNo as string | null) ?? null,
           driverEmail: (d.data().driverEmail as string | null) ?? null,
+          driverUserId: (d.data().driverUserId as string | null) ?? null,
           licensePhotoUrl: (d.data().licenseImageUri as string | null) ?? null,
           vehicleId: (d.data().vehicleId as string | null) ?? null,
         })),
@@ -1614,9 +1753,24 @@ export async function firestoreApiFetch<T>(
           id: d.id,
           requestId: String(d.data().requestId ?? ''),
           vehicleId: (d.data().vehicleId as string | null) ?? null,
+          vehiclePlate: (d.data().vehiclePlate as string | null) ?? null,
+          vehicleBrandModel: (d.data().vehicleBrandModel as string | null) ?? null,
           driverId: (d.data().driverId as string | null) ?? null,
+          driverUserId: (d.data().driverUserId as string | null) ?? null,
+          driverName: (d.data().driverName as string | null) ?? null,
           status: (d.data().status as string | null) ?? null,
           notes: (d.data().notes as string | null) ?? null,
+        })),
+        liveLocations: liveLocs.map((loc) => ({
+          id: loc.id,
+          carrierId: String(loc.carrierId ?? ''),
+          driverUserId: (loc.driverUserId as string | null) ?? null,
+          driverName: (loc.driverName as string | null) ?? null,
+          activeRequestId: (loc.activeRequestId as string | null) ?? null,
+          latitude: Number(loc.latitude ?? 0),
+          longitude: Number(loc.longitude ?? 0),
+          speedKmh: typeof loc.speedKmh === 'number' ? loc.speedKmh : null,
+          updatedAt: toIso(loc.updatedAt),
         })),
       } as unknown as T;
     } catch (err) {

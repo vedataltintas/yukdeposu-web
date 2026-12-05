@@ -389,7 +389,7 @@ service cloud.firestore {
 
     match /load_requests/{requestId} {
       allow get: if isSignedIn() && isValidId(requestId) && (
-        existing().status == 'open' ||
+        existing().status in ['open', 'assigned', 'in_transit'] ||
         existing().customerId == request.auth.uid ||
         (('assignedCarrierId' in existing()) && existing().assignedCarrierId == request.auth.uid) ||
         (('assignedDriverUserId' in existing()) && existing().assignedDriverUserId == request.auth.uid) ||
@@ -397,7 +397,7 @@ service cloud.firestore {
         isAdmin()
       );
       allow list: if isSignedIn() && (
-        resource.data.status == 'open' ||
+        resource.data.status in ['open', 'assigned', 'in_transit'] ||
         resource.data.customerId == request.auth.uid ||
         resource.data.assignedCarrierId == request.auth.uid ||
         resource.data.assignedDriverUserId == request.auth.uid ||
@@ -500,10 +500,13 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(offerId) &&
                        incoming().carrierId == request.auth.uid &&
+                       incoming().customerId != request.auth.uid &&
                        incoming().status == 'pending' &&
                        incoming().keys().hasAll(['requestId', 'customerId', 'carrierId', 'carrierName', 'price', 'status', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['requestId', 'customerId', 'carrierId', 'carrierName', 'vehicleId', 'vehiclePlate', 'vehicleBrandModel', 'price', 'message', 'status', 'createdAt', 'updatedAt']) &&
                        isValidOffer(incoming()) &&
+                       exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['tasiyici', 'surucu', 'admin'] &&
                        exists(/databases/$(database)/documents/load_requests/$(incoming().requestId)) &&
                        get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.customerId == incoming().customerId &&
                        get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.status == 'open';

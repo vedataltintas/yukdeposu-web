@@ -10,9 +10,22 @@ import {
   ClipboardCheck,
   ImagePlus,
   Navigation,
+  ChevronRight,
+  Phone,
+  Mail,
+  IdCard,
+  Route,
+  Gauge,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { MapTracker } from '@/components/MapTracker';
@@ -22,37 +35,63 @@ import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { toast } from 'sonner';
 
+interface FleetVehicle {
+  id: string;
+  plate: string;
+  brandModel: string | null;
+  loadCapacityKg: number | null;
+}
+
+interface FleetDriver {
+  id: string;
+  fullName: string;
+  phone: string | null;
+  licenseNo: string | null;
+  driverEmail: string | null;
+  driverUserId?: string | null;
+  licensePhotoUrl: string | null;
+  vehicleId: string | null;
+}
+
+interface FleetJob {
+  id: string;
+  title: string;
+  pickupAddress: string;
+  deliveryAddress: string;
+  status: string;
+}
+
+interface FleetAssignment {
+  id: string;
+  requestId: string;
+  vehicleId: string | null;
+  vehiclePlate?: string | null;
+  vehicleBrandModel?: string | null;
+  driverId: string | null;
+  driverUserId?: string | null;
+  driverName?: string | null;
+  status: string | null;
+  notes: string | null;
+}
+
+interface FleetLiveLocation {
+  id: string;
+  carrierId: string;
+  driverUserId: string | null;
+  driverName: string | null;
+  activeRequestId: string | null;
+  latitude: number;
+  longitude: number;
+  speedKmh: number | null;
+  updatedAt: string;
+}
+
 interface FleetResponse {
-  vehicles: Array<{
-    id: string;
-    plate: string;
-    brandModel: string | null;
-    loadCapacityKg: number | null;
-  }>;
-  drivers: Array<{
-    id: string;
-    fullName: string;
-    phone: string | null;
-    licenseNo: string | null;
-    driverEmail: string | null;
-    licensePhotoUrl: string | null;
-    vehicleId: string | null;
-  }>;
-  jobs: Array<{
-    id: string;
-    title: string;
-    pickupAddress: string;
-    deliveryAddress: string;
-    status: string;
-  }>;
-  assignments: Array<{
-    id: string;
-    requestId: string;
-    vehicleId: string | null;
-    driverId: string | null;
-    status: string | null;
-    notes: string | null;
-  }>;
+  vehicles: FleetVehicle[];
+  drivers: FleetDriver[];
+  jobs: FleetJob[];
+  assignments: FleetAssignment[];
+  liveLocations?: FleetLiveLocation[];
 }
 
 interface DriverAssignmentItem {
@@ -120,6 +159,9 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
   const [gpsStatusNote, setGpsStatusNote] = useState<string | null>(null);
   const [sharing, setSharing] = useState(false);
 
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(null);
+  const [selectedDriverId, setSelectedDriverId] = useState<string | null>(null);
+
   const { data, isLoading } = useQuery({
     queryKey: ['carrier-fleet'],
     queryFn: () => apiFetch<FleetResponse>('/api/carrier/fleet'),
@@ -158,6 +200,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
   const handleDeleteVehicle = async (id: string) => {
     try {
       await apiFetch(`/api/carrier/vehicles/${id}`, { method: 'DELETE' });
+      if (selectedVehicleId === id) setSelectedVehicleId(null);
       toast.success(t('Araç kaldırıldı.', 'Vehicle removed.'));
       qc.invalidateQueries({ queryKey: ['carrier-fleet'] });
     } catch (err) {
@@ -228,6 +271,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
   const handleDeleteDriver = async (id: string) => {
     try {
       await apiFetch(`/api/carrier/drivers/${id}`, { method: 'DELETE' });
+      if (selectedDriverId === id) setSelectedDriverId(null);
       toast.success(t('Sürücü kaldırıldı.', 'Driver removed.'));
       qc.invalidateQueries({ queryKey: ['carrier-fleet'] });
     } catch (err) {
@@ -580,6 +624,164 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
     );
   }
 
+  const vehicles = data?.vehicles ?? [];
+  const drivers = data?.drivers ?? [];
+  const jobs = data?.jobs ?? [];
+  const assignments = data?.assignments ?? [];
+  const liveLocations = data?.liveLocations ?? [];
+  const jobById = new Map(jobs.map((j) => [j.id, j]));
+
+  const formatUpdatedAt = (iso?: string | null) => {
+    if (!iso) return null;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toLocaleString(lang === 'tr' ? 'tr-TR' : 'en-US', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
+  const getVehicleCardInfo = (vehicle: FleetVehicle) => {
+    const matchingAssignments = assignments.filter((a) => a.vehicleId === vehicle.id);
+    const activeAssignment =
+      matchingAssignments.find((a) => {
+        const j = jobById.get(a.requestId);
+        return j && (j.status === 'in_transit' || j.status === 'assigned');
+      }) ??
+      matchingAssignments.find((a) => a.status === 'in_transit' || a.status === 'accepted') ??
+      null;
+    const activeJob = activeAssignment ? jobById.get(activeAssignment.requestId) ?? null : null;
+    const isOnRoad =
+      Boolean(activeJob) ||
+      Boolean(
+        activeAssignment &&
+          (activeAssignment.status === 'in_transit' || activeAssignment.status === 'accepted')
+      );
+
+    const linkedDriver =
+      (activeAssignment?.driverId
+        ? drivers.find((d) => d.id === activeAssignment.driverId)
+        : null) ??
+      drivers.find((d) => d.vehicleId === vehicle.id) ??
+      (() => {
+        const anyWithDriver = matchingAssignments.find((a) => a.driverId);
+        return anyWithDriver ? drivers.find((d) => d.id === anyWithDriver.driverId) ?? null : null;
+      })();
+
+    const driverNameResolved =
+      linkedDriver?.fullName ||
+      activeAssignment?.driverName ||
+      matchingAssignments.find((a) => a.driverName)?.driverName ||
+      null;
+
+    const liveLocation =
+      (activeJob ? liveLocations.find((l) => l.activeRequestId === activeJob.id) : null) ??
+      (linkedDriver?.driverUserId
+        ? liveLocations.find((l) => l.driverUserId === linkedDriver.driverUserId)
+        : null) ??
+      (driverNameResolved
+        ? liveLocations.find(
+            (l) => l.driverName?.trim().toLowerCase() === driverNameResolved.trim().toLowerCase()
+          )
+        : null) ??
+      (isOnRoad ? liveLocations[0] ?? null : null);
+
+    const locationText = liveLocation
+      ? `${liveLocation.latitude.toFixed(4)}, ${liveLocation.longitude.toFixed(4)}`
+      : activeJob
+        ? `${activeJob.pickupAddress} → ${activeJob.deliveryAddress}`
+        : null;
+
+    return {
+      isOnRoad,
+      activeJob,
+      driver: linkedDriver,
+      driverName: driverNameResolved,
+      liveLocation,
+      locationText,
+    };
+  };
+
+  const getDriverCardInfo = (driver: FleetDriver) => {
+    const matchingAssignments = assignments.filter(
+      (a) => a.driverId === driver.id || (driver.driverUserId && a.driverUserId === driver.driverUserId)
+    );
+    const activeAssignment =
+      matchingAssignments.find((a) => {
+        const j = jobById.get(a.requestId);
+        return j && (j.status === 'in_transit' || j.status === 'assigned');
+      }) ??
+      matchingAssignments.find((a) => a.status === 'in_transit' || a.status === 'accepted') ??
+      null;
+    const activeJob = activeAssignment ? jobById.get(activeAssignment.requestId) ?? null : null;
+    const isOnRoad =
+      Boolean(activeJob) ||
+      Boolean(
+        activeAssignment &&
+          (activeAssignment.status === 'in_transit' || activeAssignment.status === 'accepted')
+      );
+
+    const linkedVehicle =
+      (activeAssignment?.vehicleId
+        ? vehicles.find((v) => v.id === activeAssignment.vehicleId)
+        : null) ??
+      (driver.vehicleId ? vehicles.find((v) => v.id === driver.vehicleId) : null) ??
+      (() => {
+        const anyWithVeh = matchingAssignments.find((a) => a.vehicleId);
+        return anyWithVeh ? vehicles.find((v) => v.id === anyWithVeh.vehicleId) ?? null : null;
+      })();
+
+    const vehiclePlate =
+      linkedVehicle?.plate ||
+      activeAssignment?.vehiclePlate ||
+      matchingAssignments.find((a) => a.vehiclePlate)?.vehiclePlate ||
+      null;
+
+    const vehicleBrandModel =
+      linkedVehicle?.brandModel ||
+      activeAssignment?.vehicleBrandModel ||
+      matchingAssignments.find((a) => a.vehicleBrandModel)?.vehicleBrandModel ||
+      null;
+
+    const liveLocation =
+      (driver.driverUserId
+        ? liveLocations.find((l) => l.driverUserId === driver.driverUserId)
+        : null) ??
+      liveLocations.find(
+        (l) => l.driverName?.trim().toLowerCase() === driver.fullName.trim().toLowerCase()
+      ) ??
+      (activeJob ? liveLocations.find((l) => l.activeRequestId === activeJob.id) : null) ??
+      (isOnRoad ? liveLocations[0] ?? null : null);
+
+    const locationText = liveLocation
+      ? `${liveLocation.latitude.toFixed(4)}, ${liveLocation.longitude.toFixed(4)}`
+      : activeJob
+        ? `${activeJob.pickupAddress} → ${activeJob.deliveryAddress}`
+        : null;
+
+    return {
+      isOnRoad,
+      activeJob,
+      vehicle: linkedVehicle,
+      vehiclePlate,
+      vehicleBrandModel,
+      liveLocation,
+      locationText,
+    };
+  };
+
+  const selectedVehicle = selectedVehicleId
+    ? vehicles.find((v) => v.id === selectedVehicleId) ?? null
+    : null;
+  const selectedVehicleInfo = selectedVehicle ? getVehicleCardInfo(selectedVehicle) : null;
+
+  const selectedDriver = selectedDriverId
+    ? drivers.find((d) => d.id === selectedDriverId) ?? null
+    : null;
+  const selectedDriverInfo = selectedDriver ? getDriverCardInfo(selectedDriver) : null;
+
   return (
     <div className="container mx-auto px-4 py-8 space-y-8">
       <div>
@@ -605,6 +807,12 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                   <Truck className="h-5 w-5 text-primary" /> {t('Araçlar', 'Vehicles')} (
                   {data?.vehicles.length ?? 0})
                 </CardTitle>
+                <CardDescription>
+                  {t(
+                    'Araç kartını açmak için listeden bir araca tıklayın.',
+                    'Click a vehicle in the list to open its card.'
+                  )}
+                </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
                 <form onSubmit={handleAddVehicle} className="grid gap-2 sm:grid-cols-3">
@@ -638,28 +846,76 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                       {t('Kayıtlı araç yok.', 'No registered vehicles.')}
                     </p>
                   ) : (
-                    data?.vehicles.map((v) => (
-                      <div key={v.id} className="flex items-center justify-between p-3 text-sm">
-                        <div>
-                          <span className="font-mono font-semibold">{v.plate}</span>
-                          {v.brandModel && (
-                            <span className="ml-2 text-muted-foreground">· {v.brandModel}</span>
-                          )}
-                          {v.loadCapacityKg && (
-                            <span className="ml-2 text-xs text-muted-foreground tabular-nums">
-                              · {v.loadCapacityKg} kg
-                            </span>
-                          )}
-                        </div>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          onClick={() => handleDeleteVehicle(v.id)}
+                    data?.vehicles.map((v) => {
+                      const vInfo = getVehicleCardInfo(v);
+                      return (
+                        <div
+                          key={v.id}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setSelectedVehicleId(v.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedVehicleId(v.id);
+                            }
+                          }}
+                          className="flex items-center justify-between gap-3 p-3 text-sm cursor-pointer transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                         >
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
-                      </div>
-                    ))
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-foreground">
+                                {v.plate}
+                              </span>
+                              <span
+                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                  vInfo.isOnRoad
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                    : 'bg-muted text-muted-foreground'
+                                }`}
+                              >
+                                {vInfo.isOnRoad ? t('Yolda', 'On the Road') : t('Boşta', 'Idle')}
+                              </span>
+                              {v.brandModel && (
+                                <span className="text-muted-foreground">· {v.brandModel}</span>
+                              )}
+                              {v.loadCapacityKg && (
+                                <span className="text-xs text-muted-foreground tabular-nums">
+                                  · {v.loadCapacityKg} kg
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                              <span>
+                                {t('Sürücü', 'Driver')}:{' '}
+                                <span className="font-medium text-foreground">
+                                  {vInfo.driverName || t('Atanmadı', 'Unassigned')}
+                                </span>
+                              </span>
+                              {vInfo.locationText && (
+                                <span className="inline-flex items-center gap-1 truncate">
+                                  <MapPin className="h-3 w-3 text-primary shrink-0" />
+                                  {vInfo.locationText}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteVehicle(v.id);
+                              }}
+                            >
+                              <Trash2 className="h-4 w-4 text-destructive" />
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </CardContent>
@@ -671,6 +927,12 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                   <UserCheck className="h-5 w-5 text-primary" /> {t('Sürücüler', 'Drivers')} (
                   {data?.drivers.length ?? 0})
                 </CardTitle>
+                <CardDescription>
+                  {t(
+                    'Sürücü kartını açmak için listeden bir sürücüye tıklayın.',
+                    'Click a driver in the list to open their card.'
+                  )}
+                </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
                 <form onSubmit={handleAddDriver} className="space-y-2.5">
@@ -725,34 +987,77 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                       {t('Kayıtlı sürücü yok.', 'No registered drivers.')}
                     </p>
                   ) : (
-                    data?.drivers.map((d) => (
-                      <div key={d.id} className="flex items-center justify-between gap-3 p-3 text-sm">
-                        <div className="flex items-center gap-3 min-w-0">
-                          {d.licensePhotoUrl && (
-                            <img
-                              src={d.licensePhotoUrl}
-                              alt={`${d.fullName} license`}
-                              className="h-10 w-14 rounded border object-cover shrink-0"
-                            />
-                          )}
-                          <div className="min-w-0">
-                            <div className="font-semibold truncate">{d.fullName}</div>
-                            <div className="text-xs text-muted-foreground truncate">
-                              {d.phone || '-'}
-                              {d.licenseNo ? ` · ${d.licenseNo}` : ''}
-                              {d.driverEmail ? ` · ${d.driverEmail}` : ''}
+                    data?.drivers.map((d) => {
+                      const dInfo = getDriverCardInfo(d);
+                      return (
+                        <div
+                          key={d.id}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setSelectedDriverId(d.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedDriverId(d.id);
+                            }
+                          }}
+                          className="flex items-center justify-between gap-3 p-3 text-sm cursor-pointer transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            {d.licensePhotoUrl && (
+                              <img
+                                src={d.licensePhotoUrl}
+                                alt={`${d.fullName} license`}
+                                className="h-10 w-14 rounded border object-cover shrink-0"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold truncate">{d.fullName}</span>
+                                <span
+                                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                    dInfo.isOnRoad
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                      : 'bg-muted text-muted-foreground'
+                                  }`}
+                                >
+                                  {dInfo.isOnRoad ? t('Yolda', 'On the Road') : t('Boşta', 'Idle')}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                                <span>
+                                  {t('Plaka', 'Plate')}:{' '}
+                                  <span className="font-mono font-medium text-foreground">
+                                    {dInfo.vehiclePlate || t('Atanmadı', 'Unassigned')}
+                                  </span>
+                                  {d.phone ? ` · ${d.phone}` : ''}
+                                  {d.licenseNo ? ` · ${d.licenseNo}` : ''}
+                                </span>
+                                {dInfo.locationText && (
+                                  <span className="inline-flex items-center gap-1 truncate">
+                                    <MapPin className="h-3 w-3 text-primary shrink-0" />
+                                    {dInfo.locationText}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteDriver(d.id);
+                              }}
+                            >
+                              <Trash2 className="h-4 w-4 text-destructive" />
+                            </Button>
+                          </div>
                         </div>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          onClick={() => handleDeleteDriver(d.id)}
-                        >
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               </CardContent>
@@ -918,6 +1223,383 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
           </Card>
         </>
       )}
+
+      <Dialog
+        open={Boolean(selectedVehicle)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedVehicleId(null);
+        }}
+      >
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          {selectedVehicle && selectedVehicleInfo && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <Truck className="h-5 w-5 text-primary" />
+                  <span className="font-mono">{selectedVehicle.plate}</span>
+                </DialogTitle>
+                <DialogDescription>
+                  {t('Araç Kartı', 'Vehicle Card')}
+                  {selectedVehicle.brandModel ? ` · ${selectedVehicle.brandModel}` : ''}
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="space-y-4">
+                <div className="rounded-lg border p-3 space-y-2">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    {t('Araç Durumu', 'Vehicle Status')}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div
+                      className={`flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold ${
+                        selectedVehicleInfo.isOnRoad
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                          : 'border-border bg-muted/30 text-muted-foreground opacity-60'
+                      }`}
+                    >
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          selectedVehicleInfo.isOnRoad ? 'bg-emerald-500' : 'bg-muted-foreground/40'
+                        }`}
+                      />
+                      {t('Yolda', 'On the Road')}
+                    </div>
+                    <div
+                      className={`flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold ${
+                        !selectedVehicleInfo.isOnRoad
+                          ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                          : 'border-border bg-muted/30 text-muted-foreground opacity-60'
+                      }`}
+                    >
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          !selectedVehicleInfo.isOnRoad ? 'bg-amber-500' : 'bg-muted-foreground/40'
+                        }`}
+                      />
+                      {t('Boşta', 'Idle')}
+                    </div>
+                  </div>
+                  {selectedVehicleInfo.activeJob && (
+                    <div className="flex items-start gap-2 rounded-md bg-muted/40 px-2.5 py-2 text-xs">
+                      <Route className="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="font-medium text-foreground">
+                          {selectedVehicleInfo.activeJob.title}
+                        </div>
+                        <div className="text-muted-foreground">
+                          {selectedVehicleInfo.activeJob.pickupAddress} →{' '}
+                          {selectedVehicleInfo.activeJob.deliveryAddress}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="divide-y rounded-lg border text-sm">
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground">{t('Araç Plakası', 'Vehicle Plate')}</span>
+                    <span className="font-mono font-semibold text-foreground">
+                      {selectedVehicle.plate}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground">{t('Marka / Model', 'Make / Model')}</span>
+                    <span className="font-medium text-foreground">
+                      {selectedVehicle.brandModel || t('Belirtilmedi', 'Not specified')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground">
+                      {t('Taşıma Kapasitesi', 'Load Capacity')}
+                    </span>
+                    <span className="font-medium tabular-nums text-foreground">
+                      {selectedVehicle.loadCapacityKg
+                        ? `${selectedVehicle.loadCapacityKg} kg`
+                        : t('Belirtilmedi', 'Not specified')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground">{t('Sürücü İsmi', 'Driver Name')}</span>
+                    {selectedVehicleInfo.driver ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetDriverId = selectedVehicleInfo.driver!.id;
+                          setSelectedVehicleId(null);
+                          setSelectedDriverId(targetDriverId);
+                        }}
+                        className="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+                      >
+                        <UserCheck className="h-3.5 w-3.5" />
+                        {selectedVehicleInfo.driver.fullName}
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    ) : (
+                      <span className="font-medium text-foreground">
+                        {selectedVehicleInfo.driverName || t('Sürücü atanmadı', 'No driver assigned')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground shrink-0">{t('Konum', 'Location')}</span>
+                    <div className="text-right space-y-0.5">
+                      <div className="font-medium text-foreground flex items-center justify-end gap-1">
+                        <MapPin className="h-3.5 w-3.5 text-primary shrink-0" />
+                        <span>
+                          {selectedVehicleInfo.locationText ||
+                            t('Konum paylaşımı bekleniyor', 'Waiting for location update')}
+                        </span>
+                      </div>
+                      {selectedVehicleInfo.liveLocation && (
+                        <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
+                          {selectedVehicleInfo.liveLocation.speedKmh != null && (
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <Gauge className="h-3 w-3" />
+                              {Math.round(selectedVehicleInfo.liveLocation.speedKmh)} km/s
+                            </span>
+                          )}
+                          {formatUpdatedAt(selectedVehicleInfo.liveLocation.updatedAt) && (
+                            <span>
+                              {t('Son güncelleme', 'Updated')}:{' '}
+                              {formatUpdatedAt(selectedVehicleInfo.liveLocation.updatedAt)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {selectedVehicleInfo.liveLocation && (
+                  <MapTracker
+                    markers={[
+                      {
+                        lat: selectedVehicleInfo.liveLocation.latitude,
+                        lng: selectedVehicleInfo.liveLocation.longitude,
+                        label: selectedVehicle.plate,
+                      },
+                    ]}
+                    center={[
+                      selectedVehicleInfo.liveLocation.latitude,
+                      selectedVehicleInfo.liveLocation.longitude,
+                    ]}
+                    className="h-[320px] w-full overflow-hidden rounded-lg border border-border"
+                  />
+                )}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(selectedDriver)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedDriverId(null);
+        }}
+      >
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          {selectedDriver && selectedDriverInfo && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <UserCheck className="h-5 w-5 text-primary" />
+                  <span>{selectedDriver.fullName}</span>
+                </DialogTitle>
+                <DialogDescription>
+                  {t('Sürücü Kartı', 'Driver Card')}
+                  {selectedDriverInfo.vehiclePlate ? ` · ${selectedDriverInfo.vehiclePlate}` : ''}
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="space-y-4">
+                {selectedDriver.licensePhotoUrl && (
+                  <div className="overflow-hidden rounded-lg border bg-muted/20">
+                    <img
+                      src={selectedDriver.licensePhotoUrl}
+                      alt={`${selectedDriver.fullName} ${t('ehliyet fotoğrafı', 'license photo')}`}
+                      className="max-h-44 w-full object-contain"
+                    />
+                  </div>
+                )}
+
+                <div className="rounded-lg border p-3 space-y-2">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    {t('Sürücü Durumu', 'Driver Status')}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div
+                      className={`flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold ${
+                        selectedDriverInfo.isOnRoad
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                          : 'border-border bg-muted/30 text-muted-foreground opacity-60'
+                      }`}
+                    >
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          selectedDriverInfo.isOnRoad ? 'bg-emerald-500' : 'bg-muted-foreground/40'
+                        }`}
+                      />
+                      {t('Yolda', 'On the Road')}
+                    </div>
+                    <div
+                      className={`flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold ${
+                        !selectedDriverInfo.isOnRoad
+                          ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                          : 'border-border bg-muted/30 text-muted-foreground opacity-60'
+                      }`}
+                    >
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          !selectedDriverInfo.isOnRoad ? 'bg-amber-500' : 'bg-muted-foreground/40'
+                        }`}
+                      />
+                      {t('Boşta', 'Idle')}
+                    </div>
+                  </div>
+                  {selectedDriverInfo.activeJob && (
+                    <div className="flex items-start gap-2 rounded-md bg-muted/40 px-2.5 py-2 text-xs">
+                      <Route className="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="font-medium text-foreground">
+                          {selectedDriverInfo.activeJob.title}
+                        </div>
+                        <div className="text-muted-foreground">
+                          {selectedDriverInfo.activeJob.pickupAddress} →{' '}
+                          {selectedDriverInfo.activeJob.deliveryAddress}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="divide-y rounded-lg border text-sm">
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground">{t('Sürücü İsmi', 'Driver Name')}</span>
+                    <span className="font-semibold text-foreground">{selectedDriver.fullName}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground">
+                      {t('Araç Plakası / Sürücü İsmi', 'Vehicle Plate / Driver Name')}
+                    </span>
+                    {selectedDriverInfo.vehicle ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetVehicleId = selectedDriverInfo.vehicle!.id;
+                          setSelectedDriverId(null);
+                          setSelectedVehicleId(targetVehicleId);
+                        }}
+                        className="inline-flex items-center gap-1.5 text-right font-semibold text-primary hover:underline"
+                      >
+                        <Truck className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          <span className="font-mono">{selectedDriverInfo.vehicle.plate}</span> ·{' '}
+                          {selectedDriver.fullName}
+                        </span>
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                      </button>
+                    ) : (
+                      <span className="font-medium text-foreground text-right">
+                        {selectedDriverInfo.vehiclePlate ? (
+                          <>
+                            <span className="font-mono">{selectedDriverInfo.vehiclePlate}</span> ·{' '}
+                            {selectedDriver.fullName}
+                          </>
+                        ) : (
+                          `${t('Araç atanmadı', 'No vehicle assigned')} · ${selectedDriver.fullName}`
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  {selectedDriverInfo.vehicleBrandModel && (
+                    <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                      <span className="text-muted-foreground">
+                        {t('Araç Marka / Model', 'Vehicle Make / Model')}
+                      </span>
+                      <span className="font-medium text-foreground">
+                        {selectedDriverInfo.vehicleBrandModel}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                      <Phone className="h-3.5 w-3.5" />
+                      {t('Telefon', 'Phone')}
+                    </span>
+                    <span className="font-medium text-foreground">
+                      {selectedDriver.phone || t('Belirtilmedi', 'Not specified')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                      <IdCard className="h-3.5 w-3.5" />
+                      {t('Ehliyet No', 'License No')}
+                    </span>
+                    <span className="font-mono font-medium text-foreground">
+                      {selectedDriver.licenseNo || t('Belirtilmedi', 'Not specified')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                      <Mail className="h-3.5 w-3.5" />
+                      {t('E-posta', 'Email')}
+                    </span>
+                    <span className="font-medium text-foreground truncate max-w-[230px]">
+                      {selectedDriver.driverEmail || t('Belirtilmedi', 'Not specified')}
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground shrink-0">{t('Konum', 'Location')}</span>
+                    <div className="text-right space-y-0.5">
+                      <div className="font-medium text-foreground flex items-center justify-end gap-1">
+                        <MapPin className="h-3.5 w-3.5 text-primary shrink-0" />
+                        <span>
+                          {selectedDriverInfo.locationText ||
+                            t('Konum paylaşımı bekleniyor', 'Waiting for location update')}
+                        </span>
+                      </div>
+                      {selectedDriverInfo.liveLocation && (
+                        <div className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted-foreground">
+                          {selectedDriverInfo.liveLocation.speedKmh != null && (
+                            <span className="inline-flex items-center gap-1 tabular-nums">
+                              <Gauge className="h-3 w-3" />
+                              {Math.round(selectedDriverInfo.liveLocation.speedKmh)} km/s
+                            </span>
+                          )}
+                          {formatUpdatedAt(selectedDriverInfo.liveLocation.updatedAt) && (
+                            <span>
+                              {t('Son güncelleme', 'Updated')}:{' '}
+                              {formatUpdatedAt(selectedDriverInfo.liveLocation.updatedAt)}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {selectedDriverInfo.liveLocation && (
+                  <MapTracker
+                    markers={[
+                      {
+                        lat: selectedDriverInfo.liveLocation.latitude,
+                        lng: selectedDriverInfo.liveLocation.longitude,
+                        label: selectedDriver.fullName,
+                      },
+                    ]}
+                    center={[
+                      selectedDriverInfo.liveLocation.latitude,
+                      selectedDriverInfo.liveLocation.longitude,
+                    ]}
+                    className="h-[320px] w-full overflow-hidden rounded-lg border border-border"
+                  />
+                )}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

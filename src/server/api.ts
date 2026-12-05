@@ -21,6 +21,7 @@ import {
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import { requireAdmin, requireAuth } from '../middleware/auth.ts';
+import { isNewLoadBroadcastNotification } from '../lib/notifications.ts';
 
 async function pushNotification(
   userId: number | null | undefined,
@@ -337,9 +338,15 @@ apiRouter.get('/notifications', requireAuth, async (req: AuthRequest, res) => {
       .where(eq(notifications.userId, me.id))
       .orderBy(desc(notifications.createdAt))
       .limit(25);
+    const filteredRows =
+      me.role === 'musteri'
+        ? rows.filter(
+            (r) => !isNewLoadBroadcastNotification({ title: r.title, link: r.link })
+          )
+        : rows;
     res.json({
-      items: rows,
-      unreadCount: rows.filter((r) => r.isRead === 0).length,
+      items: filteredRows,
+      unreadCount: filteredRows.filter((r) => r.isRead === 0).length,
     });
   } catch (err) {
     console.error('Failed to fetch notifications:', err);
@@ -499,11 +506,23 @@ apiRouter.get('/loads', requireAuth, async (req: AuthRequest, res) => {
           )
         )
         .orderBy(desc(loadRequests.createdAt));
+    } else if (me.role === 'musteri') {
+      rows = await db
+        .select()
+        .from(loadRequests)
+        .where(eq(loadRequests.customerId, me.id))
+        .orderBy(desc(loadRequests.createdAt))
+        .limit(100);
+      if (scope === 'open') {
+        rows = rows.filter(
+          (r) => r.status === 'open' || r.status === 'assigned' || r.status === 'in_transit'
+        );
+      }
     } else if (scope === 'open') {
       rows = await db
         .select()
         .from(loadRequests)
-        .where(eq(loadRequests.status, 'open'))
+        .where(inArray(loadRequests.status, ['open', 'assigned', 'in_transit']))
         .orderBy(desc(loadRequests.createdAt))
         .limit(100);
     } else {
@@ -514,7 +533,7 @@ apiRouter.get('/loads', requireAuth, async (req: AuthRequest, res) => {
           me.role === 'admin'
             ? undefined
             : or(
-                eq(loadRequests.status, 'open'),
+                inArray(loadRequests.status, ['open', 'assigned', 'in_transit']),
                 eq(loadRequests.customerId, me.id),
                 eq(loadRequests.assignedCarrierId, me.id),
                 eq(loadRequests.assignedDriverUserId, me.id),
@@ -636,6 +655,24 @@ apiRouter.post('/loads', requireAuth, async (req: AuthRequest, res) => {
         status: 'open',
       })
       .returning();
+
+    // Notify ONLY carriers (tasiyici) and drivers (surucu) — never customers (musteri)
+    try {
+      const recipients = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(inArray(users.role, ['tasiyici', 'surucu']));
+      const bodyText = `${parsed.data.title} (${parsed.data.pickupAddress} → ${parsed.data.deliveryAddress})`;
+      await Promise.all(
+        recipients
+          .filter((u) => u.id !== req.dbUser!.id)
+          .map((u) =>
+            pushNotification(u.id, 'Yeni Yük İlanı', bodyText, '/talepler')
+          )
+      );
+    } catch (notifyErr) {
+      console.warn('New load carrier/driver notification skipped:', notifyErr);
+    }
 
     res.status(201).json(created[0]);
   } catch (err) {
@@ -973,6 +1010,9 @@ apiRouter.post('/loads/:id/offers', requireAuth, async (req: AuthRequest, res) =
       .limit(1);
     const load = loadRows[0];
     if (!load) return res.status(404).json({ error: 'İlan bulunamadı.' });
+    if (me.role === 'musteri') {
+      return res.status(403).json({ error: 'Müşteri hesapları yük ilanlarına teklif veremez.' });
+    }
     if (load.status !== 'open') {
       return res.status(400).json({ error: 'Bu ilan artık tekliflere kapalı.' });
     }
@@ -1502,7 +1542,7 @@ apiRouter.post('/contracts/:id/sign', requireAuth, async (req: AuthRequest, res)
 apiRouter.get('/carrier/fleet', requireAuth, async (req: AuthRequest, res) => {
   const me = req.dbUser!;
   try {
-    const [myVehicles, myDrivers, myJobs, myAssignments] = await Promise.all([
+    const [myVehicles, myDrivers, myJobs, myAssignments, myLiveLocs] = await Promise.all([
       db
         .select()
         .from(vehicles)
@@ -1519,6 +1559,7 @@ apiRouter.get('/carrier/fleet', requireAuth, async (req: AuthRequest, res) => {
         .where(eq(loadRequests.assignedCarrierId, me.id))
         .orderBy(desc(loadRequests.createdAt)),
       db.select().from(assignments).where(eq(assignments.carrierId, me.id)),
+      db.select().from(liveLocations).where(eq(liveLocations.carrierId, me.id)),
     ]);
 
     res.json({
@@ -1526,6 +1567,7 @@ apiRouter.get('/carrier/fleet', requireAuth, async (req: AuthRequest, res) => {
       drivers: myDrivers,
       jobs: myJobs,
       assignments: myAssignments,
+      liveLocations: myLiveLocs,
     });
   } catch (err) {
     console.error('Failed to fetch fleet:', err);
