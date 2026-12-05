@@ -103,7 +103,7 @@
   --sidebar-ring: oklch(0.62 0.2 258);
 
   /* Gradients & shadows */
-  --gradient-hero: linear-gradient(135deg, oklch(0.26 0.08 258) 0%, oklch(0.45 0.18 258) 60%, oklch(0.62 0.2 258) 100%);
+  --gradient-hero: linear-gradient(135deg, #010c1e 0%, #021635 55%, #010c1e 100%);
   --gradient-brand: linear-gradient(135deg, oklch(0.45 0.18 258), oklch(0.62 0.2 258));
   --shadow-brand: 0 10px 30px -10px oklch(0.45 0.18 258 / 0.4);
   --shadow-card: 0 1px 2px oklch(0.18 0.04 255 / 0.04), 0 8px 24px -12px oklch(0.18 0.04 255 / 0.12);

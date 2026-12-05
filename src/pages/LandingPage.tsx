@@ -58,25 +58,27 @@ export function LandingPage() {
 
   return (
     <>
-      <section className="gradient-hero relative overflow-hidden text-brand-foreground">
-        <div className="absolute inset-0 opacity-10 [background-image:radial-gradient(circle_at_1px_1px,white_1px,transparent_0)] [background-size:24px_24px]" />
+      <section className="gradient-hero relative overflow-hidden bg-[#010c1e] text-brand-foreground">
         <div
           aria-hidden="true"
-          className="pointer-events-none select-none absolute inset-x-0 top-12 sm:top-10 md:top-12 flex justify-center px-4"
+          className="pointer-events-none select-none absolute inset-0"
         >
           <img
-            src="/assets/aistudio/yukdeposu-png_8b5c41fe.png"
+            src="/assets/aistudio/global-lojistik_e5fd7101.png"
             alt=""
-            className="w-[360px] sm:w-[600px] md:w-[760px] max-w-[94%] h-auto object-contain mix-blend-multiply opacity-35 brightness-105 contrast-125"
+            className="h-full w-full object-cover object-center opacity-95"
           />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#010c1e]/35 via-[#010c1e]/30 to-[#010c1e]/65" />
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_70%_55%_at_50%_48%,rgba(1,12,30,0.32)_0%,transparent_100%)]" />
         </div>
-        <div className="container relative z-10 mx-auto px-4 pt-6 pb-16 sm:pt-8 md:pt-12 md:pb-20">
+
+        <div className="container relative z-10 mx-auto px-4 pt-[42px] pb-20 md:pt-[74px] md:pb-28">
           <div className="mx-auto max-w-4xl text-center">
-            <span className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3.5 py-1 text-xs font-medium text-white/95 backdrop-blur-xs">
-              <ShieldCheck className="h-4 w-4 text-accent" />{' '}
+            <span className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-[#010c1e]/60 px-3.5 py-1 text-xs font-medium text-white shadow-sm backdrop-blur-xs">
+              <ShieldCheck className="h-4 w-4 text-accent shrink-0" />{' '}
               {t('Lisanslı ve sigortalı taşıyıcı ağı', 'Licensed & insured carrier network')}
             </span>
-            <h1 className="mt-20 sm:mt-28 md:mt-32 text-4xl font-bold leading-tight md:text-6xl">
+            <h1 className="mt-[58px] text-4xl font-bold leading-tight md:text-6xl [text-shadow:0_2px_20px_rgba(1,12,30,0.95),0_1px_6px_rgba(1,12,30,0.9)]">
               {lang === 'en' ? (
                 <>
                   Secure Global <span className="text-accent">Logistics</span> Infrastructure
@@ -87,13 +89,13 @@ export function LandingPage() {
                 </>
               )}
             </h1>
-            <p className="mx-auto mt-5 max-w-2xl text-lg text-white/85 md:text-xl">
+            <p className="mx-auto mt-6 max-w-2xl text-lg text-white/95 md:text-xl [text-shadow:0_2px_16px_rgba(1,12,30,0.95),0_1px_4px_rgba(1,12,30,0.9)]">
               {t(
                 'YÜK DEPOSU; karadan denize, demiryolundan havayoluna kadar tüm taşıma modlarında yük sahiplerini doğrulanmış taşıyıcılarla güvenle buluşturur.',
                 'YÜK DEPOSU safely connects shippers with verified carriers across road, rail, sea, and air freight.'
               )}
             </p>
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
               <Button size="lg" variant="hero" asChild>
                 <Link to="/auth">
                   {t('Google ile Giriş / Kayıt', 'Sign In / Register with Google')}
@@ -102,7 +104,7 @@ export function LandingPage() {
               <Button
                 size="lg"
                 variant="outline"
-                className="border-white/30 bg-white/10 text-white hover:bg-white/20"
+                className="border-white/30 bg-[#010c1e]/55 text-white hover:bg-white/20"
                 asChild
               >
                 <Link to="/talepler">
@@ -111,7 +113,7 @@ export function LandingPage() {
               </Button>
             </div>
 
-            <div className="mx-auto mt-10 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs text-white/75">
+            <div className="mx-auto mt-10 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs text-white/85 [text-shadow:0_1px_8px_rgba(1,12,30,0.95)]">
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="h-3.5 w-3.5 text-accent" /> {t('KVKK uyumlu', 'GDPR & KVKK compliant')}
               </span>

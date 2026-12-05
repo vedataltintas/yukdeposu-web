@@ -490,7 +490,7 @@ export function AuthPage() {
           <img
             src="/assets/aistudio/yukdeposu-png_8b5c41fe.png"
             alt="YÜK DEPOSU"
-            className="mx-auto h-14 w-auto rounded object-contain"
+            className="mx-auto h-20 w-auto rounded-lg object-contain shadow-sm"
           />
           <CardTitle className="text-2xl">
             {t('YÜK DEPOSU Hesabınıza Erişin', 'Access Your YÜK DEPOSU Account')}

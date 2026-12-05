@@ -6,7 +6,7 @@ export function Logo({ className }: { className?: string }) {
       <img
         src="/assets/aistudio/yukdeposu-png_8b5c41fe.png"
         alt="YÜK DEPOSU"
-        className="h-9 w-auto rounded bg-white/95 px-1 py-0.5 object-contain"
+        className="h-10 w-auto rounded-md object-contain shadow-xs"
       />
       <span className="font-bold tracking-tight text-brand-deep whitespace-nowrap">
         YÜK DEPOSU
