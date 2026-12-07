@@ -1,10 +1,9 @@
 import type { CapacitorConfig } from "@capacitor/cli";
 
 // iOS (and Android) shell for the Vite SPA in this repo.
-// The WebView loads the built `dist` assets so the mobile app matches this
-// codebase. Set CAPACITOR_SERVER_URL to point the shell at a hosted build
-// instead (for example a Lovable preview) without changing the native project.
-const remoteUrl = process.env.CAPACITOR_SERVER_URL;
+// The WebView loads the published site. CAPACITOR_SERVER_URL overrides the
+// address for a preview or local tunnel without editing this file.
+const remoteUrl = process.env.CAPACITOR_SERVER_URL || "https://yukdeposu.com";
 
 const config: CapacitorConfig = {
   appId: "com.ulax.app",
