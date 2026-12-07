@@ -15,6 +15,7 @@ import { ContractsPage } from '@/pages/ContractsPage';
 import { CarrierFleetPage } from '@/pages/CarrierFleetPage';
 import { AdminPanelPage } from '@/pages/AdminPanelPage';
 import { ReverseAuctionPage } from '@/pages/ReverseAuctionPage';
+import { initNativeShell } from '@/lib/native-shell';
 
 const queryClient = new QueryClient();
 
@@ -41,6 +42,10 @@ export default function App() {
     const onQuotaExceeded = () => setGmpQuotaExceeded(true);
     window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
     return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
+
+  useEffect(() => {
+    void initNativeShell();
   }, []);
 
   return (
