@@ -405,8 +405,8 @@ export function ReverseAuctionPage() {
     <div className="container mx-auto px-4 py-8 space-y-6">
       {/* Top Role Switcher & Architecture Header */}
       <div className="flex flex-col gap-4 border-b border-border pb-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1">
             <h1 className="text-2xl font-bold tracking-tight text-foreground">
               {t('Ters Açık Artırma & Rol Tabanlı İhale Merkezi', 'Reverse Auction & Role-Based Marketplace')}
             </h1>
@@ -417,7 +417,7 @@ export function ReverseAuctionPage() {
               )}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-2 md:w-auto">
             <Button
               type="button"
               variant={showContractTemplate ? 'default' : 'outline'}
@@ -550,15 +550,15 @@ export function ReverseAuctionPage() {
               </>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <label htmlFor="all-persona-select" className="text-muted-foreground">
+          <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-2 sm:w-auto">
+            <label htmlFor="all-persona-select" className="shrink-0 text-muted-foreground">
               {t('Diğer Hesap:', 'Other Account:')}
             </label>
             <select
               id="all-persona-select"
               value={activeUser.id}
               onChange={(e) => handleSwitchUser(e.target.value)}
-              className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+              className="h-9 w-full min-w-0 max-w-full rounded-md border border-input bg-background px-2 text-base sm:h-7 sm:w-auto sm:max-w-xs sm:text-xs"
             >
               {state.users.map((u) => (
                 <option key={u.id} value={u.id}>

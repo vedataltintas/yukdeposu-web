@@ -1,25 +1,51 @@
 import type { CapacitorConfig } from "@capacitor/cli";
 
-// Native Android/iOS mobile shell for the ulax app.
-// The app is a TanStack Start SSR app; the mobile shell loads the published
-// Lovable web app inside a native WebView so SSR keeps working and every
-// web "Update" also refreshes the mobile app.
+// iOS (and Android) shell for the Vite SPA in this repo.
+// The WebView loads the built `dist` assets so the mobile app matches this
+// codebase. Set CAPACITOR_SERVER_URL to point the shell at a hosted build
+// instead (for example a Lovable preview) without changing the native project.
+const remoteUrl = process.env.CAPACITOR_SERVER_URL;
+
 const config: CapacitorConfig = {
   appId: "com.ulax.app",
   appName: "ulax",
   webDir: "dist",
-  server: {
-    // Published production URL. Update this if you attach a custom domain
-    // (e.g. https://ulax.com.tr) or want to point at the preview build.
-    url: "https://elogiaicom.lovable.app",
-    cleartext: false,
-    androidScheme: "https",
-  },
+  server: remoteUrl
+    ? {
+        url: remoteUrl,
+        cleartext: remoteUrl.startsWith("http://"),
+        androidScheme: "https",
+        iosScheme: "https",
+      }
+    : {
+        androidScheme: "https",
+        iosScheme: "https",
+      },
   ios: {
-    contentInset: "always",
+    // Safe-area padding is applied in CSS so the notch is not inset twice.
+    contentInset: "never",
+    backgroundColor: "#f4f7fb",
+    scrollEnabled: true,
   },
   android: {
     allowMixedContent: false,
+  },
+  plugins: {
+    SplashScreen: {
+      launchAutoHide: true,
+      launchShowDuration: 1200,
+      backgroundColor: "#0B1F3A",
+      showSpinner: false,
+    },
+    StatusBar: {
+      overlaysWebView: true,
+      style: "LIGHT",
+      backgroundColor: "#f4f7fb",
+    },
+    Keyboard: {
+      resize: "body",
+      resizeOnFullScreen: true,
+    },
   },
 };
 

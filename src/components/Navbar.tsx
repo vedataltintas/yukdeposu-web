@@ -8,6 +8,7 @@ import {
   Package,
   MapPin,
   LogOut,
+  Menu,
   LayoutGrid,
   PlusCircle,
   FileBox,
@@ -19,6 +20,7 @@ import {
   Gavel,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Logo } from '@/components/Logo';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
@@ -53,6 +55,7 @@ export function Navbar() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [notifOpen, setNotifOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const snapshotInitializedRef = useRef(false);
 
@@ -176,113 +179,148 @@ export function Navbar() {
     navigate('/');
   };
 
-  return (
-    <header className="sticky top-0 z-40 w-full border-b border-border bg-card/85 backdrop-blur-md">
-      <div className="container mx-auto flex h-16 items-center justify-between gap-4 px-4">
-        <Link to="/" className="flex items-center gap-2 shrink-0 whitespace-nowrap">
-          <Logo className="text-xl font-bold tracking-tight" />
-        </Link>
-
-        <nav className="hidden items-center gap-1 md:flex overflow-x-auto">
-          <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-            <Link to="/ihale">
-              <Gavel className="h-4 w-4" /> {t('Ters İhale', 'Auction')}
-            </Link>
-          </Button>
-          {user && (
-            <>
-              <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                <Link to="/panel">
-                  <LayoutGrid className="h-4 w-4" /> {t('Panel', 'Dashboard')}
-                </Link>
-              </Button>
-              <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                <Link to="/talepler">
-                  <Package className="h-4 w-4" /> {t('Talepler', 'Loads')}
-                </Link>
-              </Button>
-              {(isCustomerRole(role) || role === 'admin') && (
-                <>
-                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                    <Link to="/yeni-ilan">
-                      <PlusCircle className="h-4 w-4" /> {t('Yük Oluştur', 'Post Load')}
-                    </Link>
-                  </Button>
-                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                    <Link to="/gelen-teklifler">
-                      <Inbox className="h-4 w-4" /> {t('Gelen Teklifler', 'Incoming Offers')}
-                    </Link>
-                  </Button>
-                </>
-              )}
-              {(isCompanyRole(role) || role === 'admin') && (
-                <>
-                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                    <Link to="/tasiyici">
-                      <Truck className="h-4 w-4" /> {t('Filom', 'My Fleet')}
-                    </Link>
-                  </Button>
-                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                    <Link to="/tekliflerim">
+  const renderNavButtons = (stacked: boolean) => {
+    const itemClass = stacked ? 'h-11 w-full justify-start' : 'whitespace-nowrap shrink-0';
+    const closeMenu = () => setMenuOpen(false);
+    return (
+      <>
+        <Button variant="ghost" size="sm" className={itemClass} asChild>
+          <Link to="/ihale" onClick={closeMenu}>
+            <Gavel className="h-4 w-4" /> {t('Ters İhale', 'Auction')}
+          </Link>
+        </Button>
+        {user && (
+          <>
+            <Button variant="ghost" size="sm" className={itemClass} asChild>
+              <Link to="/panel" onClick={closeMenu}>
+                <LayoutGrid className="h-4 w-4" /> {t('Panel', 'Dashboard')}
+              </Link>
+            </Button>
+            <Button variant="ghost" size="sm" className={itemClass} asChild>
+              <Link to="/talepler" onClick={closeMenu}>
+                <Package className="h-4 w-4" /> {t('Talepler', 'Loads')}
+              </Link>
+            </Button>
+            {(isCustomerRole(role) || role === 'admin') && (
+              <>
+                <Button variant="ghost" size="sm" className={itemClass} asChild>
+                  <Link to="/yeni-ilan" onClick={closeMenu}>
+                    <PlusCircle className="h-4 w-4" /> {t('Yük Oluştur', 'Post Load')}
+                  </Link>
+                </Button>
+                <Button variant="ghost" size="sm" className={itemClass} asChild>
+                  <Link to="/gelen-teklifler" onClick={closeMenu}>
+                    <Inbox className="h-4 w-4" /> {t('Gelen Teklifler', 'Incoming Offers')}
+                  </Link>
+                </Button>
+              </>
+            )}
+            {(isCompanyRole(role) || role === 'admin') && (
+              <>
+                <Button variant="ghost" size="sm" className={itemClass} asChild>
+                  <Link to="/tasiyici" onClick={closeMenu}>
+                    <Truck className="h-4 w-4" /> {t('Filom', 'My Fleet')}
+                  </Link>
+                </Button>
+                <Button variant="ghost" size="sm" className={itemClass} asChild>
+                  <Link to="/tekliflerim" onClick={closeMenu}>
+                    <FileBox className="h-4 w-4" /> {t('Tekliflerim', 'My Offers')}
+                  </Link>
+                </Button>
+                <Button variant="ghost" size="sm" className={itemClass} asChild>
+                  <Link to="/konum" onClick={closeMenu}>
+                    <MapPin className="h-4 w-4" /> {t('Konum Paylaş', 'Share Location')}
+                  </Link>
+                </Button>
+              </>
+            )}
+            {isDriverRole(role) && (
+              <>
+                {isIndependentDriver && (
+                  <Button variant="ghost" size="sm" className={itemClass} asChild>
+                    <Link to="/tekliflerim" onClick={closeMenu}>
                       <FileBox className="h-4 w-4" /> {t('Tekliflerim', 'My Offers')}
                     </Link>
                   </Button>
-                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                    <Link to="/konum">
-                      <MapPin className="h-4 w-4" /> {t('Konum Paylaş', 'Share Location')}
-                    </Link>
-                  </Button>
-                </>
-              )}
-              {isDriverRole(role) && (
-                <>
-                  {isIndependentDriver && (
-                    <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                      <Link to="/tekliflerim">
-                        <FileBox className="h-4 w-4" /> {t('Tekliflerim', 'My Offers')}
-                      </Link>
-                    </Button>
-                  )}
-                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                    <Link to="/tasiyici">
-                      <Truck className="h-4 w-4" /> {t('Görevlerim', 'My Jobs')}
-                    </Link>
-                  </Button>
-                  <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                    <Link to="/konum">
-                      <MapPin className="h-4 w-4" /> {t('Konum Paylaş', 'Share Location')}
-                    </Link>
-                  </Button>
-                </>
-              )}
-              {!isCompanyDriver && (
-                <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                  <Link to="/sozlesmeler">
-                    <FileSignature className="h-4 w-4" /> Hizmet Sözleşmesi
+                )}
+                <Button variant="ghost" size="sm" className={itemClass} asChild>
+                  <Link to="/tasiyici" onClick={closeMenu}>
+                    <Truck className="h-4 w-4" /> {t('Görevlerim', 'My Jobs')}
                   </Link>
                 </Button>
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="whitespace-nowrap shrink-0"
-                onClick={() => navigate('/panel?profil=1', { state: { openProfileAt: Date.now() } })}
-              >
-                <User className="h-4 w-4" /> {t('Profil', 'Profile')}
+                <Button variant="ghost" size="sm" className={itemClass} asChild>
+                  <Link to="/konum" onClick={closeMenu}>
+                    <MapPin className="h-4 w-4" /> {t('Konum Paylaş', 'Share Location')}
+                  </Link>
+                </Button>
+              </>
+            )}
+            {!isCompanyDriver && (
+              <Button variant="ghost" size="sm" className={itemClass} asChild>
+                <Link to="/sozlesmeler" onClick={closeMenu}>
+                  <FileSignature className="h-4 w-4" /> Hizmet Sözleşmesi
+                </Link>
               </Button>
-              {role === 'admin' && (
-                <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                  <Link to="/admin">
-                    <Shield className="h-4 w-4" /> {t('Yönetim Paneli', 'Admin Panel')}
-                  </Link>
-                </Button>
-              )}
-            </>
-          )}
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className={itemClass}
+              onClick={() => {
+                closeMenu();
+                navigate('/panel?profil=1', { state: { openProfileAt: Date.now() } });
+              }}
+            >
+              <User className="h-4 w-4" /> {t('Profil', 'Profile')}
+            </Button>
+            {role === 'admin' && (
+              <Button variant="ghost" size="sm" className={itemClass} asChild>
+                <Link to="/admin" onClick={closeMenu}>
+                  <Shield className="h-4 w-4" /> {t('Yönetim Paneli', 'Admin Panel')}
+                </Link>
+              </Button>
+            )}
+          </>
+        )}
+      </>
+    );
+  };
+
+  return (
+    <header className="sticky top-0 z-40 w-full border-b border-border bg-card/85 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+      <div className="container mx-auto flex h-14 items-center gap-2 px-3 sm:h-16 sm:gap-4 sm:px-4">
+        <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="md:hidden"
+            aria-label={t('Menü', 'Menu')}
+            onClick={() => setMenuOpen(true)}
+          >
+            <Menu className="h-5 w-5" />
+          </Button>
+          <SheetContent
+            side="left"
+            className="w-[min(100%,20rem)] overflow-y-auto pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))]"
+          >
+            <SheetHeader className="text-left">
+              <SheetTitle>{t('Menü', 'Menu')}</SheetTitle>
+            </SheetHeader>
+            <nav className="mt-4 flex flex-col gap-1">{renderNavButtons(true)}</nav>
+          </SheetContent>
+        </Sheet>
+
+        <Link to="/" className="flex min-w-0 items-center gap-2">
+          <Logo className="text-lg font-bold tracking-tight sm:text-xl [&>span]:hidden sm:[&>span]:inline" />
+        </Link>
+
+        <nav className="hidden min-w-0 flex-1 items-center gap-1 overflow-x-auto md:flex">
+          {renderNavButtons(false)}
         </nav>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="ml-auto flex items-center gap-1.5 shrink-0 sm:gap-2.5">
           {/* Language Switcher */}
           <div
             role="group"
@@ -332,7 +370,7 @@ export function Navbar() {
                 </Button>
 
                 {notifOpen && (
-                  <div className="absolute right-0 mt-2 w-80 rounded-xl border border-border bg-card p-3 shadow-lg z-50 space-y-2">
+                  <div className="absolute right-0 z-50 mt-2 w-[min(20rem,calc(100vw-1.5rem))] space-y-2 rounded-xl border border-border bg-card p-3 shadow-lg">
                     <div className="flex items-center justify-between border-b pb-2">
                       <span className="text-xs font-semibold">
                         {t('Bildirimler', 'Notifications')}
@@ -387,8 +425,14 @@ export function Navbar() {
                   </span>
                 )}
               </span>
-              <Button variant="outline" size="sm" className="whitespace-nowrap shrink-0" onClick={handleSignOut}>
-                <LogOut className="h-4 w-4" /> {t('Çıkış', 'Sign Out')}
+              <Button
+                variant="outline"
+                size="sm"
+                className="whitespace-nowrap shrink-0 px-2 sm:px-3"
+                onClick={handleSignOut}
+              >
+                <LogOut className="h-4 w-4" />
+                <span className="hidden sm:inline">{t('Çıkış', 'Sign Out')}</span>
               </Button>
             </>
           ) : (
