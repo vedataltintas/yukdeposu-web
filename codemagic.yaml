@@ -1,0 +1,72 @@
+# Codemagic iOS pipeline for the Capacitor shell (bundle id com.ulax.app).
+# Upload an Apple distribution certificate and a provisioning profile for
+# com.ulax.app in Codemagic before the first signed build.
+workflows:
+  ios-capacitor:
+    name: com.ulax.app iOS
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+    environment:
+      xcode: latest
+      vars:
+        BUNDLE_ID: com.ulax.app
+        XCODE_SCHEME: App
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.ulax.app
+    scripts:
+      - name: Install Node.js 24
+        script: |
+          set -euo pipefail
+          ARCH="$(uname -m)"
+          case "$ARCH" in
+            arm64) NODE_ARCH="arm64" ;;
+            x86_64) NODE_ARCH="x64" ;;
+            *) echo "Unsupported architecture: $ARCH" && exit 1 ;;
+          esac
+          NODE_TARBALL="$(
+            curl -fsSL https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt \
+              | awk -v arch="$NODE_ARCH" '$2 ~ ("darwin-" arch ".tar.gz$") { print $2; exit }'
+          )"
+          test -n "$NODE_TARBALL"
+          curl -fsSL "https://nodejs.org/dist/latest-v24.x/${NODE_TARBALL}" -o "/tmp/${NODE_TARBALL}"
+          mkdir -p "$HOME/node24"
+          tar -xzf "/tmp/${NODE_TARBALL}" -C "$HOME/node24" --strip-components=1
+          echo "export PATH=\"$HOME/node24/bin:\$PATH\"" >> "$CM_ENV"
+          export PATH="$HOME/node24/bin:$PATH"
+          node -v
+          npm -v
+      - name: Install npm dependencies
+        script: |
+          set -euo pipefail
+          npm install
+      - name: Build the web app
+        script: |
+          set -euo pipefail
+          npm run build
+      - name: Sync the Capacitor iOS project
+        script: |
+          set -euo pipefail
+          npx cap sync ios
+      - name: Build the iOS app with Xcode
+        script: |
+          set -euo pipefail
+          xcode-project use-profiles
+          if [ -d "ios/App/App.xcworkspace" ]; then
+            XCODE_TARGET=(--workspace "ios/App/App.xcworkspace")
+          else
+            XCODE_TARGET=(--project "ios/App/App.xcodeproj")
+          fi
+          xcode-project build-ipa \
+            "${XCODE_TARGET[@]}" \
+            --scheme "$XCODE_SCHEME" \
+            --config Release
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
