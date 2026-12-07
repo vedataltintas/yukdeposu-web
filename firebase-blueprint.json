@@ -428,6 +428,36 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "senderId", "title", "read", "createdAt", "updatedAt"]
+    },
+    "ImmutableAuditLog": {
+      "title": "ImmutableAuditLog",
+      "description": "Append-only, tamper-evident security audit log entry recording critical administrative actions.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorDepartment": { "type": "string", "maxLength": 120 },
+        "module": { "type": "string", "maxLength": 80 },
+        "actionSummary": { "type": "string", "maxLength": 1000 },
+        "targetRef": { "type": "string", "maxLength": 120 },
+        "ipAddress": { "type": "string", "maxLength": 120 },
+        "integrityHash": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorName", "actorDepartment", "module", "actionSummary", "targetRef", "ipAddress", "integrityHash", "createdAt"]
+    },
+    "EnterpriseAdminConfig": {
+      "title": "EnterpriseAdminConfig",
+      "description": "Enterprise super-admin configuration record for departments, commission rules, CMS definitions, and system settings.",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string" },
+        "payloadJson": { "type": "string", "maxLength": 200000 },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "payloadJson", "updatedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -506,6 +536,14 @@
     "/role_audit_log/{auditId}": {
       "schema": { "$ref": "#/entities/RoleAudit" },
       "description": "Role change audit log."
+    },
+    "/immutable_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ImmutableAuditLog" },
+      "description": "Strictly append-only enterprise security audit log (updates and deletes forbidden)."
+    },
+    "/enterprise_admin_config/{configId}": {
+      "schema": { "$ref": "#/entities/EnterpriseAdminConfig" },
+      "description": "Admin-managed enterprise RBAC, legal versioning, commission, and CMS configuration."
     },
     "/users/{userId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/UserNotification" },

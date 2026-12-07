@@ -1,93 +1,159 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { doc, setDoc } from 'firebase/firestore';
 import {
-  LayoutDashboard,
-  Users,
-  Truck,
-  Receipt,
-  Wallet,
-  ShieldAlert,
-  History,
-  Radio,
-  Inbox,
-  Package,
-  UserCog,
-  Plus,
-  ChevronRight,
+  AlertTriangle,
+  Banknote,
+  Building2,
+  FileCheck2,
   FileText,
+  Gavel,
+  LayoutDashboard,
+  Lock,
+  Package,
+  Plus,
+  Radio,
+  Receipt,
+  Settings2,
+  ShieldAlert,
+  ShieldCheck,
+  Truck,
+  Users,
+  Wallet,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { MapTracker } from '@/components/MapTracker';
 import { RoleDispatchPanel } from '@/components/RoleDispatchPanel';
-import { ServiceContractTemplateCard } from '@/components/ServiceContractTemplateCard';
-import { useAuth } from '@/hooks/useAuth';
-import { useLanguage } from '@/hooks/useLanguage';
-import { apiFetch } from '@/lib/api';
-import { statusLabel, vehicleLabel } from '@/lib/constants';
-import { departmentLabel } from '@/lib/admin-permissions';
 import {
-  DEFAULT_SERVICE_CONTRACT_HTML,
-  type ContractTemplateRecord,
-} from '@/lib/service-contract';
-import { toast } from 'sonner';
+  AdminExecutiveOverview,
+  type LiveAdminOverviewMetrics,
+} from '@/components/admin/AdminExecutiveOverview';
+import { AdminRbacDepartments } from '@/components/admin/AdminRbacDepartments';
+import { AdminLegalTemplates } from '@/components/admin/AdminLegalTemplates';
+import { AdminDisputeCenter } from '@/components/admin/AdminDisputeCenter';
+import { AdminFinanceEscrow } from '@/components/admin/AdminFinanceEscrow';
+import { AdminBddkAccountingModule } from '@/components/admin/AdminBddkAccountingModule';
+import { AdminKycFleetBlacklist } from '@/components/admin/AdminKycFleetBlacklist';
+import { AdminCmsTickets } from '@/components/admin/AdminCmsTickets';
+import { AdminAuditLogs, type LiveRoleAuditRow } from '@/components/admin/AdminAuditLogs';
+import { useAuth } from '@/hooks/useAuth';
+import { apiFetch } from '@/lib/api';
+import { departmentLabel } from '@/lib/admin-permissions';
+import { statusLabel, vehicleLabel } from '@/lib/constants';
+import {
+  createImmutableAuditEntry,
+  formatTrMoney,
+  isDocumentExpired,
+  loadEnterpriseAdminState,
+  saveEnterpriseAdminState,
+  staffHasPermission,
+  type AdminModuleKey,
+  type EnterpriseAdminState,
+} from '@/lib/enterprise-admin-store';
+import { getFirestoreDbOrNull } from '@/lib/firebase';
+import { resolveClientAuditIp, type ContractTemplateRecord } from '@/lib/service-contract';
 
-type AdminSectionKey =
-  | 'overview'
-  | 'service_contract'
-  | 'dispatch'
-  | 'livemap'
-  | 'users'
-  | 'carriers'
-  | 'customers'
-  | 'loads'
-  | 'invoices'
-  | 'ledger'
-  | 'leads'
-  | 'audit';
+type LiveOpsSubTab = 'users' | 'carriers' | 'customers' | 'invoices' | 'ledger' | 'leads';
 
 export function AdminPanelPage() {
-  const { role, department } = useAuth();
-  const { lang, t } = useLanguage();
+  const { role } = useAuth();
   const qc = useQueryClient();
-  const [section, setSection] = useState<AdminSectionKey>('overview');
+
+  const [section, setSection] = useState<AdminModuleKey>('executive');
+  const [financeView, setFinanceView] = useState<'bddk' | 'escrow'>('bddk');
+  const [liveOpsTab, setLiveOpsTab] = useState<LiveOpsSubTab>('users');
   const [selectedCarrierId, setSelectedCarrierId] = useState<string | null>(null);
-  const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
+  const [clientIp, setClientIp] = useState<string>('Doğrulanmış Oturum');
 
-  const fmtMoney = (n: number) =>
-    new Intl.NumberFormat(numLocale, {
-      style: 'currency',
-      currency: 'TRY',
-      maximumFractionDigits: 0,
-    }).format(n);
+  // Kurumsal Süper Yönetici Durumu (Yerel kalıcı + kritik denetim kayıtları Firestore'a yazılır)
+  const [enterpriseState, setEnterpriseState] = useState<EnterpriseAdminState>(() =>
+    loadEnterpriseAdminState()
+  );
 
-  // Invoice form
-  const [invAmount, setInvAmount] = useState('');
-  const [invNotes, setInvNotes] = useState('');
-  const [invToLedger, setInvToLedger] = useState(true);
+  useEffect(() => {
+    saveEnterpriseAdminState(enterpriseState);
+  }, [enterpriseState]);
 
-  // Ledger form
-  const [ledgerAmount, setLedgerAmount] = useState('');
-  const [ledgerDesc, setLedgerDesc] = useState('');
+  useEffect(() => {
+    let mounted = true;
+    resolveClientAuditIp().then((ip) => {
+      if (mounted) setClientIp(ip);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
-  const { data: overview } = useQuery({
+  const activeStaff =
+    enterpriseState.staff.find((s) => s.id === enterpriseState.activeStaffId) ??
+    enterpriseState.staff[0];
+
+  const activeDepartmentName =
+    enterpriseState.departments.find((d) => d.key === activeStaff?.departmentKey)?.name ??
+    'Süper Yönetici';
+
+  const handleUpdateState = useCallback(
+    (updater: (prev: EnterpriseAdminState) => EnterpriseAdminState) => {
+      setEnterpriseState((prev) => updater(prev));
+    },
+    []
+  );
+
+  // Değiştirilemez Güvenlik Günlüğü Kaydedici (Hem yerel zincir hem Firestore /immutable_audit_logs)
+  const handleRecordAudit = useCallback(
+    (entry: { module: string; actionSummary: string; targetRef: string }) => {
+      const actorName = activeStaff?.fullName ?? 'Süper Yönetici';
+      const actorDepartment = activeDepartmentName;
+
+      void (async () => {
+        const previousHash = enterpriseState.auditLogs[0]?.integrityHash ?? 'GENESIS';
+        const auditRow = await createImmutableAuditEntry({
+          actorName,
+          actorDepartment,
+          module: entry.module,
+          actionSummary: entry.actionSummary,
+          targetRef: entry.targetRef,
+          ipAddress: clientIp,
+          previousHash,
+        });
+
+        setEnterpriseState((prev) => ({
+          ...prev,
+          auditLogs: [auditRow, ...prev.auditLogs],
+        }));
+
+        // Best-effort Firestore salt-eklenir denetim koleksiyonuna yaz (update/delete kurallarda kapalıdır)
+        try {
+          const db = getFirestoreDbOrNull();
+          if (db && role === 'admin') {
+            await setDoc(doc(db, 'immutable_audit_logs', auditRow.id), {
+              id: auditRow.id,
+              timestamp: auditRow.timestamp,
+              actorName: auditRow.actorName.slice(0, 120),
+              actorDepartment: auditRow.actorDepartment.slice(0, 120),
+              module: auditRow.module.slice(0, 80),
+              actionSummary: auditRow.actionSummary.slice(0, 1000),
+              targetRef: auditRow.targetRef.slice(0, 160),
+              ipAddress: auditRow.ipAddress.slice(0, 80),
+              integrityHash: auditRow.integrityHash.slice(0, 128),
+            });
+          }
+        } catch {
+          // Offline veya sınırlı izin durumunda yerel zincir kayıtları kesintisiz çalışır
+        }
+      })();
+    },
+    [activeStaff?.fullName, activeDepartmentName, clientIp, enterpriseState.auditLogs, role]
+  );
+
+  // Canlı Firestore / API Sorguları (Mevcut operasyon ekranlarının tamamı korunur)
+  const { data: liveOverview } = useQuery({
     queryKey: ['admin-overview'],
-    queryFn: () =>
-      apiFetch<{
-        carriers: number;
-        customers: number;
-        admins: number;
-        open_requests: number;
-        active_requests: number;
-        completed_requests: number;
-        new_leads: number;
-        revenue_month: number;
-        revenue_year: number;
-        cash_total: number;
-        cash_month: number;
-      }>('/api/admin/overview'),
+    queryFn: () => apiFetch<LiveAdminOverviewMetrics>('/api/admin/overview'),
     enabled: role === 'admin',
   });
 
@@ -105,7 +171,7 @@ export function AdminPanelPage() {
           createdAt: string;
         }>
       >('/api/admin/users'),
-    enabled: role === 'admin' && section === 'users',
+    enabled: role === 'admin' && section === 'carriers_customers' && liveOpsTab === 'users',
   });
 
   const { data: carriersList = [] } = useQuery({
@@ -123,7 +189,7 @@ export function AdminPanelPage() {
           total_amount: number;
         }>
       >('/api/admin/carriers'),
-    enabled: role === 'admin' && section === 'carriers',
+    enabled: role === 'admin' && section === 'carriers_customers' && liveOpsTab === 'carriers',
   });
 
   const { data: carrierDetail } = useQuery({
@@ -141,7 +207,11 @@ export function AdminPanelPage() {
         }>;
         grand_total: number;
       }>(`/api/admin/carriers/${selectedCarrierId}`),
-    enabled: role === 'admin' && section === 'carriers' && !!selectedCarrierId,
+    enabled:
+      role === 'admin' &&
+      section === 'carriers_customers' &&
+      liveOpsTab === 'carriers' &&
+      !!selectedCarrierId,
   });
 
   const { data: customersList = [] } = useQuery({
@@ -158,7 +228,7 @@ export function AdminPanelPage() {
           total_spend: number;
         }>
       >('/api/admin/customers'),
-    enabled: role === 'admin' && section === 'customers',
+    enabled: role === 'admin' && section === 'carriers_customers' && liveOpsTab === 'customers',
   });
 
   const { data: allLoads = [] } = useQuery({
@@ -193,7 +263,7 @@ export function AdminPanelPage() {
           customerName: string | null;
         }>
       >('/api/admin/invoices'),
-    enabled: role === 'admin' && section === 'invoices',
+    enabled: role === 'admin' && section === 'carriers_customers' && liveOpsTab === 'invoices',
   });
 
   const { data: ledgerData } = useQuery({
@@ -209,7 +279,7 @@ export function AdminPanelPage() {
         }>;
         total: number;
       }>('/api/admin/ledger'),
-    enabled: role === 'admin' && section === 'ledger',
+    enabled: role === 'admin' && section === 'carriers_customers' && liveOpsTab === 'ledger',
   });
 
   const { data: liveMapData } = useQuery({
@@ -249,70 +319,41 @@ export function AdminPanelPage() {
           createdAt: string;
         }>
       >('/api/admin/leads'),
-    enabled: role === 'admin' && section === 'leads',
+    enabled: role === 'admin' && section === 'carriers_customers' && liveOpsTab === 'leads',
   });
 
-  const { data: auditLogs = [] } = useQuery({
+  const { data: liveRoleAuditLogs = [] } = useQuery({
     queryKey: ['admin-audit'],
-    queryFn: () =>
-      apiFetch<
-        Array<{
-          id: string;
-          userName: string;
-          changedByName: string;
-          action: string;
-          role: string;
-          department: string | null;
-          changedAt: string;
-        }>
-      >('/api/admin/audit'),
+    queryFn: () => apiFetch<LiveRoleAuditRow[]>('/api/admin/audit'),
     enabled: role === 'admin' && section === 'audit',
   });
 
-  const [savingTemplate, setSavingTemplate] = useState(false);
+  // Canlı Fatura & Kasa Formları
+  const [invAmount, setInvAmount] = useState('');
+  const [invNotes, setInvNotes] = useState('');
+  const [invToLedger, setInvToLedger] = useState(true);
+  const [ledgerAmount, setLedgerAmount] = useState('');
+  const [ledgerDesc, setLedgerDesc] = useState('');
 
-  const { data: contractTemplate } = useQuery({
-    queryKey: ['contract-template'],
-    queryFn: () => apiFetch<ContractTemplateRecord>('/api/contract-template'),
-    enabled: role === 'admin' && (section === 'service_contract' || section === 'overview'),
-  });
-
-  const activeContractTemplate: ContractTemplateRecord = contractTemplate ?? {
-    title: 'Lojistik ve Taşıma Hizmet Sözleşmesi',
-    contentHtml: DEFAULT_SERVICE_CONTRACT_HTML,
-    version: 1,
-    updatedAt: new Date().toISOString(),
-    updatedByName: 'Sistem Varsayılan Şablonu',
-  };
-
-  const handleSaveContractTemplate = async (next: { title: string; contentHtml: string }) => {
-    setSavingTemplate(true);
-    try {
-      const updated = await apiFetch<ContractTemplateRecord>('/api/contract-template', {
-        method: 'PUT',
-        body: JSON.stringify(next),
-      });
-      qc.setQueryData(['contract-template'], updated);
-      toast.success(
-        `Hizmet Sözleşmesi ana şablonu (v${updated.version}) kaydedildi. Yeni ihalelerde güncel hükümler geçerli olacak.`
-      );
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Sözleşme şablonu kaydedilemedi.');
-    } finally {
-      setSavingTemplate(false);
-    }
+  // Ana Hizmet Sözleşmesi Şablonunu Canlı API ile Eşitle
+  const handleSyncPrimaryContractTemplate = async (next: {
+    title: string;
+    contentHtml: string;
+  }) => {
+    const updated = await apiFetch<ContractTemplateRecord>('/api/contract-template', {
+      method: 'PUT',
+      body: JSON.stringify(next),
+    });
+    qc.setQueryData(['contract-template'], updated);
   };
 
   if (role !== 'admin') {
     return (
       <div className="container mx-auto flex flex-col items-center gap-3 p-12 text-center">
         <ShieldAlert className="h-10 w-10 text-destructive" />
-        <h1 className="text-2xl font-semibold">{t('Yetkisiz Erişim', 'Unauthorized Access')}</h1>
+        <h1 className="text-2xl font-semibold">Yetkisiz Erişim</h1>
         <p className="text-muted-foreground">
-          {t(
-            'Web yönetim panelini görüntülemek için yönetici (admin) yetkisi gereklidir.',
-            'Administrator permissions are required to access the web management console.'
-          )}
+          Kurumsal Süper Yönetici Panelini görüntülemek için yönetici (admin) yetkisi gereklidir.
         </p>
       </div>
     );
@@ -328,14 +369,17 @@ export function AdminPanelPage() {
         method: 'PATCH',
         body: JSON.stringify({ role: nextRole, department: nextDept ?? null }),
       });
-      toast.success(t('Kullanıcı yetkisi güncellendi.', 'User role updated.'));
+      handleRecordAudit({
+        module: 'Canlı Kullanıcı & Roller',
+        actionSummary: `${activeStaff.fullName}, ${userId} kullanıcısının sistem rolünü "${nextRole}" olarak güncelledi.`,
+        targetRef: userId,
+      });
+      toast.success('Kullanıcı yetkisi güncellendi.');
       qc.invalidateQueries({ queryKey: ['admin-users'] });
       qc.invalidateQueries({ queryKey: ['admin-overview'] });
       qc.invalidateQueries({ queryKey: ['admin-audit'] });
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t('Yetki güncellenemedi.', 'Could not update role.')
-      );
+      toast.error(err instanceof Error ? err.message : 'Yetki güncellenemedi.');
     }
   };
 
@@ -350,16 +394,19 @@ export function AdminPanelPage() {
           addToLedger: invToLedger,
         }),
       });
+      handleRecordAudit({
+        module: 'Canlı Faturalar',
+        actionSummary: `${activeStaff.fullName}, ${formatTrMoney(Number(invAmount))} tutarında yeni fatura oluşturdu (${invNotes || 'Sefer Faturası'}).`,
+        targetRef: `FAT-${Date.now().toString().slice(-5)}`,
+      });
       setInvAmount('');
       setInvNotes('');
-      toast.success(t('Fatura oluşturuldu.', 'Invoice created.'));
+      toast.success('Fatura oluşturuldu.');
       qc.invalidateQueries({ queryKey: ['admin-invoices'] });
       qc.invalidateQueries({ queryKey: ['admin-ledger'] });
       qc.invalidateQueries({ queryKey: ['admin-overview'] });
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t('Fatura oluşturulamadı.', 'Could not create invoice.')
-      );
+      toast.error(err instanceof Error ? err.message : 'Fatura oluşturulamadı.');
     }
   };
 
@@ -373,15 +420,18 @@ export function AdminPanelPage() {
           description: ledgerDesc,
         }),
       });
+      handleRecordAudit({
+        module: 'Admin Kasa',
+        actionSummary: `${activeStaff.fullName} kasa hareketi işledi: ${formatTrMoney(Number(ledgerAmount))} (${ledgerDesc}).`,
+        targetRef: 'admin_ledger',
+      });
       setLedgerAmount('');
       setLedgerDesc('');
-      toast.success(t('Kasa kaydı eklendi.', 'Ledger entry added.'));
+      toast.success('Kasa kaydı eklendi.');
       qc.invalidateQueries({ queryKey: ['admin-ledger'] });
       qc.invalidateQueries({ queryKey: ['admin-overview'] });
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t('Kayıt eklenemedi.', 'Could not add ledger entry.')
-      );
+      toast.error(err instanceof Error ? err.message : 'Kayıt eklenemedi.');
     }
   };
 
@@ -391,583 +441,821 @@ export function AdminPanelPage() {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
-      toast.success(t('Talep durumu güncellendi.', 'Lead status updated.'));
+      toast.success('İletişim talebi durumu güncellendi.');
       qc.invalidateQueries({ queryKey: ['admin-leads'] });
       qc.invalidateQueries({ queryKey: ['admin-overview'] });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('Güncellenemedi.', 'Update failed.'));
+      toast.error(err instanceof Error ? err.message : 'Güncellenemedi.');
     }
   };
 
-  const navItems: Array<{
-    key: AdminSectionKey;
+  // Canlı bildirim rozet sayıları
+  const openDisputesCount = enterpriseState.disputes.filter(
+    (d) => d.status === 'uyusmazlik_incelemesinde' || d.status === 'ek_kanit_bekleniyor'
+  ).length;
+  const waitingPayoutsCount = enterpriseState.payouts.filter(
+    (p) => p.status === 'emanette_bekliyor'
+  ).length;
+  const pendingKycCount = enterpriseState.kycMembers.reduce(
+    (sum, m) =>
+      sum +
+      m.documents.filter(
+        (d) => d.status === 'bekliyor' || d.status === 'eksik' || isDocumentExpired(d.expiresAt)
+      ).length,
+    0
+  );
+  const openTicketsCount = enterpriseState.tickets.filter((t) => t.status !== 'cozuldu').length;
+
+  const enterpriseNavItems: Array<{
+    key: AdminModuleKey;
     label: string;
     icon: typeof LayoutDashboard;
+    badge?: number;
+    badgeTone?: string;
+    permScope?: Parameters<typeof staffHasPermission>[1];
   }> = [
-    { key: 'overview', label: t('Genel Bakış', 'Overview'), icon: LayoutDashboard },
-    { key: 'service_contract', label: 'Hizmet Sözleşmesi', icon: FileText },
-    { key: 'dispatch', label: t('Araç & Sürücü Atama', 'Vehicle & Driver Dispatch'), icon: Truck },
-    { key: 'livemap', label: t('Canlı Harita', 'Live Map'), icon: Radio },
-    { key: 'users', label: t('Kullanıcı & Roller', 'Users & Roles'), icon: UserCog },
-    { key: 'carriers', label: t('Taşıyıcılar', 'Carriers'), icon: Truck },
-    { key: 'customers', label: t('Müşteriler', 'Customers'), icon: Users },
-    { key: 'loads', label: t('Yük Talepleri', 'Load Requests'), icon: Package },
-    { key: 'invoices', label: t('Faturalar', 'Invoices'), icon: Receipt },
-    { key: 'ledger', label: t('Admin Kasa', 'Admin Ledger'), icon: Wallet },
-    { key: 'leads', label: t('İletişim Talepleri', 'Contact Leads'), icon: Inbox },
-    { key: 'audit', label: t('Denetim Logu', 'Audit Log'), icon: History },
+    { key: 'executive', label: '1. Genel Bakış', icon: LayoutDashboard, permScope: 'executive' },
+    { key: 'rbac', label: '2. Departman & RBAC', icon: Building2, permScope: 'rbac' },
+    { key: 'legal', label: '3. Sözleşme & Yasal', icon: FileText, permScope: 'legal' },
+    {
+      key: 'disputes',
+      label: '4. İtiraz & Uyuşmazlık',
+      icon: Gavel,
+      badge: openDisputesCount,
+      badgeTone: 'bg-destructive text-destructive-foreground',
+      permScope: 'disputes',
+    },
+    {
+      key: 'finance',
+      label: '5. Muhasebe & Finans (BDDK)',
+      icon: Banknote,
+      badge: waitingPayoutsCount,
+      badgeTone: 'bg-primary text-primary-foreground',
+      permScope: 'finance',
+    },
+    {
+      key: 'kyc',
+      label: '6. KYC & Filo Denetim',
+      icon: FileCheck2,
+      badge: pendingKycCount,
+      badgeTone: 'bg-amber-500 text-white',
+      permScope: 'kyc',
+    },
+    {
+      key: 'cms',
+      label: '7. CMS & Destek',
+      icon: Settings2,
+      badge: openTicketsCount,
+      badgeTone: 'bg-muted-foreground text-background',
+      permScope: 'cms',
+    },
+    { key: 'audit', label: '8. Güvenlik Günlüğü', icon: Lock, permScope: 'audit' },
+  ];
+
+  const liveNavItems: Array<{
+    key: AdminModuleKey;
+    label: string;
+    icon: typeof Truck;
+  }> = [
+    { key: 'dispatch', label: 'Araç & Sürücü Atama', icon: Truck },
+    { key: 'livemap', label: 'Canlı Filo Haritası', icon: Radio },
+    { key: 'loads', label: 'Canlı Yük Talepleri', icon: Package },
+    { key: 'carriers_customers', label: 'Canlı Üye, Fatura & Kasa', icon: Users },
   ];
 
   return (
-    <div className="container mx-auto grid gap-6 px-4 py-6 md:grid-cols-[240px_1fr]">
-      <aside className="space-y-1">
-        <div className="mb-3 px-2">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            {t('Web Yönetim Paneli', 'Admin Console')}
-          </h2>
-          {department && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {t('Departman', 'Department')}:{' '}
-              <span className="font-semibold text-foreground">
-                {departmentLabel(department, lang)}
-              </span>
-            </p>
-          )}
-        </div>
-        {navItems.map((it) => (
-          <button
-            key={it.key}
+    <div className="container mx-auto px-4 py-6 space-y-5">
+      {/* Bakım Modu Uyarı Şeridi */}
+      {enterpriseState.maintenanceMode && (
+        <div className="rounded-xl border border-amber-500/50 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+          <div className="flex items-center gap-2 font-medium">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>
+              <strong>BAKIM MODU AKTİF:</strong> {enterpriseState.maintenanceMessage}
+            </span>
+          </div>
+          <Button
             type="button"
-            onClick={() => setSection(it.key)}
-            className={`w-full flex items-center gap-2 rounded-md px-3 py-2 text-sm text-left transition-colors ${
-              section === it.key
-                ? 'bg-primary text-primary-foreground font-medium'
-                : 'hover:bg-muted text-foreground'
-            }`}
+            size="sm"
+            variant="outline"
+            className="h-7 text-xs whitespace-nowrap"
+            onClick={() => setSection('rbac')}
           >
-            <it.icon className="h-4 w-4 shrink-0" />
-            <span>{it.label}</span>
-          </button>
-        ))}
-      </aside>
+            Teknik Destek Panelinden Yönet
+          </Button>
+        </div>
+      )}
 
-      <main className="min-w-0 space-y-6">
-        {section === 'service_contract' && (
-          <div className="space-y-4">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">Hizmet Sözleşmesi Yönetimi</h1>
-              <p className="text-sm text-muted-foreground">
-                Kabul edilen ihalelerde otomatik oluşturulan ana sözleşme şablonunu düzenleyin ve yeni ihaleler için yayınlayın.
-              </p>
-            </div>
-            <ServiceContractTemplateCard
-              template={activeContractTemplate}
-              canEdit
-              saving={savingTemplate}
-              onSaveTemplate={handleSaveContractTemplate}
-            />
+      {/* Üst Kurumsal Yönetici & Aktif Personel Persona Çubuğu */}
+      <div className="rounded-xl border border-border bg-card px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="h-9 w-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+            <ShieldCheck className="h-5 w-5" />
           </div>
-        )}
-
-        {section === 'dispatch' && <RoleDispatchPanel />}
-
-        {section === 'overview' && (
-          <div className="space-y-6">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">{t('Genel Bakış', 'Overview')}</h1>
-              <p className="text-sm text-muted-foreground">
-                {t(
-                  'Anlık operasyon, yük akışı ve finansal kasa metrikleri.',
-                  'Real-time logistics operations, freight activity, and financial ledger metrics.'
-                )}
-              </p>
+          <div>
+            <div className="text-sm font-bold text-foreground">
+              YÜK DEPOSU · Kurumsal Süper Yönetici Paneli
             </div>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {[
-                { label: t('Taşıyıcı Sayısı', 'Carriers'), value: overview?.carriers ?? 0, target: 'carriers' as const },
-                { label: t('Müşteri Sayısı', 'Customers'), value: overview?.customers ?? 0, target: 'customers' as const },
-                { label: t('Açık Yük İlanı', 'Open Loads'), value: overview?.open_requests ?? 0, target: 'loads' as const },
-                { label: t('Aktif Taşıma', 'Active Shipments'), value: overview?.active_requests ?? 0, target: 'loads' as const },
-                { label: t('Yeni İletişim Talebi', 'New Leads'), value: overview?.new_leads ?? 0, target: 'leads' as const },
-                { label: t('Bu Ay Ciro', 'Monthly Revenue'), value: fmtMoney(overview?.revenue_month ?? 0), target: 'invoices' as const },
-                { label: t('Bu Yıl Ciro', 'Annual Revenue'), value: fmtMoney(overview?.revenue_year ?? 0), target: 'invoices' as const },
-                { label: t('Kasa Toplamı', 'Ledger Balance'), value: fmtMoney(overview?.cash_total ?? 0), target: 'ledger' as const },
-                {
-                  label: 'Hizmet Sözleşmesi Şablonu',
-                  value: `v${activeContractTemplate.version}`,
-                  target: 'service_contract' as const,
-                },
-              ].map((stat) => (
+            <div className="text-xs text-muted-foreground">
+              Aktif Birim: <strong className="text-foreground">{activeDepartmentName}</strong> · Oturum IP:{' '}
+              <span className="font-mono">{clientIp}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Label htmlFor="active-staff-select" className="text-xs text-muted-foreground whitespace-nowrap">
+            Aktif Personel (RBAC):
+          </Label>
+          <select
+            id="active-staff-select"
+            value={activeStaff?.id ?? ''}
+            onChange={(e) =>
+              handleUpdateState((prev) => ({ ...prev, activeStaffId: e.target.value }))
+            }
+            className="h-8 rounded-md border border-input bg-background px-2.5 text-xs font-medium"
+          >
+            {enterpriseState.staff.map((stf) => (
+              <option key={stf.id} value={stf.id}>
+                {stf.fullName} —{' '}
+                {enterpriseState.departments.find((d) => d.key === stf.departmentKey)?.name ??
+                  stf.departmentKey}
+                {stf.status === 'donduruldu' ? ' (DONDURULDU)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Ana 2 Sütunlu Kurumsal Panel Yerleşimi */}
+      <div className="grid gap-6 md:grid-cols-[248px_1fr] items-start">
+        <aside className="space-y-4 rounded-xl border border-border bg-card p-3">
+          <div className="space-y-1">
+            <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Süper Yönetici Modülleri
+            </div>
+            {enterpriseNavItems.map((it) => {
+              const allowed =
+                !it.permScope || staffHasPermission(activeStaff, it.permScope, 'view');
+              return (
                 <button
-                  key={stat.label}
+                  key={it.key}
                   type="button"
-                  onClick={() => setSection(stat.target)}
-                  className="group block w-full text-left rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  onClick={() => {
+                    if (!allowed) {
+                      toast.error(
+                        `${activeStaff.fullName} hesabının "${it.label}" modülünü görüntüleme yetkisi kapalı.`
+                      );
+                      return;
+                    }
+                    setSection(it.key);
+                  }}
+                  className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs text-left transition-colors ${
+                    section === it.key
+                      ? 'bg-primary text-primary-foreground font-semibold'
+                      : allowed
+                      ? 'hover:bg-muted text-foreground'
+                      : 'text-muted-foreground/50 cursor-not-allowed'
+                  }`}
                 >
-                  <Card className="h-full transition-all duration-150 hover:-translate-y-0.5 hover:border-primary/60 hover:shadow-md cursor-pointer">
-                    <CardHeader className="pb-2 flex flex-row items-center justify-between gap-1 space-y-0">
-                      <CardTitle className="text-xs font-medium text-muted-foreground group-hover:text-foreground transition-colors">
-                        {stat.label}
-                      </CardTitle>
-                      <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-primary" />
-                    </CardHeader>
-                    <CardContent>
-                      <div className="text-2xl font-bold tabular-nums">{stat.value}</div>
-                    </CardContent>
-                  </Card>
+                  <span className="flex items-center gap-2 min-w-0 truncate">
+                    <it.icon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{it.label}</span>
+                  </span>
+                  {typeof it.badge === 'number' && it.badge > 0 && (
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums shrink-0 ${
+                        section === it.key
+                          ? 'bg-primary-foreground/20 text-primary-foreground'
+                          : it.badgeTone || 'bg-muted text-foreground'
+                      }`}
+                    >
+                      {it.badge}
+                    </span>
+                  )}
                 </button>
-              ))}
-            </div>
+              );
+            })}
           </div>
-        )}
 
-        {section === 'livemap' && (
-          <div className="space-y-4">
-            <div>
-              <h1 className="text-2xl font-bold tracking-tight">
-                {t('Canlı Filo & Yük Haritası', 'Live Fleet & Freight Map')}
-              </h1>
-              <p className="text-sm text-muted-foreground">
-                {t('Konum paylaşan taşıyıcılar', 'Broadcasting carriers')} (
-                {liveMapData?.carriers.length ?? 0}) · {t('aktif işler', 'active jobs')} (
-                {liveMapData?.loads.length ?? 0}).
-              </p>
+          <div className="border-t border-border pt-3 space-y-1">
+            <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Canlı Saha &amp; Veritabanı
             </div>
-            <MapTracker
-              markers={(liveMapData?.carriers ?? []).map((c) => ({
-                lat: c.latitude,
-                lng: c.longitude,
-                label: c.carrierName,
-              }))}
-              className="h-[420px] w-full rounded-xl border"
+            {liveNavItems.map((it) => (
+              <button
+                key={it.key}
+                type="button"
+                onClick={() => setSection(it.key)}
+                className={`w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-left transition-colors ${
+                  section === it.key
+                    ? 'bg-primary text-primary-foreground font-semibold'
+                    : 'hover:bg-muted text-foreground'
+                }`}
+              >
+                <it.icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{it.label}</span>
+              </button>
+            ))}
+          </div>
+        </aside>
+
+        <main className="min-w-0 space-y-6">
+          {/* MODÜL 1: YÖNETİCİ GÖREV TANIMLARI VE GENEL BAKIŞ */}
+          {section === 'executive' && (
+            <AdminExecutiveOverview
+              state={enterpriseState}
+              liveOverview={liveOverview}
+              activeStaff={activeStaff}
+              onNavigate={setSection}
             />
-          </div>
-        )}
+          )}
 
-        {section === 'users' && (
-          <Card>
-            <CardHeader>
-              <CardTitle>{t('Kullanıcı & Rol Yönetimi', 'Users & Role Management')}</CardTitle>
-            </CardHeader>
-            <CardContent className="overflow-x-auto">
-              <table className="w-full text-left text-sm border-collapse">
-                <thead>
-                  <tr className="border-b text-xs text-muted-foreground">
-                    <th className="py-2.5 pr-4">{t('Ad / E-posta', 'Name / Email')}</th>
-                    <th className="py-2.5 pr-4">{t('Mevcut Rol', 'Current Role')}</th>
-                    <th className="py-2.5 pr-4">{t('İşlem', 'Action')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {usersList.map((u) => (
-                    <tr key={u.id}>
-                      <td className="py-3 pr-4">
-                        <div className="font-medium">{u.fullName || t('İsimsiz', 'Unnamed')}</div>
-                        <div className="text-xs text-muted-foreground">{u.email}</div>
-                      </td>
-                      <td className="py-3 pr-4 text-xs">
-                        {u.role}
-                        {u.department ? ` · ${departmentLabel(u.department, lang)}` : ''}
-                      </td>
-                      <td className="py-3 pr-4">
-                        <div className="flex flex-wrap gap-1.5">
-                          {(['musteri', 'tasiyici', 'surucu', 'driver', 'admin'] as const).map((r) => (
-                            <Button
-                              key={r}
-                              size="sm"
-                              variant={u.role === r ? 'default' : 'outline'}
-                              onClick={() => handleRoleUpdate(u.id, r, r === 'admin' ? 'mudur' : null)}
-                            >
-                              {r}
-                            </Button>
-                          ))}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </CardContent>
-          </Card>
-        )}
+          {/* MODÜL 2: DEPARTMAN OLUŞTURMA, RBAC, PAZARLAMA & TEKNİK DESTEK */}
+          {section === 'rbac' && (
+            <AdminRbacDepartments
+              state={enterpriseState}
+              activeStaff={activeStaff}
+              onUpdateState={handleUpdateState}
+              onRecordAudit={handleRecordAudit}
+            />
+          )}
 
-        {section === 'carriers' && (
-          <div className="space-y-6">
-            <Card>
+          {/* MODÜL 3: GELİŞMİŞ SÖZLEŞME VE YASAL METİN YÖNETİMİ */}
+          {section === 'legal' && (
+            <AdminLegalTemplates
+              state={enterpriseState}
+              activeStaff={activeStaff}
+              onUpdateState={handleUpdateState}
+              onRecordAudit={handleRecordAudit}
+              onSyncPrimaryContractTemplate={handleSyncPrimaryContractTemplate}
+            />
+          )}
+
+          {/* MODÜL 4: İHALE İTİRAZ, CAYMA VE UYUŞMAZLIK ÇÖZÜM MERKEZİ */}
+          {section === 'disputes' && (
+            <AdminDisputeCenter
+              state={enterpriseState}
+              activeStaff={activeStaff}
+              clientIp={clientIp}
+              onUpdateState={handleUpdateState}
+              onRecordAudit={handleRecordAudit}
+            />
+          )}
+
+          {/* MODÜL 5: BDDK 6493 MUHASEBE & FİNANS DEPARTMANI + HAVUZ HESABI (ESCROW) */}
+          {section === 'finance' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-xs">
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={financeView === 'bddk' ? 'default' : 'ghost'}
+                    onClick={() => setFinanceView('bddk')}
+                  >
+                    BDDK 6493 Muhasebe, %95/%5 Split &amp; 40 Günlük Mutabakat
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={financeView === 'escrow' ? 'default' : 'ghost'}
+                    onClick={() => setFinanceView('escrow')}
+                  >
+                    Emanet Havuzu (Escrow) &amp; Cari Ekstre
+                  </Button>
+                </div>
+              </div>
+
+              {financeView === 'bddk' ? (
+                <AdminBddkAccountingModule
+                  actorName={activeStaff?.fullName ?? 'Süper Yönetici'}
+                  actorDepartment={activeDepartmentName}
+                  clientIp={clientIp}
+                  canApprove={staffHasPermission(activeStaff, 'finance', 'approve')}
+                  onForwardAudit={handleRecordAudit}
+                />
+              ) : (
+                <AdminFinanceEscrow
+                  state={enterpriseState}
+                  activeStaff={activeStaff}
+                  onUpdateState={handleUpdateState}
+                  onRecordAudit={handleRecordAudit}
+                />
+              )}
+            </div>
+          )}
+
+          {/* MODÜL 6: KULLANICI, FİLO VE BELGE DOĞRULAMA (KYC) & KARA LİSTE */}
+          {section === 'kyc' && (
+            <AdminKycFleetBlacklist
+              state={enterpriseState}
+              activeStaff={activeStaff}
+              onUpdateState={handleUpdateState}
+              onRecordAudit={handleRecordAudit}
+            />
+          )}
+
+          {/* MODÜL 7: SİSTEM AYARLARI (CMS) VE CANLI DESTEK MERKEZİ */}
+          {section === 'cms' && (
+            <AdminCmsTickets
+              state={enterpriseState}
+              activeStaff={activeStaff}
+              onUpdateState={handleUpdateState}
+              onRecordAudit={handleRecordAudit}
+            />
+          )}
+
+          {/* MODÜL 8: DEĞİŞTİRİLEMEZ GÜVENLİK GÜNLÜĞÜ (AUDIT LOGS) */}
+          {section === 'audit' && (
+            <AdminAuditLogs
+              logs={enterpriseState.auditLogs}
+              liveRoleAuditLogs={liveRoleAuditLogs}
+            />
+          )}
+
+          {/* CANLI SAHA MODÜLLERİ (MEVCUT TÜM FİRESTORE İŞLEVLERİ KORUNUR) */}
+          {section === 'dispatch' && <RoleDispatchPanel />}
+
+          {section === 'livemap' && (
+            <div className="space-y-4">
+              <div>
+                <h1 className="text-2xl font-bold tracking-tight">Canlı Filo &amp; Yük Haritası</h1>
+                <p className="text-sm text-muted-foreground">
+                  Konum paylaşan taşıyıcılar ({liveMapData?.carriers.length ?? 0}) · aktif işler (
+                  {liveMapData?.loads.length ?? 0}).
+                </p>
+              </div>
+              <MapTracker
+                markers={(liveMapData?.carriers ?? []).map((c) => ({
+                  lat: c.latitude,
+                  lng: c.longitude,
+                  label: c.carrierName,
+                }))}
+                className="h-[460px] w-full rounded-xl border"
+              />
+            </div>
+          )}
+
+          {section === 'loads' && (
+            <Card className="border border-border">
               <CardHeader>
-                <CardTitle>
-                  {t('Taşıyıcılar', 'Carriers')} ({carriersList.length})
-                </CardTitle>
+                <CardTitle>Canlı Yük Talepleri ({allLoads.length})</CardTitle>
               </CardHeader>
               <CardContent className="overflow-x-auto">
                 <table className="w-full text-left text-sm border-collapse">
                   <thead>
                     <tr className="border-b text-xs text-muted-foreground">
-                      <th className="py-2 pr-4">{t('Taşıyıcı', 'Carrier')}</th>
-                      <th className="py-2 pr-4 text-right">{t('Araç', 'Vehicles')}</th>
-                      <th className="py-2 pr-4 text-right">{t('Teslimat', 'Deliveries')}</th>
-                      <th className="py-2 pr-4 text-right">{t('Toplam Tutar', 'Total Billed')}</th>
-                      <th className="py-2 pl-4 text-right">{t('Detay', 'Details')}</th>
+                      <th className="py-2 pr-4">Başlık</th>
+                      <th className="py-2 pr-4">Güzergâh</th>
+                      <th className="py-2 pr-4">Müşteri</th>
+                      <th className="py-2 pr-4">Durum</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
-                    {carriersList.map((c) => (
-                      <tr key={c.id}>
+                    {allLoads.map((l) => (
+                      <tr key={l.id}>
                         <td className="py-3 pr-4">
-                          <div className="font-medium">{c.fullName || c.email}</div>
-                          <div className="text-xs text-muted-foreground">{c.phone || c.email}</div>
+                          <div className="font-medium">{l.title}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {vehicleLabel(l.vehicleType, 'tr')}
+                          </div>
                         </td>
-                        <td className="py-3 pr-4 text-right tabular-nums">{c.vehicle_count}</td>
-                        <td className="py-3 pr-4 text-right tabular-nums">{c.shipments}</td>
-                        <td className="py-3 pr-4 text-right tabular-nums">{fmtMoney(c.total_amount)}</td>
-                        <td className="py-3 pl-4 text-right">
-                          <Button
-                            size="sm"
-                            variant={selectedCarrierId === c.id ? 'default' : 'outline'}
-                            onClick={() =>
-                              setSelectedCarrierId(selectedCarrierId === c.id ? null : c.id)
-                            }
-                          >
-                            {selectedCarrierId === c.id ? t('Gizle', 'Hide') : t('İncele', 'Inspect')}
-                          </Button>
+                        <td className="py-3 pr-4 text-xs">
+                          {l.pickupAddress} → {l.deliveryAddress}
                         </td>
+                        <td className="py-3 pr-4 text-xs">{l.customerName}</td>
+                        <td className="py-3 pr-4 text-xs">{statusLabel(l.status, 'tr')}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </CardContent>
             </Card>
+          )}
 
-            {selectedCarrierId && carrierDetail && (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base">
-                    {t('Taşıyıcı Filo Detayı:', 'Carrier Fleet Details:')}{' '}
-                    {carrierDetail.profile.fullName || carrierDetail.profile.email}
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="grid gap-6 md:grid-cols-2 text-sm">
-                  <div className="space-y-2">
-                    <div className="text-xs font-semibold text-muted-foreground">
-                      {t('Araçlar', 'Vehicles')} ({carrierDetail.vehicles.length})
-                    </div>
-                    {carrierDetail.vehicles.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        {t('Kayıtlı araç yok.', 'No registered vehicles.')}
-                      </p>
-                    ) : (
-                      <div className="divide-y rounded-lg border">
-                        {carrierDetail.vehicles.map((v) => (
-                          <div key={v.id} className="p-2.5">
-                            <span className="font-mono font-semibold">{v.plate}</span>
-                            {v.brandModel && (
-                              <span className="ml-2 text-xs text-muted-foreground">
-                                · {v.brandModel}
-                              </span>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div className="space-y-2">
-                    <div className="text-xs font-semibold text-muted-foreground">
-                      {t('Sürücüler', 'Drivers')} ({carrierDetail.drivers.length})
-                    </div>
-                    {carrierDetail.drivers.length === 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        {t('Kayıtlı sürücü yok.', 'No registered drivers.')}
-                      </p>
-                    ) : (
-                      <div className="divide-y rounded-lg border">
-                        {carrierDetail.drivers.map((d) => (
-                          <div key={d.id} className="flex items-center gap-3 p-2.5">
-                            {d.licensePhotoUrl && (
-                              <img
-                                src={d.licensePhotoUrl}
-                                alt={`${d.fullName} license`}
-                                className="h-9 w-12 rounded border object-cover shrink-0"
-                              />
-                            )}
-                            <div>
-                              <div className="font-medium">{d.fullName}</div>
-                              <div className="text-xs text-muted-foreground">
-                                {d.phone || '-'} {d.licenseNo ? `· ${d.licenseNo}` : ''}
+          {section === 'carriers_customers' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight">
+                    Canlı Veritabanı Üyeleri, Faturalar ve Admin Kasa
+                  </h1>
+                  <p className="text-sm text-muted-foreground">
+                    Firestore canlı koleksiyonlarındaki kullanıcı rolleri, taşıyıcı filoları, müşteri harcamaları, faturalar ve iletişim talepleri.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1 text-xs">
+                  {[
+                    { key: 'users' as const, label: 'Kullanıcı & Roller' },
+                    { key: 'carriers' as const, label: 'Taşıyıcılar' },
+                    { key: 'customers' as const, label: 'Müşteriler' },
+                    { key: 'invoices' as const, label: 'Faturalar' },
+                    { key: 'ledger' as const, label: 'Admin Kasa' },
+                    { key: 'leads' as const, label: 'İletişim Talepleri' },
+                  ].map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setLiveOpsTab(tab.key)}
+                      className={`rounded-md px-2.5 py-1.5 font-medium whitespace-nowrap ${
+                        liveOpsTab === tab.key
+                          ? 'bg-card text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {liveOpsTab === 'users' && (
+                <Card className="border border-border">
+                  <CardHeader>
+                    <CardTitle className="text-base">
+                      Kullanıcı &amp; Rol Yönetimi ({usersList.length})
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="overflow-x-auto">
+                    <table className="w-full text-left text-sm border-collapse">
+                      <thead>
+                        <tr className="border-b text-xs text-muted-foreground">
+                          <th className="py-2.5 pr-4">Ad / E-posta</th>
+                          <th className="py-2.5 pr-4">Mevcut Rol</th>
+                          <th className="py-2.5 pr-4">Rol Ata</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {usersList.map((u) => (
+                          <tr key={u.id}>
+                            <td className="py-3 pr-4">
+                              <div className="font-medium">{u.fullName || 'İsimsiz'}</div>
+                              <div className="text-xs text-muted-foreground">{u.email}</div>
+                            </td>
+                            <td className="py-3 pr-4 text-xs">
+                              {u.role}
+                              {u.department ? ` · ${departmentLabel(u.department, 'tr')}` : ''}
+                            </td>
+                            <td className="py-3 pr-4">
+                              <div className="flex flex-wrap gap-1.5">
+                                {(['musteri', 'tasiyici', 'surucu', 'driver', 'admin'] as const).map(
+                                  (r) => (
+                                    <Button
+                                      key={r}
+                                      size="sm"
+                                      variant={u.role === r ? 'default' : 'outline'}
+                                      onClick={() =>
+                                        handleRoleUpdate(u.id, r, r === 'admin' ? 'super_admin' : null)
+                                      }
+                                    >
+                                      {r}
+                                    </Button>
+                                  )
+                                )}
                               </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+              )}
+
+              {liveOpsTab === 'carriers' && (
+                <div className="space-y-5">
+                  <Card className="border border-border">
+                    <CardHeader>
+                      <CardTitle className="text-base">
+                        Kayıtlı Taşıyıcılar ({carriersList.length})
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="overflow-x-auto">
+                      <table className="w-full text-left text-sm border-collapse">
+                        <thead>
+                          <tr className="border-b text-xs text-muted-foreground">
+                            <th className="py-2 pr-4">Taşıyıcı</th>
+                            <th className="py-2 pr-4 text-right">Araç</th>
+                            <th className="py-2 pr-4 text-right">Teslimat</th>
+                            <th className="py-2 pr-4 text-right">Toplam Tutar</th>
+                            <th className="py-2 pl-4 text-right">Detay</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {carriersList.map((c) => (
+                            <tr key={c.id}>
+                              <td className="py-3 pr-4">
+                                <div className="font-medium">{c.fullName || c.email}</div>
+                                <div className="text-xs text-muted-foreground">
+                                  {c.phone || c.email}
+                                </div>
+                              </td>
+                              <td className="py-3 pr-4 text-right tabular-nums">{c.vehicle_count}</td>
+                              <td className="py-3 pr-4 text-right tabular-nums">{c.shipments}</td>
+                              <td className="py-3 pr-4 text-right tabular-nums">
+                                {formatTrMoney(c.total_amount)}
+                              </td>
+                              <td className="py-3 pl-4 text-right">
+                                <Button
+                                  size="sm"
+                                  variant={selectedCarrierId === c.id ? 'default' : 'outline'}
+                                  onClick={() =>
+                                    setSelectedCarrierId(selectedCarrierId === c.id ? null : c.id)
+                                  }
+                                >
+                                  {selectedCarrierId === c.id ? 'Gizle' : 'İncele'}
+                                </Button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </CardContent>
+                  </Card>
+
+                  {selectedCarrierId && carrierDetail && (
+                    <Card className="border border-border">
+                      <CardHeader>
+                        <CardTitle className="text-base">
+                          Taşıyıcı Filo Detayı:{' '}
+                          {carrierDetail.profile.fullName || carrierDetail.profile.email}
+                        </CardTitle>
+                      </CardHeader>
+                      <CardContent className="grid gap-6 md:grid-cols-2 text-sm">
+                        <div className="space-y-2">
+                          <div className="text-xs font-semibold text-muted-foreground">
+                            Araçlar ({carrierDetail.vehicles.length})
+                          </div>
+                          {carrierDetail.vehicles.length === 0 ? (
+                            <p className="text-xs text-muted-foreground">Kayıtlı araç yok.</p>
+                          ) : (
+                            <div className="divide-y rounded-lg border">
+                              {carrierDetail.vehicles.map((v) => (
+                                <div key={v.id} className="p-2.5">
+                                  <span className="font-mono font-semibold">{v.plate}</span>
+                                  {v.brandModel && (
+                                    <span className="ml-2 text-xs text-muted-foreground">
+                                      · {v.brandModel}
+                                    </span>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                        <div className="space-y-2">
+                          <div className="text-xs font-semibold text-muted-foreground">
+                            Sürücüler ({carrierDetail.drivers.length})
+                          </div>
+                          {carrierDetail.drivers.length === 0 ? (
+                            <p className="text-xs text-muted-foreground">Kayıtlı sürücü yok.</p>
+                          ) : (
+                            <div className="divide-y rounded-lg border">
+                              {carrierDetail.drivers.map((d) => (
+                                <div key={d.id} className="flex items-center gap-3 p-2.5">
+                                  {d.licensePhotoUrl && (
+                                    <img
+                                      src={d.licensePhotoUrl}
+                                      alt={`${d.fullName} ehliyet`}
+                                      className="h-9 w-12 rounded border object-cover shrink-0"
+                                    />
+                                  )}
+                                  <div>
+                                    <div className="font-medium">{d.fullName}</div>
+                                    <div className="text-xs text-muted-foreground">
+                                      {d.phone || '-'} {d.licenseNo ? `· ${d.licenseNo}` : ''}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )}
+                </div>
+              )}
+
+              {liveOpsTab === 'customers' && (
+                <Card className="border border-border">
+                  <CardHeader>
+                    <CardTitle className="text-base">
+                      Kayıtlı Müşteriler ({customersList.length})
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="overflow-x-auto">
+                    <table className="w-full text-left text-sm border-collapse">
+                      <thead>
+                        <tr className="border-b text-xs text-muted-foreground">
+                          <th className="py-2 pr-4">Müşteri</th>
+                          <th className="py-2 pr-4 text-right">Toplam İlan</th>
+                          <th className="py-2 pr-4 text-right">Tamamlanan</th>
+                          <th className="py-2 pr-4 text-right">Harcama</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {customersList.map((c) => (
+                          <tr key={c.id}>
+                            <td className="py-3 pr-4">
+                              <div className="font-medium">{c.fullName || c.email}</div>
+                              <div className="text-xs text-muted-foreground">
+                                {c.phone || c.email}
+                              </div>
+                            </td>
+                            <td className="py-3 pr-4 text-right tabular-nums">{c.requests}</td>
+                            <td className="py-3 pr-4 text-right tabular-nums">{c.completed}</td>
+                            <td className="py-3 pr-4 text-right tabular-nums">
+                              {formatTrMoney(c.total_spend)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+              )}
+
+              {liveOpsTab === 'invoices' && (
+                <div className="space-y-5">
+                  <Card className="border border-border">
+                    <CardHeader>
+                      <CardTitle className="text-base flex items-center gap-2">
+                        <Receipt className="h-4 w-4 text-primary" />
+                        Yeni Fatura Oluştur
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <form
+                        onSubmit={handleCreateInvoice}
+                        className="grid gap-3 md:grid-cols-3 items-end"
+                      >
+                        <div className="space-y-1">
+                          <Label htmlFor="inv-amount">Tutar (TL)</Label>
+                          <Input
+                            id="inv-amount"
+                            type="number"
+                            required
+                            min="1"
+                            value={invAmount}
+                            onChange={(e) => setInvAmount(e.target.value)}
+                            placeholder="15000"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor="inv-notes">Açıklama</Label>
+                          <Input
+                            id="inv-notes"
+                            value={invNotes}
+                            onChange={(e) => setInvNotes(e.target.value)}
+                            placeholder="Sefer faturası"
+                          />
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <label className="flex items-center gap-1.5 text-xs">
+                            <input
+                              type="checkbox"
+                              checked={invToLedger}
+                              onChange={(e) => setInvToLedger(e.target.checked)}
+                            />
+                            Kasaya ekle
+                          </label>
+                          <Button type="submit" size="sm">
+                            <Plus className="h-4 w-4" /> Oluştur
+                          </Button>
+                        </div>
+                      </form>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="border border-border">
+                    <CardHeader>
+                      <CardTitle className="text-base">
+                        Kesilen Faturalar ({invoicesList.length})
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="divide-y text-sm">
+                      {invoicesList.map((inv) => (
+                        <div key={inv.id} className="flex items-center justify-between py-3">
+                          <div>
+                            <div className="font-medium">{inv.notes || 'Taşıma Faturası'}</div>
+                            <div className="text-xs text-muted-foreground tabular-nums">
+                              {new Date(inv.issuedAt).toLocaleDateString('tr-TR')} · {inv.source}
                             </div>
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-          </div>
-        )}
-
-        {section === 'customers' && (
-          <Card>
-            <CardHeader>
-              <CardTitle>
-                {t('Müşteriler', 'Customers')} ({customersList.length})
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="overflow-x-auto">
-              <table className="w-full text-left text-sm border-collapse">
-                <thead>
-                  <tr className="border-b text-xs text-muted-foreground">
-                    <th className="py-2 pr-4">{t('Müşteri', 'Customer')}</th>
-                    <th className="py-2 pr-4 text-right">{t('Toplam İlan', 'Total Loads')}</th>
-                    <th className="py-2 pr-4 text-right">{t('Tamamlanan', 'Completed')}</th>
-                    <th className="py-2 pr-4 text-right">{t('Harcama', 'Spend')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {customersList.map((c) => (
-                    <tr key={c.id}>
-                      <td className="py-3 pr-4">
-                        <div className="font-medium">{c.fullName || c.email}</div>
-                        <div className="text-xs text-muted-foreground">{c.phone || c.email}</div>
-                      </td>
-                      <td className="py-3 pr-4 text-right tabular-nums">{c.requests}</td>
-                      <td className="py-3 pr-4 text-right tabular-nums">{c.completed}</td>
-                      <td className="py-3 pr-4 text-right tabular-nums">{fmtMoney(c.total_spend)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </CardContent>
-          </Card>
-        )}
-
-        {section === 'loads' && (
-          <Card>
-            <CardHeader>
-              <CardTitle>
-                {t('Tüm Yük Talepleri', 'All Load Requests')} ({allLoads.length})
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="overflow-x-auto">
-              <table className="w-full text-left text-sm border-collapse">
-                <thead>
-                  <tr className="border-b text-xs text-muted-foreground">
-                    <th className="py-2 pr-4">{t('Başlık', 'Title')}</th>
-                    <th className="py-2 pr-4">{t('Güzergâh', 'Route')}</th>
-                    <th className="py-2 pr-4">{t('Müşteri', 'Customer')}</th>
-                    <th className="py-2 pr-4">{t('Durum', 'Status')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {allLoads.map((l) => (
-                    <tr key={l.id}>
-                      <td className="py-3 pr-4">
-                        <div className="font-medium">{l.title}</div>
-                        <div className="text-xs text-muted-foreground">
-                          {vehicleLabel(l.vehicleType, lang)}
+                          <div className="font-bold tabular-nums">{formatTrMoney(inv.amount)}</div>
                         </div>
-                      </td>
-                      <td className="py-3 pr-4 text-xs">
-                        {l.pickupAddress} → {l.deliveryAddress}
-                      </td>
-                      <td className="py-3 pr-4 text-xs">{l.customerName}</td>
-                      <td className="py-3 pr-4 text-xs">{statusLabel(l.status, lang)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </CardContent>
-          </Card>
-        )}
-
-        {section === 'invoices' && (
-          <div className="space-y-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>{t('Yeni Fatura Oluştur', 'Create Invoice')}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <form onSubmit={handleCreateInvoice} className="grid gap-3 md:grid-cols-3 items-end">
-                  <div className="space-y-1">
-                    <Label htmlFor="inv-amount">{t('Tutar (TL)', 'Amount (TL)')}</Label>
-                    <Input
-                      id="inv-amount"
-                      type="number"
-                      required
-                      min="1"
-                      value={invAmount}
-                      onChange={(e) => setInvAmount(e.target.value)}
-                      placeholder="15000"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="inv-notes">{t('Açıklama', 'Notes')}</Label>
-                    <Input
-                      id="inv-notes"
-                      value={invNotes}
-                      onChange={(e) => setInvNotes(e.target.value)}
-                      placeholder={t('Sefer faturası', 'Freight invoice')}
-                    />
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <label className="flex items-center gap-1.5 text-xs">
-                      <input
-                        type="checkbox"
-                        checked={invToLedger}
-                        onChange={(e) => setInvToLedger(e.target.checked)}
-                      />
-                      {t('Kasaya ekle', 'Add to ledger')}
-                    </label>
-                    <Button type="submit" size="sm">
-                      <Plus className="h-4 w-4" /> {t('Oluştur', 'Create')}
-                    </Button>
-                  </div>
-                </form>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>
-                  {t('Faturalar', 'Invoices')} ({invoicesList.length})
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="divide-y text-sm">
-                {invoicesList.map((inv) => (
-                  <div key={inv.id} className="flex items-center justify-between py-3">
-                    <div>
-                      <div className="font-medium">
-                        {inv.notes || t('Taşıma Faturası', 'Freight Invoice')}
-                      </div>
-                      <div className="text-xs text-muted-foreground">
-                        {new Date(inv.issuedAt).toLocaleDateString(numLocale)} · {inv.source}
-                      </div>
-                    </div>
-                    <div className="font-bold tabular-nums">{fmtMoney(inv.amount)}</div>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          </div>
-        )}
-
-        {section === 'ledger' && (
-          <div className="space-y-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>
-                  {t('Admin Kasa', 'Admin Ledger')} · {t('Toplam', 'Total')}:{' '}
-                  {fmtMoney(ledgerData?.total ?? 0)}
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <form onSubmit={handleCreateLedger} className="grid gap-3 md:grid-cols-3 items-end">
-                  <div className="space-y-1">
-                    <Label htmlFor="led-amt">
-                      {t('Tutar (TL, gider için -)', 'Amount (TL, negative for expense)')}
-                    </Label>
-                    <Input
-                      id="led-amt"
-                      type="number"
-                      required
-                      value={ledgerAmount}
-                      onChange={(e) => setLedgerAmount(e.target.value)}
-                      placeholder="5000"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="led-desc">{t('Açıklama', 'Description')}</Label>
-                    <Input
-                      id="led-desc"
-                      required
-                      value={ledgerDesc}
-                      onChange={(e) => setLedgerDesc(e.target.value)}
-                      placeholder={t('Komisyon geliri', 'Commission revenue')}
-                    />
-                  </div>
-                  <Button type="submit" size="sm">
-                    <Plus className="h-4 w-4" /> {t('Kasa Kaydı Ekle', 'Add Ledger Entry')}
-                  </Button>
-                </form>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardContent className="divide-y pt-4 text-sm">
-                {(ledgerData?.rows ?? []).map((row) => (
-                  <div key={row.id} className="flex items-center justify-between py-3">
-                    <div>
-                      <div className="font-medium">
-                        {row.description || t('Kasa Hareketi', 'Ledger Entry')}
-                      </div>
-                      <div className="text-xs text-muted-foreground">
-                        {new Date(row.createdAt).toLocaleString(numLocale)}
-                      </div>
-                    </div>
-                    <div className="font-bold tabular-nums">{fmtMoney(row.amount)}</div>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          </div>
-        )}
-
-        {section === 'leads' && (
-          <Card>
-            <CardHeader>
-              <CardTitle>
-                {t('İletişim Talepleri', 'Contact Leads')} ({leadsList.length})
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="divide-y">
-              {leadsList.map((lead) => (
-                <div key={lead.id} className="py-4 flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="font-semibold">{lead.fullName}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {lead.email || '-'} · {lead.phone || '-'}
-                    </div>
-                    {lead.message && <p className="text-sm text-foreground">{lead.message}</p>}
-                  </div>
-                  <select
-                    value={lead.status}
-                    onChange={(e) => handleLeadStatus(lead.id, e.target.value)}
-                    className="h-8 rounded-md border border-input bg-background px-2 text-xs"
-                  >
-                    <option value="new">{t('Yeni', 'New')}</option>
-                    <option value="contacted">{t('İletişime Geçildi', 'Contacted')}</option>
-                    <option value="qualified">{t('Nitelikli', 'Qualified')}</option>
-                    <option value="closed">{t('Kapalı', 'Closed')}</option>
-                  </select>
+                      ))}
+                    </CardContent>
+                  </Card>
                 </div>
-              ))}
-            </CardContent>
-          </Card>
-        )}
+              )}
 
-        {section === 'audit' && (
-          <Card>
-            <CardHeader>
-              <CardTitle>{t('Rol & Yetki Denetim Logu', 'Role & Permission Audit Log')}</CardTitle>
-            </CardHeader>
-            <CardContent className="divide-y text-xs">
-              {auditLogs.map((log) => (
-                <div key={log.id} className="py-3 flex flex-wrap justify-between gap-2">
-                  <div>
-                    <span className="font-semibold">{log.userName}</span> → {log.role}
-                    {log.department ? ` (${departmentLabel(log.department, lang)})` : ''} ·{' '}
-                    {log.action}
-                  </div>
-                  <div className="text-muted-foreground tabular-nums">
-                    {t('İşlemi yapan:', 'Changed by:')} {log.changedByName} ·{' '}
-                    {new Date(log.changedAt).toLocaleString(numLocale)}
-                  </div>
+              {liveOpsTab === 'ledger' && (
+                <div className="space-y-5">
+                  <Card className="border border-border">
+                    <CardHeader>
+                      <CardTitle className="text-base flex items-center gap-2">
+                        <Wallet className="h-4 w-4 text-primary" />
+                        Admin Kasa · Toplam:{' '}
+                        <span className="tabular-nums">
+                          {formatTrMoney(ledgerData?.total ?? 0)}
+                        </span>
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <form
+                        onSubmit={handleCreateLedger}
+                        className="grid gap-3 md:grid-cols-3 items-end"
+                      >
+                        <div className="space-y-1">
+                          <Label htmlFor="led-amt">Tutar (TL, gider için -)</Label>
+                          <Input
+                            id="led-amt"
+                            type="number"
+                            required
+                            value={ledgerAmount}
+                            onChange={(e) => setLedgerAmount(e.target.value)}
+                            placeholder="5000"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label htmlFor="led-desc">Açıklama</Label>
+                          <Input
+                            id="led-desc"
+                            required
+                            value={ledgerDesc}
+                            onChange={(e) => setLedgerDesc(e.target.value)}
+                            placeholder="Komisyon geliri"
+                          />
+                        </div>
+                        <Button type="submit" size="sm">
+                          <Plus className="h-4 w-4" /> Kasa Kaydı Ekle
+                        </Button>
+                      </form>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="border border-border">
+                    <CardContent className="divide-y pt-4 text-sm">
+                      {(ledgerData?.rows ?? []).map((row) => (
+                        <div key={row.id} className="flex items-center justify-between py-3">
+                          <div>
+                            <div className="font-medium">{row.description || 'Kasa Hareketi'}</div>
+                            <div className="text-xs text-muted-foreground tabular-nums">
+                              {new Date(row.createdAt).toLocaleString('tr-TR')}
+                            </div>
+                          </div>
+                          <div className="font-bold tabular-nums">{formatTrMoney(row.amount)}</div>
+                        </div>
+                      ))}
+                    </CardContent>
+                  </Card>
                 </div>
-              ))}
-            </CardContent>
-          </Card>
-        )}
-      </main>
+              )}
+
+              {liveOpsTab === 'leads' && (
+                <Card className="border border-border">
+                  <CardHeader>
+                    <CardTitle className="text-base">
+                      İletişim Talepleri ({leadsList.length})
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="divide-y">
+                    {leadsList.map((lead) => (
+                      <div
+                        key={lead.id}
+                        className="py-4 flex flex-wrap items-start justify-between gap-4"
+                      >
+                        <div className="space-y-1">
+                          <div className="font-semibold">{lead.fullName}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {lead.email || '-'} · {lead.phone || '-'}
+                          </div>
+                          {lead.message && (
+                            <p className="text-sm text-foreground">{lead.message}</p>
+                          )}
+                        </div>
+                        <select
+                          value={lead.status}
+                          onChange={(e) => handleLeadStatus(lead.id, e.target.value)}
+                          className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                        >
+                          <option value="new">Yeni</option>
+                          <option value="contacted">İletişime Geçildi</option>
+                          <option value="qualified">Nitelikli</option>
+                          <option value="closed">Kapalı</option>
+                        </select>
+                      </div>
+                    ))}
+                  </CardContent>
+                </Card>
+              )}
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

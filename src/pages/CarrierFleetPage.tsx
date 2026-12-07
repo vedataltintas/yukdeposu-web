@@ -37,6 +37,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { MapTracker } from '@/components/MapTracker';
 import { RoleDispatchPanel } from '@/components/RoleDispatchPanel';
+import { CarrierFinanceProfileCard } from '@/components/CarrierFinanceProfileCard';
 import { apiFetch } from '@/lib/api';
 import { statusLabel, vehicleLabel } from '@/lib/constants';
 import { isDriverRole } from '@/lib/identifiers';
@@ -838,6 +839,13 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
             ))}
           </div>
         )}
+
+        <CarrierFinanceProfileCard
+          carrierUid={dbUser?.uid || dbUser?.id || 'driver-self'}
+          carrierName={dbUser?.fullName || dbUser?.companyName || 'Bireysel Sürücü'}
+          carrierEmail={dbUser?.email}
+          carrierRole="driver"
+        />
       </div>
     );
   }
@@ -1125,6 +1133,13 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
       </div>
 
       <RoleDispatchPanel allowCarrier />
+
+      <CarrierFinanceProfileCard
+        carrierUid={dbUser?.uid || dbUser?.id || 'carrier-self'}
+        carrierName={dbUser?.companyName || dbUser?.fullName || 'Lojistik Firması'}
+        carrierEmail={dbUser?.email}
+        carrierRole="company"
+      />
 
       {isLoading ? (
         <div className="text-sm text-muted-foreground">{t('Yükleniyor...', 'Loading...')}</div>

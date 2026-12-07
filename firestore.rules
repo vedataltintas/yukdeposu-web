@@ -446,6 +446,26 @@ service cloud.firestore {
              isValidTimestampField(data.createdAt);
     }
 
+    function isValidImmutableAuditLog(data) {
+      return data.actorUid is string && isValidId(data.actorUid) &&
+             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+             data.actorDepartment is string && data.actorDepartment.size() >= 1 && data.actorDepartment.size() <= 120 &&
+             data.module is string && data.module.size() >= 1 && data.module.size() <= 80 &&
+             data.actionSummary is string && data.actionSummary.size() >= 3 && data.actionSummary.size() <= 1000 &&
+             data.targetRef is string && data.targetRef.size() >= 1 && data.targetRef.size() <= 120 &&
+             data.ipAddress is string && data.ipAddress.size() >= 1 && data.ipAddress.size() <= 120 &&
+             data.integrityHash is string && data.integrityHash.size() >= 8 && data.integrityHash.size() <= 128 &&
+             isValidTimestampField(data.createdAt);
+    }
+
+    function isValidEnterpriseAdminConfig(data) {
+      return data.configId is string && isValidId(data.configId) &&
+             data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 200000 &&
+             data.updatedBy is string && isValidId(data.updatedBy) &&
+             isValidTimestampField(data.createdAt) &&
+             isValidTimestampField(data.updatedAt);
+    }
+
     function isValidNotification(data) {
       return data.userId is string && isValidId(data.userId) &&
              data.senderId is string && isValidId(data.senderId) &&
@@ -1222,6 +1242,38 @@ service cloud.firestore {
                          )
                        );
       allow update, delete: if isAdmin();
+    }
+
+    match /immutable_audit_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidId(logId) &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['actorUid', 'actorName', 'actorDepartment', 'module', 'actionSummary', 'targetRef', 'ipAddress', 'integrityHash', 'createdAt']) &&
+                       incoming().keys().hasOnly(['actorUid', 'actorName', 'actorDepartment', 'module', 'actionSummary', 'targetRef', 'ipAddress', 'integrityHash', 'createdAt']) &&
+                       isValidImmutableAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    match /enterprise_admin_config/{configId} {
+      allow get: if isAdmin() && isValidId(configId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidId(configId) &&
+                       incoming().configId == configId &&
+                       incoming().updatedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['configId', 'payloadJson', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['configId', 'payloadJson', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       isValidEnterpriseAdminConfig(incoming());
+      allow update: if isAdmin() &&
+                       isValidId(configId) &&
+                       isValidEnterpriseAdminConfig(incoming()) &&
+                       incoming().configId == existing().configId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedBy == request.auth.uid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedBy', 'updatedAt']);
+      allow delete: if false;
     }
   }
 }

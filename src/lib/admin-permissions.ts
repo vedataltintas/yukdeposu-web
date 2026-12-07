@@ -25,9 +25,12 @@ export const ALL_SECTIONS: AdminSection[] = [
 ];
 
 export const departmentPermissions: Record<string, AdminSection[]> = {
+  super_admin: ALL_SECTIONS,
   mudur: ALL_SECTIONS,
   yazilim: ALL_SECTIONS,
-  muhasebe: ['invoices', 'ledger'],
+  muhasebe: ['invoices', 'ledger', 'audit'],
+  operasyon: ['overview', 'carriers', 'customers', 'livemap'],
+  hukuk: ['overview', 'audit'],
   pazarlama: ['overview', 'customers', 'carriers', 'livemap', 'leads'],
   satis: ['overview', 'customers', 'carriers', 'livemap', 'leads'],
 };
@@ -50,18 +53,24 @@ export function canAccess(
 }
 
 export const departmentLabels: Record<string, string> = {
+  super_admin: 'Süper Yönetici',
   mudur: 'Müdür',
-  muhasebe: 'Muhasebe',
-  yazilim: 'Yazılım',
-  pazarlama: 'Pazarlama',
+  muhasebe: 'Muhasebe ve Finans',
+  operasyon: 'Operasyon ve Saha Denetimi',
+  hukuk: 'Uyuşmazlık ve Hukuk Birimi',
+  yazilim: 'Yazılım ve Teknik Destek',
+  pazarlama: 'Pazarlama ve Büyüme',
   satis: 'Satış',
 };
 
 export const departmentLabelsEn: Record<string, string> = {
+  super_admin: 'Super Admin',
   mudur: 'Manager',
-  muhasebe: 'Accounting',
-  yazilim: 'Engineering',
-  pazarlama: 'Marketing',
+  muhasebe: 'Accounting & Finance',
+  operasyon: 'Operations & Field Audit',
+  hukuk: 'Disputes & Legal',
+  yazilim: 'Engineering & Tech Support',
+  pazarlama: 'Marketing & Growth',
   satis: 'Sales',
 };
 

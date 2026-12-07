@@ -22,6 +22,7 @@ import {
 } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
 import { requireAdmin, requireAuth } from '../middleware/auth.ts';
+import { adminAuth } from '../lib/firebase-admin.ts';
 import { isNewLoadBroadcastNotification } from '../lib/notifications.ts';
 import {
   buildCargoDetails,
@@ -80,6 +81,136 @@ apiRouter.get('/public/maps-config', (_req, res) => {
     '';
   res.setHeader('Cache-Control', 'no-store');
   res.json({ apiKey, configured: Boolean(apiKey) });
+});
+
+// ==================== BDDK PAZARYERİ ÖDEME ALTYAPISI (SUNUCU TARAFI) ====================
+
+interface ServerGatewaySecrets {
+  activeProvider: 'iyzico' | 'paytr';
+  iyzicoMode: 'sandbox' | 'production';
+  iyzicoApiKey: string;
+  iyzicoSecretKey: string;
+  paytrMode: 'sandbox' | 'production';
+  paytrMerchantId: string;
+  paytrMerchantKey: string;
+  paytrMerchantSalt: string;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+const runtimeGatewaySecrets: ServerGatewaySecrets = {
+  activeProvider: 'iyzico',
+  iyzicoMode: process.env.IYZICO_MODE === 'production' ? 'production' : 'sandbox',
+  iyzicoApiKey: process.env.IYZICO_API_KEY?.trim() || '',
+  iyzicoSecretKey: process.env.IYZICO_SECRET_KEY?.trim() || '',
+  paytrMode: process.env.PAYTR_MODE === 'production' ? 'production' : 'sandbox',
+  paytrMerchantId: process.env.PAYTR_MERCHANT_ID?.trim() || '',
+  paytrMerchantKey: process.env.PAYTR_MERCHANT_KEY?.trim() || '',
+  paytrMerchantSalt: process.env.PAYTR_MERCHANT_SALT?.trim() || '',
+  updatedAt: null,
+  updatedBy: null,
+};
+
+const FINANCE_ADMIN_EMAIL = 'pedroalenzinho@gmail.com';
+
+function maskSecretValue(val: string): string {
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 6) return '••••••';
+  return `${trimmed.slice(0, 3)}••••••${trimmed.slice(-4)}`;
+}
+
+function getSafeGatewayConfigResponse() {
+  return {
+    activeProvider: runtimeGatewaySecrets.activeProvider,
+    iyzico: {
+      mode: runtimeGatewaySecrets.iyzicoMode,
+      apiKeyConfigured: Boolean(runtimeGatewaySecrets.iyzicoApiKey),
+      apiKeyMasked: maskSecretValue(runtimeGatewaySecrets.iyzicoApiKey),
+      secretKeyConfigured: Boolean(runtimeGatewaySecrets.iyzicoSecretKey),
+      secretKeyMasked: runtimeGatewaySecrets.iyzicoSecretKey ? '••••••••••••' : '',
+      ready: Boolean(runtimeGatewaySecrets.iyzicoApiKey && runtimeGatewaySecrets.iyzicoSecretKey),
+    },
+    paytr: {
+      mode: runtimeGatewaySecrets.paytrMode,
+      merchantIdConfigured: Boolean(runtimeGatewaySecrets.paytrMerchantId),
+      merchantIdMasked: maskSecretValue(runtimeGatewaySecrets.paytrMerchantId),
+      merchantKeyConfigured: Boolean(runtimeGatewaySecrets.paytrMerchantKey),
+      merchantSaltConfigured: Boolean(runtimeGatewaySecrets.paytrMerchantSalt),
+      ready: Boolean(
+        runtimeGatewaySecrets.paytrMerchantId &&
+          runtimeGatewaySecrets.paytrMerchantKey &&
+          runtimeGatewaySecrets.paytrMerchantSalt
+      ),
+    },
+    commissionRatePercent: 5,
+    carrierSharePercent: 95,
+    updatedAt: runtimeGatewaySecrets.updatedAt,
+    updatedBy: runtimeGatewaySecrets.updatedBy,
+  };
+}
+
+async function verifyFinanceAdminBearer(authHeader?: string): Promise<{ email: string; uid: string } | null> {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    const email = String(decoded.email || '').toLowerCase();
+    const isAdminClaim = decoded.role === 'admin' || decoded.admin === true;
+    if (email === FINANCE_ADMIN_EMAIL || isAdminClaim) {
+      return { email: email || decoded.uid, uid: decoded.uid };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const gatewayConfigUpdateSchema = z.object({
+  activeProvider: z.enum(['iyzico', 'paytr']).optional(),
+  iyzicoMode: z.enum(['sandbox', 'production']).optional(),
+  iyzicoApiKey: z.string().trim().max(180).optional(),
+  iyzicoSecretKey: z.string().trim().max(180).optional(),
+  paytrMode: z.enum(['sandbox', 'production']).optional(),
+  paytrMerchantId: z.string().trim().max(80).optional(),
+  paytrMerchantKey: z.string().trim().max(180).optional(),
+  paytrMerchantSalt: z.string().trim().max(180).optional(),
+});
+
+apiRouter.get('/finance/gateway-config', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const admin = await verifyFinanceAdminBearer(req.headers.authorization);
+  if (!admin) {
+    return res.status(403).json({ error: 'Bu finansal altyapı ayarlarına yalnızca yetkili yöneticiler erişebilir.' });
+  }
+  return res.json(getSafeGatewayConfigResponse());
+});
+
+apiRouter.post('/finance/gateway-config', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const admin = await verifyFinanceAdminBearer(req.headers.authorization);
+  if (!admin) {
+    return res.status(403).json({ error: 'Ödeme altyapısı anahtarlarını güncelleme yetkiniz yok.' });
+  }
+  const parsed = gatewayConfigUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Geçersiz ödeme altyapısı parametreleri.' });
+  }
+
+  const d = parsed.data;
+  if (d.activeProvider) runtimeGatewaySecrets.activeProvider = d.activeProvider;
+  if (d.iyzicoMode) runtimeGatewaySecrets.iyzicoMode = d.iyzicoMode;
+  if (d.iyzicoApiKey) runtimeGatewaySecrets.iyzicoApiKey = d.iyzicoApiKey;
+  if (d.iyzicoSecretKey) runtimeGatewaySecrets.iyzicoSecretKey = d.iyzicoSecretKey;
+  if (d.paytrMode) runtimeGatewaySecrets.paytrMode = d.paytrMode;
+  if (d.paytrMerchantId) runtimeGatewaySecrets.paytrMerchantId = d.paytrMerchantId;
+  if (d.paytrMerchantKey) runtimeGatewaySecrets.paytrMerchantKey = d.paytrMerchantKey;
+  if (d.paytrMerchantSalt) runtimeGatewaySecrets.paytrMerchantSalt = d.paytrMerchantSalt;
+  runtimeGatewaySecrets.updatedAt = new Date().toISOString();
+  runtimeGatewaySecrets.updatedBy = admin.email;
+
+  return res.json(getSafeGatewayConfigResponse());
 });
 
 apiRouter.get('/public/geocode', async (req, res) => {

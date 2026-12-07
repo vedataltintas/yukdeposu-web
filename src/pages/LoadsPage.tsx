@@ -40,6 +40,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { DeliveryGoogleMap } from '@/components/DeliveryGoogleMap';
 import type { ResolvedDeliveryLocation } from '@/components/DeliveryGoogleMap';
 import { MapTracker } from '@/components/MapTracker';
+import { TenderHybridPaymentCard } from '@/components/TenderHybridPaymentCard';
 import {
   ContractApprovalModal,
   buildPdfInputFromContract,
@@ -1595,6 +1596,29 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                     </div>
                   </div>
                 )}
+
+                {detail.load.assignedCarrierId &&
+                  (dbUser?.role === 'admin' || detail.load.customerId === dbUser?.id) && (
+                    <div className="border-t pt-4">
+                      <TenderHybridPaymentCard
+                        loadId={detail.load.id}
+                        requestCode={detail.load.requestCode}
+                        routeLabel={`${detail.load.pickupAddress} → ${detail.load.deliveryAddress}`}
+                        tenderAmountTry={
+                          detail.contract?.price ??
+                          detail.offers.find((o) => o.status === 'accepted')?.price ??
+                          detail.load.lowestOffer ??
+                          0
+                        }
+                        customerName={
+                          dbUser?.companyName || dbUser?.fullName || detail.load.customerName || 'Müşteri'
+                        }
+                        customerTaxNo={dbUser?.taxNo || undefined}
+                        carrierUid={detail.load.assignedCarrierId}
+                        carrierName={detail.load.carrierCompany || detail.load.carrierName}
+                      />
+                    </div>
+                  )}
 
                 <div className="space-y-3 border-t pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
