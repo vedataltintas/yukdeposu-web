@@ -134,9 +134,25 @@
       },
       "required": ["offerId", "requestId", "bidderId", "amount", "status", "createdAt", "updatedAt"]
     },
+    "ContractTemplate": {
+      "title": "ContractTemplate",
+      "description": "Master Service Contract rich-text template managed by system administrators.",
+      "type": "object",
+      "properties": {
+        "templateId": { "type": "string" },
+        "title": { "type": "string", "maxLength": 200 },
+        "contentHtml": { "type": "string", "maxLength": 40000 },
+        "version": { "type": "number" },
+        "updatedBy": { "type": "string" },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["templateId", "title", "contentHtml", "version", "updatedBy", "createdAt", "updatedAt"]
+    },
     "Contract": {
       "title": "Contract",
-      "description": "Digital freight agreement between customer and carrier.",
+      "description": "Personalized digital freight service contract with dual-side digital approval stamps and PDF verification.",
       "type": "object",
       "properties": {
         "requestId": { "type": "string" },
@@ -144,14 +160,57 @@
         "customerId": { "type": "string" },
         "carrierId": { "type": "string" },
         "price": { "type": "number" },
-        "content": { "type": "string" },
+        "templateVersion": { "type": "number" },
+        "content": { "type": "string", "maxLength": 30000 },
+        "contentHtml": { "type": "string", "maxLength": 40000 },
+        "status": { "type": "string", "enum": ["pending", "waiting_counterparty", "finalized"] },
+        "customerTitle": { "type": "string", "maxLength": 180 },
+        "customerTaxId": { "type": "string", "maxLength": 120 },
+        "customerAddress": { "type": "string", "maxLength": 400 },
+        "customerContact": { "type": "string", "maxLength": 200 },
+        "carrierTitle": { "type": "string", "maxLength": 180 },
+        "carrierTaxId": { "type": "string", "maxLength": 120 },
+        "carrierPlate": { "type": "string", "maxLength": 60 },
+        "carrierAddress": { "type": "string", "maxLength": 400 },
+        "carrierContact": { "type": "string", "maxLength": 200 },
+        "pickupAddress": { "type": "string", "maxLength": 400 },
+        "deliveryAddress": { "type": "string", "maxLength": 400 },
+        "cargoType": { "type": "string", "maxLength": 120 },
+        "weightKgText": { "type": "string", "maxLength": 60 },
+        "targetDate": { "type": "string", "maxLength": 60 },
         "customerApprovedAt": { "type": "string", "format": "date-time" },
+        "customerApprovedBy": { "type": "string", "maxLength": 128 },
+        "customerApprovedIp": { "type": "string", "maxLength": 120 },
         "carrierApprovedAt": { "type": "string", "format": "date-time" },
+        "carrierApprovedBy": { "type": "string", "maxLength": 128 },
+        "carrierApprovedIp": { "type": "string", "maxLength": 120 },
         "fullySignedAt": { "type": "string", "format": "date-time" },
+        "documentHash": { "type": "string", "maxLength": 128 },
+        "pdfFileName": { "type": "string", "maxLength": 180 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["requestId", "offerId", "customerId", "carrierId", "price", "content", "createdAt", "updatedAt"]
+    },
+    "TenderFile": {
+      "title": "TenderFile",
+      "description": "Finalized tender dossier document (İhale Dosyası) such as dual-signed Service Contract PDF.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "contractId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "carrierId": { "type": "string" },
+        "documentType": { "type": "string", "enum": ["hizmet_sozlesmesi_pdf"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "fileName": { "type": "string", "maxLength": 180 },
+        "documentHash": { "type": "string", "maxLength": 128 },
+        "templateVersion": { "type": "number" },
+        "finalizedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "contractId", "customerId", "carrierId", "documentType", "title", "fileName", "documentHash", "createdBy", "createdAt"]
     },
     "Vehicle": {
       "title": "Vehicle",
@@ -395,6 +454,14 @@
     "/load_requests/{requestId}/bid_ranks/{offerId}": {
       "schema": { "$ref": "#/entities/BidRank" },
       "description": "Privacy-safe reverse-auction bid price entries without rival identities."
+    },
+    "/load_requests/{requestId}/tender_files/{fileId}": {
+      "schema": { "$ref": "#/entities/TenderFile" },
+      "description": "Tender dossier documents (İhale Dosyası) including finalized dual-approved Service Contract PDFs."
+    },
+    "/contract_templates/{templateId}": {
+      "schema": { "$ref": "#/entities/ContractTemplate" },
+      "description": "Editable master Service Contract templates managed by admins."
     },
     "/offers/{offerId}": {
       "schema": { "$ref": "#/entities/Offer" },

@@ -1,4 +1,15 @@
 import { sortBidsReverseAuction } from '@/lib/identifiers';
+import {
+  DEFAULT_SERVICE_CONTRACT_HTML,
+  computeContractSha256,
+  formatTurkishDate,
+  loadLocalContractTemplate,
+  renderContractFromTemplate,
+  sanitizeContractHtml,
+  saveLocalContractTemplate,
+  type ContractPartyDetails,
+  type ContractTemplateRecord,
+} from '@/lib/service-contract';
 
 export type MarketplaceRole = 'customer' | 'driver' | 'company';
 export type LoadStatus = 'open' | 'assigned' | 'in_transit' | 'completed';
@@ -11,6 +22,11 @@ export interface AuctionUser {
   company_id: string | null;
   rating: number;
   phone: string;
+  email: string;
+  taxId: string;
+  mersisNo?: string;
+  licenseNo?: string;
+  address: string;
   city: string;
   vehicleSummary?: string;
 }
@@ -70,6 +86,47 @@ export interface DriverAlert {
   read: boolean;
 }
 
+export interface AuctionContract {
+  id: string;
+  requestId: string;
+  requestCode: string;
+  tripCode: string;
+  loadTitle: string;
+  customerId: string;
+  carrierId: string;
+  price: number;
+  templateVersion: number;
+  contentHtml: string;
+  content: string;
+  status: 'pending' | 'waiting_counterparty' | 'finalized';
+  partyDetails: ContractPartyDetails;
+  customerApprovedAt: string | null;
+  customerApprovedBy: string | null;
+  customerApprovedIp: string | null;
+  carrierApprovedAt: string | null;
+  carrierApprovedBy: string | null;
+  carrierApprovedIp: string | null;
+  fullySignedAt: string | null;
+  documentHash: string | null;
+  pdfFileName: string | null;
+  createdAt: string;
+}
+
+export interface AuctionTenderFile {
+  id: string;
+  requestId: string;
+  requestCode: string;
+  contractId: string;
+  customerId: string;
+  carrierId: string;
+  title: string;
+  fileName: string;
+  documentHash: string;
+  templateVersion: number;
+  finalizedAt: string;
+  createdAt: string;
+}
+
 export interface ReverseAuctionState {
   activeUserId: string;
   users: AuctionUser[];
@@ -77,9 +134,88 @@ export interface ReverseAuctionState {
   loads: AuctionLoad[];
   bids: AuctionBid[];
   alerts: DriverAlert[];
+  contractTemplate: ContractTemplateRecord;
+  contracts: AuctionContract[];
+  tenderFiles: AuctionTenderFile[];
 }
 
-const STORAGE_KEY = 'yukdeposu_reverse_auction_state_v1';
+const STORAGE_KEY = 'yukdeposu_reverse_auction_state_v2';
+
+function extractPlateFromVehicleInfo(info?: string | null): string {
+  if (!info) return 'Sefer atamasında belirlenecek';
+  const m = info.match(/\b\d{2}\s?[A-ZÇĞİÖŞÜ]{1,3}\s?\d{2,4}\b/i);
+  return m ? m[0].toUpperCase() : info.split('·')[0].trim() || 'Sefer atamasında belirlenecek';
+}
+
+function buildAuctionContractFromBid(params: {
+  template: ContractTemplateRecord;
+  load: AuctionLoad;
+  bid: AuctionBid;
+  customer: AuctionUser;
+  carrier: AuctionUser;
+  assignedPlate?: string | null;
+  createdAt?: string;
+}): AuctionContract {
+  const createdAt = params.createdAt ?? new Date().toISOString();
+  const tripCode = `TRP-${params.load.request_code.replace(/^TLP-/, '')}`;
+  const plate =
+    params.assignedPlate ||
+    extractPlateFromVehicleInfo(params.bid.vehicle_info || params.carrier.vehicleSummary);
+
+  const partyDetails: ContractPartyDetails = {
+    contractDate: formatTurkishDate(createdAt),
+    requestCode: params.load.request_code,
+    tripCode,
+    customerTitle: params.customer.name,
+    customerTaxId: params.customer.taxId,
+    customerMersis: params.customer.mersisNo || '0068-0412-9010-0014',
+    customerAddress: params.customer.address,
+    customerContact: `${params.customer.phone} / ${params.customer.email}`,
+    carrierTitle: params.carrier.name,
+    carrierTaxId: params.carrier.taxId,
+    carrierPlate: plate,
+    carrierLicenseNo: params.carrier.licenseNo || 'K1 / L1 Yetki Belgesi',
+    carrierAddress: params.carrier.address,
+    carrierContact: `${params.carrier.phone} / ${params.carrier.email}`,
+    pickupAddress: params.load.origin,
+    deliveryAddress: params.load.destination,
+    cargoType: `${params.load.cargo_type} (${params.load.cargo_info})`,
+    weightKg: `${params.load.weight.toLocaleString('tr-TR')} kg`,
+    agreedPrice: `${params.bid.amount.toLocaleString('tr-TR')} TL + KDV`,
+    targetDate: params.load.target_date,
+  };
+
+  const { renderedHtml, renderedText } = renderContractFromTemplate(
+    params.template.contentHtml,
+    partyDetails
+  );
+
+  return {
+    id: `ctr-${params.load.id}`,
+    requestId: params.load.id,
+    requestCode: params.load.request_code,
+    tripCode,
+    loadTitle: `${params.load.origin} → ${params.load.destination}`,
+    customerId: params.customer.id,
+    carrierId: params.carrier.id,
+    price: params.bid.amount,
+    templateVersion: params.template.version,
+    contentHtml: renderedHtml,
+    content: renderedText,
+    status: 'pending',
+    partyDetails,
+    customerApprovedAt: null,
+    customerApprovedBy: null,
+    customerApprovedIp: null,
+    carrierApprovedAt: null,
+    carrierApprovedBy: null,
+    carrierApprovedIp: null,
+    fullySignedAt: null,
+    documentHash: null,
+    pdfFileName: null,
+    createdAt,
+  };
+}
 
 export function createInitialReverseAuctionState(): ReverseAuctionState {
   const users: AuctionUser[] = [
@@ -90,6 +226,10 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       company_id: null,
       rating: 4.9,
       phone: '+90 532 410 20 10',
+      email: 'operasyon@anadolugida.com.tr',
+      taxId: 'Tuzla V.D. / 0680412901',
+      mersisNo: '0068-0412-9010-0019',
+      address: 'Tuzla Kimya Sanayicileri OSB, Melek Aras Bulvarı No:14, Tuzla / İstanbul',
       city: 'İstanbul',
     },
     {
@@ -99,6 +239,10 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       company_id: null,
       rating: 4.8,
       phone: '+90 533 612 45 90',
+      email: 'sevkiyat@egemakina.com.tr',
+      taxId: 'Kemalpaşa V.D. / 3250198472',
+      mersisNo: '0325-0198-4720-0011',
+      address: 'Kemalpaşa OSB İzmir-Ankara Asfaltı 29. Km No:8, Kemalpaşa / İzmir',
       city: 'İzmir',
     },
     {
@@ -108,6 +252,10 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       company_id: null,
       rating: 4.8,
       phone: '+90 542 331 18 44',
+      email: 'murat.demir@tasiyici.tr',
+      taxId: 'Gebze V.D. / TCKN: 28491035612',
+      licenseNo: 'K1* Yetki Belgesi · TR-41-88241',
+      address: 'Çayırova Nakliyeciler Sitesi C Blok No:22, Kocaeli',
       city: 'Kocaeli',
       vehicleSummary: '41 MRD 782 · 13.60 Tenteli Tır',
     },
@@ -118,6 +266,10 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       company_id: null,
       rating: 4.6,
       phone: '+90 535 719 88 12',
+      email: 'hasan.kaya@tasiyici.tr',
+      taxId: 'Nilüfer V.D. / TCKN: 34912067844',
+      licenseNo: 'K1 Yetki Belgesi · TR-16-44109',
+      address: 'Nilüfer Kamyon Garajı No:11, Bursa',
       city: 'Bursa',
       vehicleSummary: '16 HKY 409 · 10 Teker Kamyon',
     },
@@ -128,6 +280,10 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       company_id: null,
       rating: 4.9,
       phone: '+90 216 444 08 34',
+      email: 'filo@marmaraekspres.com.tr',
+      taxId: 'Pendik V.D. / 6120987450',
+      licenseNo: 'L1 / K1 Yetki Belgesi · U-NET 340981',
+      address: 'Orhanlı Lojistik Merkezi Demokrasi Cad. No:48, Tuzla / İstanbul',
       city: 'İstanbul',
     },
     {
@@ -137,6 +293,10 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       company_id: null,
       rating: 4.7,
       phone: '+90 312 444 06 71',
+      email: 'operasyon@torosnakliyat.com.tr',
+      taxId: 'Kazan V.D. / 8540123980',
+      licenseNo: 'K1 / C2 Yetki Belgesi · U-NET 065412',
+      address: 'Ankara Lojistik Üssü A-12 Blok, Kahramankazan / Ankara',
       city: 'Ankara',
     },
     {
@@ -146,6 +306,9 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       company_id: 'usr-comp-1',
       rating: 4.9,
       phone: '+90 536 810 44 21',
+      email: 'kemal.arslan@marmaraekspres.com.tr',
+      taxId: 'TCKN: 19283746501',
+      address: 'Tuzla / İstanbul',
       city: 'İstanbul',
     },
     {
@@ -155,6 +318,9 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       company_id: 'usr-comp-1',
       rating: 4.7,
       phone: '+90 537 920 11 63',
+      email: 'emre.yildiz@marmaraekspres.com.tr',
+      taxId: 'TCKN: 47291038462',
+      address: 'Pendik / İstanbul',
       city: 'İstanbul',
     },
     {
@@ -164,6 +330,9 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       company_id: 'usr-comp-2',
       rating: 4.8,
       phone: '+90 538 405 77 19',
+      email: 'serkan.celik@torosnakliyat.com.tr',
+      taxId: 'TCKN: 51829304718',
+      address: 'Kahramankazan / Ankara',
       city: 'Ankara',
     },
   ];
@@ -380,6 +549,26 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
     },
   ];
 
+  const contractTemplate = loadLocalContractTemplate();
+  const wonLoad103 = loads.find((l) => l.id === 'load-103');
+  const wonBid301 = bids.find((b) => b.id === 'bid-301');
+  const cust1 = users.find((u) => u.id === 'usr-cust-1');
+  const comp1 = users.find((u) => u.id === 'usr-comp-1');
+  const initialContracts: AuctionContract[] =
+    wonLoad103 && wonBid301 && cust1 && comp1
+      ? [
+          buildAuctionContractFromBid({
+            template: contractTemplate,
+            load: wonLoad103,
+            bid: wonBid301,
+            customer: cust1,
+            carrier: comp1,
+            assignedPlate: '34 MRM 104',
+            createdAt: '2026-12-05T16:05:00.000Z',
+          }),
+        ]
+      : [];
+
   return {
     activeUserId: 'usr-cust-1',
     users,
@@ -387,6 +576,9 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
     loads,
     bids,
     alerts: [],
+    contractTemplate,
+    contracts: initialContracts,
+    tenderFiles: [],
   };
 }
 
@@ -397,11 +589,24 @@ export function loadReverseAuctionState(): ReverseAuctionState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return createInitialReverseAuctionState();
-    const parsed = JSON.parse(raw) as ReverseAuctionState;
+    const parsed = JSON.parse(raw) as Partial<ReverseAuctionState>;
     if (!parsed || !Array.isArray(parsed.users) || !Array.isArray(parsed.loads)) {
       return createInitialReverseAuctionState();
     }
-    return parsed;
+    const fallback = createInitialReverseAuctionState();
+    return {
+      activeUserId: parsed.activeUserId || fallback.activeUserId,
+      users: parsed.users,
+      vehicles: Array.isArray(parsed.vehicles) ? parsed.vehicles : fallback.vehicles,
+      loads: parsed.loads,
+      bids: Array.isArray(parsed.bids) ? parsed.bids : fallback.bids,
+      alerts: Array.isArray(parsed.alerts) ? parsed.alerts : fallback.alerts,
+      contractTemplate: parsed.contractTemplate?.contentHtml
+        ? parsed.contractTemplate
+        : fallback.contractTemplate,
+      contracts: Array.isArray(parsed.contracts) ? parsed.contracts : fallback.contracts,
+      tenderFiles: Array.isArray(parsed.tenderFiles) ? parsed.tenderFiles : [],
+    };
   } catch {
     return createInitialReverseAuctionState();
   }
@@ -595,11 +800,149 @@ export function acceptLoadBid(
       ]
     : state.alerts;
 
+  const loadObj = state.loads.find((l) => l.id === loadId);
+  const customerObj = loadObj ? state.users.find((u) => u.id === loadObj.customer_id) : undefined;
+  const alreadyHasContract = state.contracts.some((c) => c.requestId === loadId);
+
+  let nextContracts = state.contracts;
+  if (loadObj && customerObj && bidder && !alreadyHasContract) {
+    const generatedContract = buildAuctionContractFromBid({
+      template: state.contractTemplate,
+      load: loadObj,
+      bid: winningBid,
+      customer: customerObj,
+      carrier: bidder,
+      createdAt: now,
+    });
+    nextContracts = [generatedContract, ...state.contracts];
+  }
+
   return {
     ...state,
     loads: nextLoads,
     bids: nextBids,
     alerts: nextAlerts,
+    contracts: nextContracts,
+  };
+}
+
+export function updateAuctionContractTemplate(
+  state: ReverseAuctionState,
+  params: { title: string; contentHtml: string; updatedByName: string }
+): ReverseAuctionState {
+  const cleanHtml = sanitizeContractHtml(params.contentHtml || DEFAULT_SERVICE_CONTRACT_HTML);
+  const nextTemplate: ContractTemplateRecord = saveLocalContractTemplate({
+    title: params.title.trim() || 'Lojistik ve Taşıma Hizmet Sözleşmesi',
+    contentHtml: cleanHtml,
+    version: (state.contractTemplate?.version ?? 1) + 1,
+    updatedAt: new Date().toISOString(),
+    updatedByName: params.updatedByName || 'Sistem Yöneticisi',
+  });
+  return {
+    ...state,
+    contractTemplate: nextTemplate,
+  };
+}
+
+export async function approveAuctionContract(
+  state: ReverseAuctionState,
+  params: { contractId: string; userId: string; clientIp: string }
+): Promise<{
+  state: ReverseAuctionState;
+  finalized: boolean;
+  pdfFileName: string | null;
+}> {
+  const target = state.contracts.find((c) => c.id === params.contractId);
+  if (!target) throw new Error('Sözleşme bulunamadı.');
+  if (target.fullySignedAt) {
+    throw new Error('Bu sözleşme zaten çift taraflı olarak kesinleşti.');
+  }
+
+  const now = new Date().toISOString();
+  const isCustomer = params.userId === target.customerId;
+  const isCarrier = params.userId === target.carrierId;
+  if (!isCustomer && !isCarrier) {
+    throw new Error('Bu sözleşmeyi yalnızca ilgili Müşteri veya Taşıyıcı onaylayabilir.');
+  }
+  if (isCustomer && target.customerApprovedAt) {
+    throw new Error('Müşteri dijital onayı zaten kaydedildi.');
+  }
+  if (isCarrier && target.carrierApprovedAt) {
+    throw new Error('Taşıyıcı dijital onayı zaten kaydedildi.');
+  }
+
+  const nextCustomerAt = isCustomer ? now : target.customerApprovedAt;
+  const nextCustomerBy = isCustomer ? params.userId : target.customerApprovedBy;
+  const nextCustomerIp = isCustomer ? params.clientIp : target.customerApprovedIp;
+
+  const nextCarrierAt = isCarrier ? now : target.carrierApprovedAt;
+  const nextCarrierBy = isCarrier ? params.userId : target.carrierApprovedBy;
+  const nextCarrierIp = isCarrier ? params.clientIp : target.carrierApprovedIp;
+
+  const finalized = Boolean(nextCustomerAt && nextCarrierAt);
+  let documentHash = target.documentHash;
+  let pdfFileName = target.pdfFileName;
+  let nextTenderFiles = state.tenderFiles;
+
+  if (finalized) {
+    documentHash = await computeContractSha256(
+      [
+        target.id,
+        target.requestCode,
+        target.customerId,
+        target.carrierId,
+        target.price,
+        nextCustomerAt,
+        nextCarrierAt,
+        target.content,
+      ].join('|')
+    );
+    pdfFileName = `Hizmet_Sozlesmesi_${target.requestCode.replace(/[^a-zA-Z0-9_-]/g, '')}.pdf`;
+
+    const existingFile = state.tenderFiles.some(
+      (f) => f.requestId === target.requestId && f.contractId === target.id
+    );
+    if (!existingFile) {
+      const newFile: AuctionTenderFile = {
+        id: `tf-${target.requestId}`,
+        requestId: target.requestId,
+        requestCode: target.requestCode,
+        contractId: target.id,
+        customerId: target.customerId,
+        carrierId: target.carrierId,
+        title: `Kesinleşmiş Hizmet Sözleşmesi (${target.requestCode})`,
+        fileName: pdfFileName,
+        documentHash,
+        templateVersion: target.templateVersion,
+        finalizedAt: now,
+        createdAt: now,
+      };
+      nextTenderFiles = [newFile, ...state.tenderFiles];
+    }
+  }
+
+  const updatedContract: AuctionContract = {
+    ...target,
+    status: finalized ? 'finalized' : 'waiting_counterparty',
+    customerApprovedAt: nextCustomerAt,
+    customerApprovedBy: nextCustomerBy,
+    customerApprovedIp: nextCustomerIp,
+    carrierApprovedAt: nextCarrierAt,
+    carrierApprovedBy: nextCarrierBy,
+    carrierApprovedIp: nextCarrierIp,
+    fullySignedAt: finalized ? now : null,
+    documentHash,
+    pdfFileName,
+  };
+
+  return {
+    state: {
+      ...state,
+      contracts: state.contracts.map((c) => (c.id === target.id ? updatedContract : c)),
+      tenderFiles: nextTenderFiles,
+    },
+    finalized,
+    pdfFileName,
   };
 }
 

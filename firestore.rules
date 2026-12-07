@@ -204,18 +204,67 @@ service cloud.firestore {
              isValidTimestampField(data.updatedAt);
     }
 
+    function isValidContractTemplate(data) {
+      return data.templateId is string && isValidId(data.templateId) &&
+             data.title is string && data.title.size() >= 3 && data.title.size() <= 200 &&
+             data.contentHtml is string && data.contentHtml.size() >= 20 && data.contentHtml.size() <= 40000 &&
+             data.version is number && data.version >= 1 &&
+             data.updatedBy is string && isValidId(data.updatedBy) &&
+             isOptionalString(data, 'updatedByName', 120) &&
+             isValidTimestampField(data.createdAt) &&
+             isValidTimestampField(data.updatedAt);
+    }
+
     function isValidContract(data) {
       return data.requestId is string && isValidId(data.requestId) &&
              data.offerId is string && isValidId(data.offerId) &&
              data.customerId is string && isValidId(data.customerId) &&
              data.carrierId is string && isValidId(data.carrierId) &&
              data.price is number && data.price > 0 &&
-             data.content is string && data.content.size() >= 10 && data.content.size() <= 15000 &&
+             (!('templateVersion' in data) || (data.templateVersion is number && data.templateVersion >= 1)) &&
+             data.content is string && data.content.size() >= 10 && data.content.size() <= 30000 &&
+             isOptionalString(data, 'contentHtml', 40000) &&
+             (!('status' in data) || data.status in ['pending', 'waiting_counterparty', 'finalized']) &&
+             isOptionalString(data, 'customerTitle', 180) &&
+             isOptionalString(data, 'customerTaxId', 120) &&
+             isOptionalString(data, 'customerAddress', 400) &&
+             isOptionalString(data, 'customerContact', 200) &&
+             isOptionalString(data, 'carrierTitle', 180) &&
+             isOptionalString(data, 'carrierTaxId', 120) &&
+             isOptionalString(data, 'carrierPlate', 60) &&
+             isOptionalString(data, 'carrierAddress', 400) &&
+             isOptionalString(data, 'carrierContact', 200) &&
+             isOptionalString(data, 'pickupAddress', 400) &&
+             isOptionalString(data, 'deliveryAddress', 400) &&
+             isOptionalString(data, 'cargoType', 120) &&
+             isOptionalString(data, 'weightKgText', 60) &&
+             isOptionalString(data, 'targetDate', 60) &&
              (!('customerApprovedAt' in data) || isValidTimestampField(data.customerApprovedAt)) &&
+             isOptionalString(data, 'customerApprovedBy', 128) &&
+             isOptionalString(data, 'customerApprovedIp', 120) &&
              (!('carrierApprovedAt' in data) || isValidTimestampField(data.carrierApprovedAt)) &&
+             isOptionalString(data, 'carrierApprovedBy', 128) &&
+             isOptionalString(data, 'carrierApprovedIp', 120) &&
              (!('fullySignedAt' in data) || isValidTimestampField(data.fullySignedAt)) &&
+             isOptionalString(data, 'documentHash', 128) &&
+             isOptionalString(data, 'pdfFileName', 180) &&
              isValidTimestampField(data.createdAt) &&
              isValidTimestampField(data.updatedAt);
+    }
+
+    function isValidTenderFile(data) {
+      return data.requestId is string && isValidId(data.requestId) &&
+             data.contractId is string && isValidId(data.contractId) &&
+             data.customerId is string && isValidId(data.customerId) &&
+             data.carrierId is string && isValidId(data.carrierId) &&
+             data.documentType in ['hizmet_sozlesmesi_pdf'] &&
+             data.title is string && data.title.size() >= 3 && data.title.size() <= 200 &&
+             data.fileName is string && data.fileName.size() >= 5 && data.fileName.size() <= 180 &&
+             data.documentHash is string && data.documentHash.size() >= 8 && data.documentHash.size() <= 128 &&
+             (!('templateVersion' in data) || (data.templateVersion is number && data.templateVersion >= 1)) &&
+             (!('finalizedAt' in data) || isValidTimestampField(data.finalizedAt)) &&
+             data.createdBy is string && isValidId(data.createdBy) &&
+             isValidTimestampField(data.createdAt);
     }
 
     function isValidVehicle(data) {
@@ -648,6 +697,65 @@ service cloud.firestore {
                          );
         allow delete: if isAdmin();
       }
+
+      match /tender_files/{fileId} {
+        allow get: if isSignedIn() && isValidId(requestId) && isValidId(fileId) && (
+          isAdmin() ||
+          (
+            exists(/databases/$(database)/documents/load_requests/$(requestId)) &&
+            (
+              get(/databases/$(database)/documents/load_requests/$(requestId)).data.customerId == request.auth.uid ||
+              get(/databases/$(database)/documents/load_requests/$(requestId)).data.assignedCarrierId == request.auth.uid
+            )
+          )
+        );
+        allow list: if isSignedIn() && (
+          isAdmin() ||
+          resource.data.customerId == request.auth.uid ||
+          resource.data.carrierId == request.auth.uid
+        );
+        allow create: if isSignedIn() &&
+                         isValidId(requestId) &&
+                         isValidId(fileId) &&
+                         incoming().requestId == requestId &&
+                         incoming().createdBy == request.auth.uid &&
+                         incoming().keys().hasAll(['requestId', 'contractId', 'customerId', 'carrierId', 'documentType', 'title', 'fileName', 'documentHash', 'createdBy', 'createdAt']) &&
+                         incoming().keys().hasOnly(['requestId', 'contractId', 'customerId', 'carrierId', 'documentType', 'title', 'fileName', 'documentHash', 'templateVersion', 'finalizedAt', 'createdBy', 'createdAt']) &&
+                         isValidTenderFile(incoming()) &&
+                         exists(/databases/$(database)/documents/load_requests/$(requestId)) &&
+                         (
+                           isAdmin() ||
+                           (
+                             isNotDriver() &&
+                             (
+                               get(/databases/$(database)/documents/load_requests/$(requestId)).data.customerId == request.auth.uid ||
+                               get(/databases/$(database)/documents/load_requests/$(requestId)).data.assignedCarrierId == request.auth.uid
+                             )
+                           )
+                         );
+        allow update: if isAdmin() && isValidId(requestId) && isValidId(fileId) && isValidTenderFile(incoming());
+        allow delete: if isAdmin();
+      }
+    }
+
+    match /contract_templates/{templateId} {
+      allow get: if isSignedIn() && isValidId(templateId);
+      allow list: if isSignedIn() && resource.data.templateId is string;
+      allow create: if isAdmin() &&
+                       isValidId(templateId) &&
+                       incoming().templateId == templateId &&
+                       incoming().updatedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['templateId', 'title', 'contentHtml', 'version', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['templateId', 'title', 'contentHtml', 'version', 'updatedBy', 'updatedByName', 'createdAt', 'updatedAt']) &&
+                       isValidContractTemplate(incoming());
+      allow update: if isAdmin() &&
+                       isValidId(templateId) &&
+                       isValidContractTemplate(incoming()) &&
+                       incoming().templateId == existing().templateId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedBy == request.auth.uid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'contentHtml', 'version', 'updatedBy', 'updatedByName', 'updatedAt']);
+      allow delete: if isAdmin();
     }
 
     match /offers/{offerId} {
@@ -725,7 +833,16 @@ service cloud.firestore {
                        (isAdmin() || isNotDriver()) &&
                        incoming().customerId == request.auth.uid &&
                        incoming().keys().hasAll(['requestId', 'offerId', 'customerId', 'carrierId', 'price', 'content', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['requestId', 'offerId', 'customerId', 'carrierId', 'price', 'content', 'customerApprovedAt', 'carrierApprovedAt', 'fullySignedAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'requestId', 'offerId', 'customerId', 'carrierId', 'price', 'templateVersion',
+                         'content', 'contentHtml', 'status',
+                         'customerTitle', 'customerTaxId', 'customerAddress', 'customerContact',
+                         'carrierTitle', 'carrierTaxId', 'carrierPlate', 'carrierAddress', 'carrierContact',
+                         'pickupAddress', 'deliveryAddress', 'cargoType', 'weightKgText', 'targetDate',
+                         'customerApprovedAt', 'customerApprovedBy', 'customerApprovedIp',
+                         'carrierApprovedAt', 'carrierApprovedBy', 'carrierApprovedIp',
+                         'fullySignedAt', 'documentHash', 'pdfFileName', 'createdAt', 'updatedAt'
+                       ]) &&
                        isValidContract(incoming()) &&
                        exists(/databases/$(database)/documents/load_requests/$(incoming().requestId));
       allow update: if isSignedIn() &&
@@ -745,12 +862,18 @@ service cloud.firestore {
                              (
                                request.auth.uid == existing().customerId &&
                                !('customerApprovedAt' in existing()) &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['customerApprovedAt', 'fullySignedAt', 'updatedAt'])
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'customerApprovedAt', 'customerApprovedBy', 'customerApprovedIp',
+                                 'status', 'fullySignedAt', 'documentHash', 'pdfFileName', 'updatedAt'
+                               ])
                              ) ||
                              (
                                request.auth.uid == existing().carrierId &&
                                !('carrierApprovedAt' in existing()) &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['carrierApprovedAt', 'fullySignedAt', 'updatedAt'])
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'carrierApprovedAt', 'carrierApprovedBy', 'carrierApprovedIp',
+                                 'status', 'fullySignedAt', 'documentHash', 'pdfFileName', 'updatedAt'
+                               ])
                              )
                            )
                          )

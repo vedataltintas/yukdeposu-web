@@ -14,6 +14,7 @@ import {
   UserCog,
   Plus,
   ChevronRight,
+  FileText,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -21,15 +22,21 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { MapTracker } from '@/components/MapTracker';
 import { RoleDispatchPanel } from '@/components/RoleDispatchPanel';
+import { ServiceContractTemplateCard } from '@/components/ServiceContractTemplateCard';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { apiFetch } from '@/lib/api';
 import { statusLabel, vehicleLabel } from '@/lib/constants';
 import { departmentLabel } from '@/lib/admin-permissions';
+import {
+  DEFAULT_SERVICE_CONTRACT_HTML,
+  type ContractTemplateRecord,
+} from '@/lib/service-contract';
 import { toast } from 'sonner';
 
 type AdminSectionKey =
   | 'overview'
+  | 'service_contract'
   | 'dispatch'
   | 'livemap'
   | 'users'
@@ -262,6 +269,40 @@ export function AdminPanelPage() {
     enabled: role === 'admin' && section === 'audit',
   });
 
+  const [savingTemplate, setSavingTemplate] = useState(false);
+
+  const { data: contractTemplate } = useQuery({
+    queryKey: ['contract-template'],
+    queryFn: () => apiFetch<ContractTemplateRecord>('/api/contract-template'),
+    enabled: role === 'admin' && (section === 'service_contract' || section === 'overview'),
+  });
+
+  const activeContractTemplate: ContractTemplateRecord = contractTemplate ?? {
+    title: 'Lojistik ve Taşıma Hizmet Sözleşmesi',
+    contentHtml: DEFAULT_SERVICE_CONTRACT_HTML,
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    updatedByName: 'Sistem Varsayılan Şablonu',
+  };
+
+  const handleSaveContractTemplate = async (next: { title: string; contentHtml: string }) => {
+    setSavingTemplate(true);
+    try {
+      const updated = await apiFetch<ContractTemplateRecord>('/api/contract-template', {
+        method: 'PUT',
+        body: JSON.stringify(next),
+      });
+      qc.setQueryData(['contract-template'], updated);
+      toast.success(
+        `Hizmet Sözleşmesi ana şablonu (v${updated.version}) kaydedildi. Yeni ihalelerde güncel hükümler geçerli olacak.`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Sözleşme şablonu kaydedilemedi.');
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
   if (role !== 'admin') {
     return (
       <div className="container mx-auto flex flex-col items-center gap-3 p-12 text-center">
@@ -364,6 +405,7 @@ export function AdminPanelPage() {
     icon: typeof LayoutDashboard;
   }> = [
     { key: 'overview', label: t('Genel Bakış', 'Overview'), icon: LayoutDashboard },
+    { key: 'service_contract', label: 'Hizmet Sözleşmesi', icon: FileText },
     { key: 'dispatch', label: t('Araç & Sürücü Atama', 'Vehicle & Driver Dispatch'), icon: Truck },
     { key: 'livemap', label: t('Canlı Harita', 'Live Map'), icon: Radio },
     { key: 'users', label: t('Kullanıcı & Roller', 'Users & Roles'), icon: UserCog },
@@ -410,6 +452,23 @@ export function AdminPanelPage() {
       </aside>
 
       <main className="min-w-0 space-y-6">
+        {section === 'service_contract' && (
+          <div className="space-y-4">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight">Hizmet Sözleşmesi Yönetimi</h1>
+              <p className="text-sm text-muted-foreground">
+                Kabul edilen ihalelerde otomatik oluşturulan ana sözleşme şablonunu düzenleyin ve yeni ihaleler için yayınlayın.
+              </p>
+            </div>
+            <ServiceContractTemplateCard
+              template={activeContractTemplate}
+              canEdit
+              saving={savingTemplate}
+              onSaveTemplate={handleSaveContractTemplate}
+            />
+          </div>
+        )}
+
         {section === 'dispatch' && <RoleDispatchPanel />}
 
         {section === 'overview' && (
@@ -433,6 +492,11 @@ export function AdminPanelPage() {
                 { label: t('Bu Ay Ciro', 'Monthly Revenue'), value: fmtMoney(overview?.revenue_month ?? 0), target: 'invoices' as const },
                 { label: t('Bu Yıl Ciro', 'Annual Revenue'), value: fmtMoney(overview?.revenue_year ?? 0), target: 'invoices' as const },
                 { label: t('Kasa Toplamı', 'Ledger Balance'), value: fmtMoney(overview?.cash_total ?? 0), target: 'ledger' as const },
+                {
+                  label: 'Hizmet Sözleşmesi Şablonu',
+                  value: `v${activeContractTemplate.version}`,
+                  target: 'service_contract' as const,
+                },
               ].map((stat) => (
                 <button
                   key={stat.label}

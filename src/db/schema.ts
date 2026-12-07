@@ -101,6 +101,17 @@ export const offers = pgTable('offers', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const contractTemplates = pgTable('contract_templates', {
+  id: text('id').primaryKey(),
+  title: text('title').notNull(),
+  contentHtml: text('content_html').notNull(),
+  version: integer('version').notNull().default(1),
+  updatedBy: integer('updated_by').references(() => users.id, { onDelete: 'set null' }),
+  updatedByName: text('updated_by_name'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const contracts = pgTable('contracts', {
   id: uuid('id').defaultRandom().primaryKey(),
   requestId: uuid('request_id')
@@ -117,12 +128,36 @@ export const contracts = pgTable('contracts', {
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
   price: doublePrecision('price').notNull(),
+  templateVersion: integer('template_version').default(1).notNull(),
   content: text('content').notNull(),
+  contentHtml: text('content_html'),
+  status: text('status').notNull().default('pending'), // 'pending' | 'waiting_counterparty' | 'finalized'
   customerApprovedAt: timestamp('customer_approved_at'),
+  customerApprovedBy: text('customer_approved_by'),
+  customerApprovedIp: text('customer_approved_ip'),
   carrierApprovedAt: timestamp('carrier_approved_at'),
+  carrierApprovedBy: text('carrier_approved_by'),
+  carrierApprovedIp: text('carrier_approved_ip'),
   fullySignedAt: timestamp('fully_signed_at'),
+  documentHash: text('document_hash'),
+  pdfFileName: text('pdf_file_name'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const tenderFiles = pgTable('tender_files', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  requestId: uuid('request_id')
+    .references(() => loadRequests.id, { onDelete: 'cascade' })
+    .notNull(),
+  contractId: uuid('contract_id').references(() => contracts.id, { onDelete: 'cascade' }),
+  documentType: text('document_type').notNull().default('hizmet_sozlesmesi_pdf'),
+  title: text('title').notNull(),
+  fileName: text('file_name').notNull(),
+  documentHash: text('document_hash').notNull(),
+  templateVersion: integer('template_version').default(1).notNull(),
+  finalizedAt: timestamp('finalized_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
 export const vehicles = pgTable('vehicles', {

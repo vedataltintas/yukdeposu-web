@@ -6,7 +6,11 @@ import {
   Building2,
   Calendar,
   Check,
+  CheckCircle2,
   Clock,
+  Download,
+  FileSignature,
+  FolderArchive,
   Handshake,
   Loader2,
   MapPin,
@@ -36,7 +40,13 @@ import { Textarea } from '@/components/ui/textarea';
 import { DeliveryGoogleMap } from '@/components/DeliveryGoogleMap';
 import type { ResolvedDeliveryLocation } from '@/components/DeliveryGoogleMap';
 import { MapTracker } from '@/components/MapTracker';
+import {
+  ContractApprovalModal,
+  buildPdfInputFromContract,
+  type ContractViewModel,
+} from '@/components/ContractApprovalModal';
 import { apiFetch } from '@/lib/api';
+import { downloadContractPdf } from '@/lib/contract-pdf';
 import {
   canPlaceBidProfile,
   getLiveRankMessage,
@@ -45,6 +55,11 @@ import {
   isCompanyRole,
   isCustomerRole,
 } from '@/lib/identifiers';
+import {
+  formatTurkishDateTime,
+  getContractStatusLabelTr,
+  resolveClientAuditIp,
+} from '@/lib/service-contract';
 import {
   LOAD_VEHICLE_TYPES,
   offerStatusLabel,
@@ -139,6 +154,19 @@ interface LoadDetailResponse {
     driverPhone: string | null;
     notes: string | null;
   } | null;
+  tenderFiles?: Array<{
+    id: string;
+    requestId: string;
+    contractId: string;
+    documentType: string;
+    title: string;
+    fileName: string;
+    documentHash: string;
+    templateVersion: number;
+    finalizedAt: string | null;
+    createdAt: string;
+  }>;
+  contract?: ContractViewModel | null;
 }
 
 export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
@@ -158,6 +186,8 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
 
   const [selectedId, setSelectedId] = useState<string | null>(() => searchParams.get('load'));
   const [mapModalLoad, setMapModalLoad] = useState<LoadItem | null>(null);
+  const [contractModalOpen, setContractModalOpen] = useState(false);
+  const [signingContract, setSigningContract] = useState(false);
   const [scope, setScope] = useState<'all' | 'open' | 'mine' | 'active' | 'completed'>(() =>
     parseScopeParam(searchParams.get('scope'))
   );
@@ -387,7 +417,11 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
 
   const handleOfferDecision = async (offerId: string, status: 'accepted' | 'rejected') => {
     try {
-      const result = await apiFetch<{ ok?: boolean; tripCode?: string | null }>(
+      const result = await apiFetch<{
+        ok?: boolean;
+        tripCode?: string | null;
+        contractId?: string | null;
+      }>(
         `/api/offers/${offerId}`,
         {
           method: 'PATCH',
@@ -397,20 +431,48 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
       toast.success(
         status === 'accepted'
           ? result?.tripCode
-            ? t(
-                `Teklif kabul edildi; sözleşme ve sefer kaydı oluşturuldu (Trip_ID: ${result.tripCode}).`,
-                `Offer accepted; contract and trip record created (Trip_ID: ${result.tripCode}).`
-              )
-            : t(
-                'Teklif kabul edildi; sözleşme ve Trip_ID sefer kaydı oluşturuldu.',
-                'Offer accepted; contract and Trip_ID work order created.'
-              )
+            ? `Teklif kabul edildi (Trip_ID: ${result.tripCode}). Kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için açıldı.`
+            : 'Teklif kabul edildi. Kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için açıldı.'
           : t('Teklif reddedildi.', 'Offer rejected.')
       );
-      qc.invalidateQueries({ queryKey: ['load-detail', selectedId] });
+      await qc.invalidateQueries({ queryKey: ['load-detail', selectedId] });
       qc.invalidateQueries({ queryKey: ['loads'] });
+      qc.invalidateQueries({ queryKey: ['contracts'] });
+      if (status === 'accepted') {
+        setContractModalOpen(true);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('İşlem başarısız.', 'Action failed.'));
+    }
+  };
+
+  const handleApproveDetailContract = async (contractId: string) => {
+    setSigningContract(true);
+    try {
+      const clientIp = await resolveClientAuditIp();
+      const res = await apiFetch<{
+        ok?: boolean;
+        finalized?: boolean;
+        pdfFileName?: string | null;
+      }>(`/api/contracts/${contractId}/sign`, {
+        method: 'POST',
+        body: JSON.stringify({ acceptedTerms: true, clientIp }),
+      });
+      if (res?.finalized) {
+        toast.success(
+          `Sözleşme kesinleşti ve "${res.pdfFileName || 'Hizmet_Sozlesmesi.pdf'}" olarak İhale Dosyasına kaydedildi.`
+        );
+      } else {
+        toast.success(
+          'Dijital onayınız kaydedildi. Durum: Karşı Tarafın Onayı Bekleniyor.'
+        );
+      }
+      await qc.invalidateQueries({ queryKey: ['load-detail', selectedId] });
+      qc.invalidateQueries({ queryKey: ['contracts'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Sözleşme onayı kaydedilemedi.');
+    } finally {
+      setSigningContract(false);
     }
   };
 
@@ -1431,6 +1493,109 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                   </div>
                 )}
 
+                {/* Hizmet Sözleşmesi & İhale Dosyası (Belgeler) */}
+                {detail.contract && !isCompanyDriver && (
+                  <div className="space-y-3 border-t pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-sm font-semibold">
+                        <FolderArchive className="h-4 w-4 text-primary" />
+                        Hizmet Sözleşmesi ve İhale Dosyası
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                          detail.contract.fullySignedAt
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : detail.contract.customerApprovedAt || detail.contract.carrierApprovedAt
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-primary'
+                        }`}
+                      >
+                        {detail.contract.fullySignedAt ? (
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                        ) : (
+                          <Clock className="h-3.5 w-3.5" />
+                        )}
+                        {getContractStatusLabelTr(
+                          detail.contract.status,
+                          Boolean(detail.contract.customerApprovedAt),
+                          Boolean(detail.contract.carrierApprovedAt)
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl border border-border bg-muted/20 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="text-muted-foreground">
+                          Müşteri:{' '}
+                          <strong className="text-foreground">
+                            {detail.contract.customerApprovedAt ? 'Onaylı' : 'Bekliyor'}
+                          </strong>{' '}
+                          · Taşıyıcı:{' '}
+                          <strong className="text-foreground">
+                            {detail.contract.carrierApprovedAt ? 'Onaylı' : 'Bekliyor'}
+                          </strong>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={detail.contract.fullySignedAt ? 'outline' : 'hero'}
+                          className="whitespace-nowrap"
+                          onClick={() => setContractModalOpen(true)}
+                        >
+                          <FileSignature className="h-3.5 w-3.5" />
+                          {detail.contract.fullySignedAt
+                            ? 'Sözleşmeyi ve PDF’i Görüntüle'
+                            : 'Sözleşmeyi İncele ve Onayla'}
+                        </Button>
+                      </div>
+
+                      {detail.tenderFiles && detail.tenderFiles.length > 0 && (
+                        <div className="space-y-2 border-t border-border/70 pt-2.5">
+                          <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                            İhale Dosyası Belgeleri ({detail.tenderFiles.length})
+                          </div>
+                          {detail.tenderFiles.map((tf) => (
+                            <div
+                              key={tf.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="font-semibold text-foreground truncate">
+                                  {tf.fileName}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground tabular-nums">
+                                  Kesinleşme: {formatTurkishDateTime(tf.finalizedAt || tf.createdAt)} · SHA-256:{' '}
+                                  <span className="font-mono">{tf.documentHash.slice(0, 12)}…</span>
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="whitespace-nowrap shrink-0"
+                                onClick={async () => {
+                                  if (!detail.contract) return;
+                                  try {
+                                    const r = await downloadContractPdf(
+                                      buildPdfInputFromContract(detail.contract)
+                                    );
+                                    toast.success(`${r.fileName} indirildi.`);
+                                  } catch {
+                                    toast.error('PDF indirilemedi.');
+                                  }
+                                }}
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                PDF İndir
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-3 border-t pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-sm font-semibold">
@@ -1572,6 +1737,17 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
           )}
         </DialogContent>
       </Dialog>
+
+      <ContractApprovalModal
+        contract={detail?.contract ?? null}
+        open={contractModalOpen && Boolean(detail?.contract)}
+        onOpenChange={setContractModalOpen}
+        currentUserId={dbUser?.id ?? ''}
+        canApproveAsCustomer={Boolean(detail?.contract && dbUser?.id === detail.contract.customerId)}
+        canApproveAsCarrier={Boolean(detail?.contract && dbUser?.id === detail.contract.carrierId)}
+        signing={signingContract}
+        onApprove={handleApproveDetailContract}
+      />
     </div>
   );
 }

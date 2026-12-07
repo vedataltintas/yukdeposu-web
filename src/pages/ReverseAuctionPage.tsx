@@ -7,6 +7,10 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Download,
+  FileSignature,
+  FileText,
+  FolderArchive,
   Navigation,
   Package,
   PlusCircle,
@@ -23,10 +27,22 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  ContractApprovalModal,
+  buildPdfInputFromContract,
+} from '@/components/ContractApprovalModal';
+import { ServiceContractTemplateCard } from '@/components/ServiceContractTemplateCard';
 import { LOAD_VEHICLE_TYPES, statusLabel, vehicleLabel } from '@/lib/constants';
+import { downloadContractPdf } from '@/lib/contract-pdf';
 import { getLiveRankMessage, getRankBadgeClasses } from '@/lib/identifiers';
 import {
+  formatTurkishDateTime,
+  getContractStatusLabelTr,
+  resolveClientAuditIp,
+} from '@/lib/service-contract';
+import {
   acceptLoadBid,
+  approveAuctionContract,
   assignFleetToWonLoad,
   completeShipment,
   createCustomerLoad,
@@ -37,6 +53,7 @@ import {
   resetReverseAuctionState,
   saveReverseAuctionState,
   submitOrUpdateBid,
+  updateAuctionContractTemplate,
   type AuctionUser,
   type ReverseAuctionState,
 } from '@/lib/reverse-auction-store';
@@ -57,6 +74,9 @@ export function ReverseAuctionPage() {
   const [selectedLoadId, setSelectedLoadId] = useState<string>(() => state.loads[0]?.id ?? '');
   const [bidderTab, setBidderTab] = useState<'open' | 'my-bids' | 'won-fleet'>('open');
   const [showNewLoadForm, setShowNewLoadForm] = useState(false);
+  const [showContractTemplate, setShowContractTemplate] = useState(false);
+  const [activeContractId, setActiveContractId] = useState<string | null>(null);
+  const [signingContract, setSigningContract] = useState(false);
 
   // Customer create load form
   const [origin, setOrigin] = useState('');
@@ -146,6 +166,25 @@ export function ReverseAuctionPage() {
   const driverAlerts = useMemo(
     () => state.alerts.filter((a) => a.driver_id === activeUser.id),
     [state.alerts, activeUser.id]
+  );
+
+  const myContracts = useMemo(() => {
+    if (isCompanyDriver) return [];
+    return state.contracts.filter(
+      (c) => c.customerId === activeUser.id || c.carrierId === activeUser.id
+    );
+  }, [state.contracts, isCompanyDriver, activeUser.id]);
+
+  const myTenderFiles = useMemo(() => {
+    if (isCompanyDriver) return [];
+    return state.tenderFiles.filter(
+      (f) => f.customerId === activeUser.id || f.carrierId === activeUser.id
+    );
+  }, [state.tenderFiles, isCompanyDriver, activeUser.id]);
+
+  const activeContract = useMemo(
+    () => state.contracts.find((c) => c.id === activeContractId) ?? null,
+    [state.contracts, activeContractId]
   );
 
   const handleSwitchUser = (userId: string) => {
@@ -268,14 +307,53 @@ export function ReverseAuctionPage() {
     try {
       const next = acceptLoadBid(state, loadId, bidId);
       setState(next);
+      const createdContract = next.contracts.find((c) => c.requestId === loadId);
+      if (createdContract) {
+        setActiveContractId(createdContract.id);
+      }
       toast.success(
-        t(
-          'Teklif kabul edildi! İlan durumu "Atandı" oldu ve diğer teklifler reddedildi.',
-          'Bid accepted! Load status is now Assigned and other bids were rejected.'
-        )
+        'Teklif kabul edildi! İlan atandı ve kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için otomatik açıldı.'
       );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('İşlem başarısız.', 'Action failed.'));
+    }
+  };
+
+  const handleSaveTemplate = (next: { title: string; contentHtml: string }) => {
+    const updated = updateAuctionContractTemplate(state, {
+      title: next.title,
+      contentHtml: next.contentHtml,
+      updatedByName: activeUser.name,
+    });
+    setState(updated);
+    toast.success(
+      `Hizmet Sözleşmesi şablonu (v${updated.contractTemplate.version}) kaydedildi. Yeni kabul edilecek ihalelerde güncel metin geçerli olacak.`
+    );
+  };
+
+  const handleApproveAuctionContract = async (contractId: string) => {
+    setSigningContract(true);
+    try {
+      const clientIp = await resolveClientAuditIp();
+      const res = await approveAuctionContract(state, {
+        contractId,
+        userId: activeUser.id,
+        clientIp,
+      });
+      setState(res.state);
+      if (res.finalized) {
+        toast.success(
+          `Her iki taraf dijital onay verdi! Sözleşme kesinleşti ve "${res.pdfFileName}" olarak İhale Dosyasına kaydedildi.`
+        );
+      } else {
+        toast.success(
+          'Dijital onayınız zaman damgasıyla kaydedildi. Durum: Karşı Tarafın Onayı Bekleniyor.'
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Sözleşme onaylanamadı.');
+    } finally {
+      setSigningContract(false);
     }
   };
 
@@ -339,16 +417,28 @@ export function ReverseAuctionPage() {
               )}
             </p>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="whitespace-nowrap shrink-0"
-            onClick={handleResetDemo}
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            {t('Örnek Verileri Sıfırla', 'Reset Sample Data')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant={showContractTemplate ? 'default' : 'outline'}
+              size="sm"
+              className="whitespace-nowrap shrink-0"
+              onClick={() => setShowContractTemplate((prev) => !prev)}
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Hizmet Sözleşmesi Şablonu (v{state.contractTemplate.version})
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="whitespace-nowrap shrink-0"
+              onClick={handleResetDemo}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              {t('Örnek Verileri Sıfırla', 'Reset Sample Data')}
+            </Button>
+          </div>
         </div>
 
         {/* Role Selector Strip */}
@@ -478,6 +568,132 @@ export function ReverseAuctionPage() {
             </select>
           </div>
         </div>
+
+        {/* Hizmet Sözleşmesi Şablon Yönetimi (Açılır Kart) */}
+        {showContractTemplate && (
+          <ServiceContractTemplateCard
+            template={state.contractTemplate}
+            canEdit
+            onSaveTemplate={handleSaveTemplate}
+          />
+        )}
+
+        {/* Aktif Kullanıcının Hizmet Sözleşmeleri ve İhale Dosyası (PDF Belgeleri) */}
+        {!isCompanyDriver && myContracts.length > 0 && (
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <FolderArchive className="h-4 w-4 text-primary" />
+                  Hizmet Sözleşmeleri ve İhale Dosyası ({myContracts.length})
+                </CardTitle>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  Kesinleşmiş PDF: <strong className="text-emerald-700 dark:text-emerald-400">{myTenderFiles.length}</strong>
+                </span>
+              </div>
+              <CardDescription>
+                Kabul edilen teklifler için otomatik oluşturulan sözleşmeleri çift taraflı dijital onaylayın; her iki taraf onayladığında Türkçe PDF otomatik olarak İhale Dosyasına kaydedilir.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2.5">
+              {myContracts.map((c) => {
+                const isFinalized = Boolean(c.fullySignedAt);
+                const needsMySign =
+                  !isFinalized &&
+                  ((c.customerId === activeUser.id && !c.customerApprovedAt) ||
+                    (c.carrierId === activeUser.id && !c.carrierApprovedAt));
+                return (
+                  <div
+                    key={c.id}
+                    className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 text-xs ${
+                      isFinalized
+                        ? 'border-emerald-500/35 bg-emerald-500/5'
+                        : needsMySign
+                        ? 'border-primary/40 bg-primary/5'
+                        : 'border-amber-500/35 bg-amber-500/5'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-semibold text-foreground">
+                          {c.requestCode}
+                        </span>
+                        <span
+                          className={`font-semibold ${
+                            isFinalized
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : c.customerApprovedAt || c.carrierApprovedAt
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : 'text-primary'
+                          }`}
+                        >
+                          {getContractStatusLabelTr(
+                            c.status,
+                            Boolean(c.customerApprovedAt),
+                            Boolean(c.carrierApprovedAt)
+                          )}
+                        </span>
+                        <span className="text-muted-foreground tabular-nums">
+                          · {c.price.toLocaleString('tr-TR')} TL
+                        </span>
+                      </div>
+                      <div className="font-medium text-foreground truncate">{c.loadTitle}</div>
+                      <div className="text-muted-foreground">
+                        Müşteri: <strong>{c.customerApprovedAt ? 'Onaylı' : 'Bekliyor'}</strong> · Taşıyıcı:{' '}
+                        <strong>{c.carrierApprovedAt ? 'Onaylı' : 'Bekliyor'}</strong>
+                        {c.pdfFileName && (
+                          <>
+                            {' '}
+                            · İhale Dosyası: <strong className="font-mono text-foreground">{c.pdfFileName}</strong>
+                          </>
+                        )}
+                        {c.fullySignedAt && (
+                          <> · {formatTurkishDateTime(c.fullySignedAt)}</>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {isFinalized && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="whitespace-nowrap"
+                          onClick={async () => {
+                            try {
+                              const r = await downloadContractPdf(buildPdfInputFromContract(c));
+                              toast.success(`${r.fileName} indirildi.`);
+                            } catch {
+                              toast.error('PDF oluşturulamadı.');
+                            }
+                          }}
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          İhale Dosyası PDF İndir
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={needsMySign ? 'hero' : 'outline'}
+                        className="whitespace-nowrap"
+                        onClick={() => setActiveContractId(c.id)}
+                      >
+                        <FileSignature className="h-3.5 w-3.5" />
+                        {needsMySign
+                          ? 'Sözleşmeyi İncele ve Onayla'
+                          : isFinalized
+                          ? 'PDF Önizle / Detay'
+                          : 'Sözleşmeyi Gör'}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </CardContent>
+          </Card>
+        )}
       </div>
 
       {/* ==================== 1. CUSTOMER SCREEN ==================== */}
@@ -1582,6 +1798,20 @@ export function ReverseAuctionPage() {
           )}
         </div>
       )}
+
+      {/* Çift Taraflı Dijital Onay & Türkçe PDF İhale Dosyası Modalı */}
+      <ContractApprovalModal
+        contract={activeContract}
+        open={Boolean(activeContract)}
+        onOpenChange={(open) => {
+          if (!open) setActiveContractId(null);
+        }}
+        currentUserId={activeUser.id}
+        canApproveAsCustomer={Boolean(activeContract && activeContract.customerId === activeUser.id)}
+        canApproveAsCarrier={Boolean(activeContract && activeContract.carrierId === activeUser.id)}
+        signing={signingContract}
+        onApprove={handleApproveAuctionContract}
+      />
     </div>
   );
 }

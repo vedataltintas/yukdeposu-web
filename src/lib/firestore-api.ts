@@ -38,6 +38,14 @@ import {
   toVehicleStatus,
 } from './identifiers';
 import { isNewLoadBroadcastNotification } from './notifications';
+import {
+  DEFAULT_SERVICE_CONTRACT_HTML,
+  computeContractSha256,
+  formatTurkishDate,
+  renderContractFromTemplate,
+  sanitizeContractHtml,
+  type ContractPartyDetails,
+} from './service-contract';
 
 const VERIFIED_ADMIN_EMAIL = 'pedroalenzinho@gmail.com';
 
@@ -165,28 +173,73 @@ async function pushNotification(
   }
 }
 
-function buildContractContent(params: {
-  requestCode?: string;
-  tripCode?: string;
+const DEFAULT_CONTRACT_TEMPLATE_DOC_ID = 'service_contract';
+
+async function loadActiveContractTemplate(db: ReturnType<typeof getFirestoreDb>): Promise<{
   title: string;
-  pickup: string;
-  delivery: string;
-  customerName: string;
-  carrierName: string;
-  price: number;
-}): string {
-  return [
-    'YÜK DEPOSU DİJİTAL TAŞIMA HİZMET SÖZLEŞMESİ',
-    ...(params.requestCode ? [`Talep ID: ${params.requestCode}`] : []),
-    ...(params.tripCode ? [`Sefer Kimliği (Trip_ID): ${params.tripCode}`] : []),
-    `İlan: ${params.title}`,
-    `Alış Adresi: ${params.pickup}`,
-    `Teslim Adresi: ${params.delivery}`,
-    `Müşteri: ${params.customerName}`,
-    `Taşıyıcı: ${params.carrierName}`,
-    `Anlaşılan Tutar: ${params.price.toLocaleString('tr-TR')} TL`,
-    'Taraflar işbu taşıma hizmetinin YÜK DEPOSU platform kuralları kapsamında güvenle gerçekleştirileceğini dijital olarak onaylar.',
-  ].join('\n');
+  contentHtml: string;
+  version: number;
+  updatedAt: string;
+  updatedByName: string;
+}> {
+  try {
+    const snap = await getDoc(doc(db, 'contract_templates', DEFAULT_CONTRACT_TEMPLATE_DOC_ID));
+    if (snap.exists()) {
+      const d = snap.data();
+      const rawHtml = typeof d.contentHtml === 'string' && d.contentHtml.trim().length >= 20
+        ? sanitizeContractHtml(d.contentHtml)
+        : DEFAULT_SERVICE_CONTRACT_HTML;
+      return {
+        title: String(d.title ?? 'Lojistik ve Taşıma Hizmet Sözleşmesi'),
+        contentHtml: rawHtml,
+        version: typeof d.version === 'number' && d.version >= 1 ? d.version : 1,
+        updatedAt: toIso(d.updatedAt ?? d.createdAt),
+        updatedByName: String(d.updatedByName ?? 'Sistem Yöneticisi'),
+      };
+    }
+  } catch {
+    // Fallback to built-in default master template when not yet customized
+  }
+  return {
+    title: 'Lojistik ve Taşıma Hizmet Sözleşmesi',
+    contentHtml: DEFAULT_SERVICE_CONTRACT_HTML,
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    updatedByName: 'Sistem Varsayılan Şablonu',
+  };
+}
+
+function mapContractPartyDetails(c: DocumentData, load?: DocumentData, assign?: DocumentData): ContractPartyDetails {
+  const reqId = String(c.requestId ?? '');
+  const requestCode = resolveEntityCode(assign?.requestCode ?? load?.requestCode, 'TLP', reqId);
+  const tripCode = resolveEntityCode(assign?.tripCode ?? load?.tripCode, 'TRP', reqId);
+  const priceNum = Number(c.price ?? 0);
+  return {
+    contractDate: formatTurkishDate(toIso(c.createdAt)),
+    requestCode,
+    tripCode,
+    customerTitle: String(c.customerTitle ?? load?.customerName ?? 'Müşteri (Yük Sahibi)'),
+    customerTaxId: String(c.customerTaxId ?? 'Sistemde kayıtlı'),
+    customerMersis: 'Sistemde kayıtlı',
+    customerAddress: String(c.customerAddress ?? load?.pickupAddress ?? 'Sistemde kayıtlı adres'),
+    customerContact: String(c.customerContact ?? 'Platform üzerinden doğrulandı'),
+    carrierTitle: String(c.carrierTitle ?? load?.assignedCarrierName ?? 'Taşıyıcı'),
+    carrierTaxId: String(c.carrierTaxId ?? 'Sistemde kayıtlı'),
+    carrierPlate: String(
+      c.carrierPlate ?? assign?.vehiclePlate ?? load?.assignedVehiclePlate ?? 'Sefer atamasında belirlenecek'
+    ),
+    carrierLicenseNo: 'K1 / L1 Yetki Belgesi',
+    carrierAddress: String(c.carrierAddress ?? 'Sistemde kayıtlı adres'),
+    carrierContact: String(c.carrierContact ?? 'Platform üzerinden doğrulandı'),
+    pickupAddress: String(c.pickupAddress ?? load?.pickupAddress ?? '-'),
+    deliveryAddress: String(c.deliveryAddress ?? load?.deliveryAddress ?? '-'),
+    cargoType: String(c.cargoType ?? load?.cargoType ?? load?.title ?? 'Ticari Yük'),
+    weightKg: String(
+      c.weightKgText ?? (typeof load?.weightKg === 'number' ? `${load.weightKg.toLocaleString('tr-TR')} kg` : '-')
+    ),
+    agreedPrice: `${priceNum.toLocaleString('tr-TR')} TL + KDV`,
+    targetDate: String(c.targetDate ?? load?.targetDate ?? formatTurkishDate(toIso(c.createdAt))),
+  };
 }
 
 type FirestoreRecord = { id: string } & DocumentData;
@@ -1482,6 +1535,133 @@ export async function firestoreApiFetch<T>(
       }
     }
 
+    // İhale Dosyası (tender_files) & Sözleşme özeti (Müşteri, Atanan Taşıyıcı veya Admin için)
+    const isCompanyDriverViewer =
+      !isAdmin &&
+      isCompanyDriverProfile({
+        role: (profile?.role as string | undefined) ?? null,
+        companyId: (profile?.companyId as string | null) ?? null,
+        linkedDriverId: (profile?.linkedDriverId as string | null) ?? null,
+      });
+
+    let tenderFiles: Array<{
+      id: string;
+      requestId: string;
+      contractId: string;
+      documentType: string;
+      title: string;
+      fileName: string;
+      documentHash: string;
+      templateVersion: number;
+      finalizedAt: string | null;
+      createdAt: string;
+    }> = [];
+    let contractSummary: {
+      id: string;
+      requestId: string;
+      requestCode: string;
+      tripCode: string | null;
+      loadTitle: string;
+      customerId: string;
+      carrierId: string;
+      price: number;
+      templateVersion: number;
+      contentHtml: string | null;
+      content: string;
+      status: string;
+      partyDetails: ContractPartyDetails;
+      customerApprovedAt: string | null;
+      customerApprovedBy: string | null;
+      customerApprovedIp: string | null;
+      carrierApprovedAt: string | null;
+      carrierApprovedBy: string | null;
+      carrierApprovedIp: string | null;
+      fullySignedAt: string | null;
+      documentHash: string | null;
+      pdfFileName: string | null;
+      createdAt: string;
+    } | null = null;
+
+    const canSeeTenderContract =
+      isAdmin ||
+      (!isCompanyDriverViewer &&
+        (String(l.customerId ?? '') === uid || String(l.assignedCarrierId ?? '') === uid));
+
+    if (canSeeTenderContract) {
+      try {
+        const tenderCol = collection(db, 'load_requests', requestId, 'tender_files');
+        const tenderQuery = isAdmin
+          ? tenderCol
+          : String(l.customerId ?? '') === uid
+          ? query(tenderCol, where('customerId', '==', uid))
+          : query(tenderCol, where('carrierId', '==', uid));
+        const [tfSnap, cSnap] = await Promise.all([
+          getDocs(tenderQuery).catch(() => null),
+          getDoc(doc(db, 'contracts', requestId)).catch(() => null),
+        ]);
+        if (tfSnap) {
+          tenderFiles = tfSnap.docs
+            .map((td) => {
+              const f = td.data();
+              return {
+                id: td.id,
+                requestId: String(f.requestId ?? requestId),
+                contractId: String(f.contractId ?? requestId),
+                documentType: String(f.documentType ?? 'hizmet_sozlesmesi_pdf'),
+                title: String(f.title ?? 'Kesinleşmiş Lojistik ve Taşıma Hizmet Sözleşmesi'),
+                fileName: String(f.fileName ?? `Hizmet_Sozlesmesi_${requestCode}.pdf`),
+                documentHash: String(f.documentHash ?? ''),
+                templateVersion: typeof f.templateVersion === 'number' ? f.templateVersion : 1,
+                finalizedAt: toIsoOrNull(f.finalizedAt ?? f.createdAt),
+                createdAt: toIso(f.createdAt),
+              };
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        }
+        if (cSnap?.exists()) {
+          const cd = cSnap.data();
+          const custApproved = Boolean(cd.customerApprovedAt);
+          const carrApproved = Boolean(cd.carrierApprovedAt);
+          const resolvedStatus = cd.fullySignedAt || (custApproved && carrApproved)
+            ? 'finalized'
+            : custApproved || carrApproved
+            ? 'waiting_counterparty'
+            : String(cd.status ?? 'pending');
+          contractSummary = {
+            id: cSnap.id,
+            requestId,
+            requestCode,
+            tripCode: resolvedTripCode,
+            loadTitle: String(l.title ?? 'Taşıma Sözleşmesi'),
+            customerId: String(cd.customerId ?? ''),
+            carrierId: String(cd.carrierId ?? ''),
+            price: Number(cd.price ?? 0),
+            templateVersion: typeof cd.templateVersion === 'number' ? cd.templateVersion : 1,
+            contentHtml: (cd.contentHtml as string | null) ?? null,
+            content: String(cd.content ?? ''),
+            status: resolvedStatus,
+            partyDetails: mapContractPartyDetails(cd, l, assignment ? {
+              requestCode,
+              tripCode: resolvedTripCode,
+              vehiclePlate: assignment.vehiclePlate,
+            } : undefined),
+            customerApprovedAt: toIsoOrNull(cd.customerApprovedAt),
+            customerApprovedBy: (cd.customerApprovedBy as string | null) ?? null,
+            customerApprovedIp: (cd.customerApprovedIp as string | null) ?? null,
+            carrierApprovedAt: toIsoOrNull(cd.carrierApprovedAt),
+            carrierApprovedBy: (cd.carrierApprovedBy as string | null) ?? null,
+            carrierApprovedIp: (cd.carrierApprovedIp as string | null) ?? null,
+            fullySignedAt: toIsoOrNull(cd.fullySignedAt),
+            documentHash: (cd.documentHash as string | null) ?? null,
+            pdfFileName: (cd.pdfFileName as string | null) ?? null,
+            createdAt: toIso(cd.createdAt),
+          };
+        }
+      } catch {
+        tenderFiles = [];
+      }
+    }
+
     const loc = liveLocs.find(
       (x) =>
         x.activeRequestId === requestId ||
@@ -1540,6 +1720,8 @@ export async function firestoreApiFetch<T>(
         : null,
       assignment,
       trip,
+      tenderFiles,
+      contract: contractSummary,
     } as unknown as T;
   }
 
@@ -2401,25 +2583,119 @@ export async function firestoreApiFetch<T>(
     );
 
     if (!existingContractSnap?.exists()) {
-      batch.set(doc(db, 'contracts', requestId), {
-        requestId,
-        offerId,
-        customerId: String(load.customerId),
-        carrierId: String(offer.carrierId),
-        price: Number(offer.price ?? 0),
-        content: buildContractContent({
-          requestCode,
-          tripCode,
-          title: String(load.title ?? ''),
-          pickup: String(load.pickupAddress ?? ''),
-          delivery: String(load.deliveryAddress ?? ''),
-          customerName: String(load.customerName ?? 'Müşteri'),
-          carrierName: String(offer.carrierName ?? 'Taşıyıcı'),
-          price: Number(offer.price ?? 0),
-        }),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      const [activeTemplate, carrierPubSnap] = await Promise.all([
+        loadActiveContractTemplate(db),
+        getDoc(doc(db, 'public_profiles', String(offer.carrierId))).catch(() => null),
+      ]);
+      const carrierPub = carrierPubSnap?.exists() ? carrierPubSnap.data() : null;
+
+      const customerTitle =
+        cleanString(profile?.companyName, 160) ??
+        cleanString(profile?.fullName, 160) ??
+        cleanString(load.customerName, 160) ??
+        'Müşteri (Yük Sahibi)';
+      const customerTaxId = [
+        cleanString(profile?.taxOffice, 60),
+        cleanString(profile?.taxNo, 50),
+      ]
+        .filter(Boolean)
+        .join(' / ') || 'Sistemde kayıtlı';
+      const customerAddress =
+        cleanString(profile?.address, 380) ??
+        originText;
+      const customerContact = [
+        cleanString(profile?.phone, 40) ?? cleanString(user.phoneNumber, 40),
+        cleanString(profile?.email, 120) ?? cleanString(user.email, 120),
+      ]
+        .filter(Boolean)
+        .join(' / ') || 'Platform üzerinden doğrulandı';
+
+      const carrierTitle =
+        cleanString(carrierPub?.companyName, 160) ??
+        cleanString(offer.carrierName, 160) ??
+        cleanString(carrierPub?.displayName, 160) ??
+        'Taşıyıcı';
+      const carrierPlate =
+        cleanString(offer.vehiclePlate, 50) ??
+        'Sefer atamasında belirlenecek';
+      const carrierTaxId = isIndependentWinner
+        ? 'Bireysel Taşıyıcı (TCKN / Vergi Kaydı Doğrulandı)'
+        : 'Lojistik Şirketi (Vergi Kaydı Doğrulandı)';
+      const carrierAddress = 'YÜK DEPOSU kayıtlı taşıyıcı adresi';
+      const carrierContact = 'YÜK DEPOSU onaylı kurumsal/sürücü iletişim kanalı';
+
+      const weightText =
+        typeof load.weightKg === 'number'
+          ? `${load.weightKg.toLocaleString('tr-TR')} kg`
+          : 'Belirtilmedi';
+      const agreedPriceNum = Number(offer.price ?? 0);
+      const targetDateText =
+        cleanString(load.targetDate, 50) ??
+        cleanString(offer.estimatedDelivery, 50) ??
+        formatTurkishDate();
+      const cargoTypeText =
+        cleanString(load.cargoType, 110) ??
+        cleanString(load.title, 110) ??
+        'Genel Ticari Yük';
+
+      const partyDetails: ContractPartyDetails = {
+        contractDate: formatTurkishDate(),
+        requestCode,
+        tripCode,
+        customerTitle,
+        customerTaxId,
+        customerMersis: 'Sistemde kayıtlı',
+        customerAddress,
+        customerContact,
+        carrierTitle,
+        carrierTaxId,
+        carrierPlate,
+        carrierLicenseNo: 'K1 / L1 Yetki Belgesi',
+        carrierAddress,
+        carrierContact,
+        pickupAddress: originText,
+        deliveryAddress: destinationText,
+        cargoType: cargoTypeText,
+        weightKg: weightText,
+        agreedPrice: `${agreedPriceNum.toLocaleString('tr-TR')} TL + KDV`,
+        targetDate: targetDateText,
+      };
+
+      const { renderedHtml, renderedText } = renderContractFromTemplate(
+        activeTemplate.contentHtml,
+        partyDetails
+      );
+
+      batch.set(
+        doc(db, 'contracts', requestId),
+        omitUndefined({
+          requestId,
+          offerId,
+          customerId: String(load.customerId),
+          carrierId: String(offer.carrierId),
+          price: agreedPriceNum,
+          templateVersion: activeTemplate.version,
+          content: renderedText.slice(0, 29500),
+          contentHtml: renderedHtml.slice(0, 39500),
+          status: 'pending',
+          customerTitle: customerTitle.slice(0, 175),
+          customerTaxId: customerTaxId.slice(0, 115),
+          customerAddress: customerAddress.slice(0, 390),
+          customerContact: customerContact.slice(0, 195),
+          carrierTitle: carrierTitle.slice(0, 175),
+          carrierTaxId: carrierTaxId.slice(0, 115),
+          carrierPlate: carrierPlate.slice(0, 55),
+          carrierAddress: carrierAddress.slice(0, 390),
+          carrierContact: carrierContact.slice(0, 195),
+          pickupAddress: originText.slice(0, 390),
+          deliveryAddress: destinationText.slice(0, 390),
+          cargoType: cargoTypeText.slice(0, 115),
+          weightKgText: weightText.slice(0, 55),
+          targetDate: targetDateText.slice(0, 55),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
     }
 
     try {
@@ -2427,15 +2703,81 @@ export async function firestoreApiFetch<T>(
       await pushNotification(
         String(offer.carrierId),
         uid,
-        'Teklifiniz Kabul Edildi!',
-        isIndependentWinner
-          ? `[${tripCode}] ${load.title} ihalesini kazandınız! Seferi başlatabilirsiniz.`
-          : `[${tripCode} / ${requestCode}] ${load.title} ihalesini kazandınız. Araç ve sürücü ataması yapabilirsiniz.`,
-        isIndependentWinner ? '/panel' : '/tasiyici'
+        'Teklifiniz Kabul Edildi · Hizmet Sözleşmesi Hazır!',
+        `[${tripCode} / ${requestCode}] ${load.title} ihalesini kazandınız. Kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için hazırlandı.`,
+        `/sozlesmeler?contract=${encodeURIComponent(requestId)}`
       );
-      return { ok: true, tripCode, requestCode } as unknown as T;
+      return { ok: true, tripCode, requestCode, contractId: requestId } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `offers/${offerId}`, auth);
+    }
+  }
+
+  // ---- SERVICE CONTRACT MASTER TEMPLATE ----
+  if (pathname === '/api/contract-template' && method === 'GET') {
+    const { db } = await requireSignedIn();
+    const tpl = await loadActiveContractTemplate(db);
+    return tpl as unknown as T;
+  }
+
+  if (pathname === '/api/contract-template' && method === 'PUT') {
+    const { auth, db, user } = await requireSignedIn();
+    const uid = user.uid;
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+    if (!isAdmin) {
+      throw new Error('Hizmet sözleşmesi ana şablonunu yalnızca sistem yöneticileri güncelleyebilir.');
+    }
+    const rawHtml = typeof body.contentHtml === 'string' ? body.contentHtml : '';
+    const cleanHtml = sanitizeContractHtml(rawHtml);
+    if (!cleanHtml || cleanHtml.length < 20) {
+      throw new Error('Sözleşme şablon metni çok kısa.');
+    }
+    if (cleanHtml.length > 39500) {
+      throw new Error('Sözleşme şablonu maksimum 39.500 karakter olabilir.');
+    }
+    const title = cleanString(body.title, 190) ?? 'Lojistik ve Taşıma Hizmet Sözleşmesi';
+    const updatedByName =
+      cleanString(profile?.fullName, 110) ??
+      cleanString(user.displayName, 110) ??
+      'Sistem Yöneticisi';
+
+    const tplRef = doc(db, 'contract_templates', DEFAULT_CONTRACT_TEMPLATE_DOC_ID);
+    const existingSnap = await getDoc(tplRef).catch(() => null);
+    const nextVersion = existingSnap?.exists()
+      ? Number(existingSnap.data().version ?? 1) + 1
+      : 1;
+
+    try {
+      if (existingSnap?.exists()) {
+        await updateDoc(tplRef, {
+          title,
+          contentHtml: cleanHtml,
+          version: nextVersion,
+          updatedBy: uid,
+          updatedByName,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(tplRef, {
+          templateId: DEFAULT_CONTRACT_TEMPLATE_DOC_ID,
+          title,
+          contentHtml: cleanHtml,
+          version: nextVersion,
+          updatedBy: uid,
+          updatedByName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return {
+        title,
+        contentHtml: cleanHtml,
+        version: nextVersion,
+        updatedAt: new Date().toISOString(),
+        updatedByName,
+      } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `contract_templates/${DEFAULT_CONTRACT_TEMPLATE_DOC_ID}`, auth);
     }
   }
 
@@ -2475,6 +2817,13 @@ export async function firestoreApiFetch<T>(
         const reqId = String(c.requestId ?? '');
         const load = loadMap.get(reqId);
         const assign = assignByReq.get(reqId);
+        const custApproved = Boolean(c.customerApprovedAt);
+        const carrApproved = Boolean(c.carrierApprovedAt);
+        const computedStatus = c.fullySignedAt || (custApproved && carrApproved)
+          ? 'finalized'
+          : custApproved || carrApproved
+          ? 'waiting_counterparty'
+          : String(c.status ?? 'pending');
         return {
           id: c.id,
           requestId: reqId,
@@ -2484,18 +2833,29 @@ export async function firestoreApiFetch<T>(
           customerId: String(c.customerId ?? ''),
           carrierId: String(c.carrierId ?? ''),
           price: Number(c.price ?? 0),
+          templateVersion: typeof c.templateVersion === 'number' ? c.templateVersion : 1,
+          contentHtml: (c.contentHtml as string | null) ?? null,
           content: String(c.content ?? ''),
+          status: computedStatus,
+          partyDetails: mapContractPartyDetails(c, load, assign),
           driverName:
             (assign?.driverName as string | null) ??
             (load?.assignedDriverName as string | null) ??
             null,
           vehiclePlate:
+            (c.carrierPlate as string | null) ??
             (assign?.vehiclePlate as string | null) ??
             (load?.assignedVehiclePlate as string | null) ??
             null,
           customerApprovedAt: toIsoOrNull(c.customerApprovedAt),
+          customerApprovedBy: (c.customerApprovedBy as string | null) ?? null,
+          customerApprovedIp: (c.customerApprovedIp as string | null) ?? null,
           carrierApprovedAt: toIsoOrNull(c.carrierApprovedAt),
+          carrierApprovedBy: (c.carrierApprovedBy as string | null) ?? null,
+          carrierApprovedIp: (c.carrierApprovedIp as string | null) ?? null,
           fullySignedAt: toIsoOrNull(c.fullySignedAt),
+          documentHash: (c.documentHash as string | null) ?? null,
+          pdfFileName: (c.pdfFileName as string | null) ?? null,
           createdAt: toIso(c.createdAt),
         };
       });
@@ -2523,24 +2883,113 @@ export async function firestoreApiFetch<T>(
     if (!snap.exists()) throw new Error('Sözleşme bulunamadı.');
     const c = snap.data();
 
-    if (c.fullySignedAt) throw new Error('Bu sözleşme zaten tamamen imzalandı.');
+    if (c.fullySignedAt) throw new Error('Bu sözleşme zaten çift taraflı olarak kesinleşti.');
+
+    const clientIp = cleanString(body.clientIp, 110) ?? 'Doğrulanmış Dijital Oturum';
+    const requestId = String(c.requestId ?? contractId);
+    const loadSnap = await getDoc(doc(db, 'load_requests', requestId)).catch(() => null);
+    const loadData = loadSnap?.exists() ? loadSnap.data() : null;
+    const requestCode = resolveEntityCode(loadData?.requestCode, 'TLP', requestId);
 
     const updates: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    let bothApprovedNow = false;
+    let counterpartyId = '';
+
     if (c.customerId === uid) {
-      if (c.customerApprovedAt) throw new Error('Müşteri onayı zaten verildi.');
+      if (c.customerApprovedAt) throw new Error('Müşteri dijital onayı zaten kaydedildi.');
       updates.customerApprovedAt = serverTimestamp();
-      if (c.carrierApprovedAt) updates.fullySignedAt = serverTimestamp();
+      updates.customerApprovedBy = uid;
+      updates.customerApprovedIp = clientIp;
+      counterpartyId = String(c.carrierId ?? '');
+      bothApprovedNow = Boolean(c.carrierApprovedAt);
     } else if (c.carrierId === uid) {
-      if (c.carrierApprovedAt) throw new Error('Taşıyıcı onayı zaten verildi.');
+      if (c.carrierApprovedAt) throw new Error('Taşıyıcı dijital onayı zaten kaydedildi.');
       updates.carrierApprovedAt = serverTimestamp();
-      if (c.customerApprovedAt) updates.fullySignedAt = serverTimestamp();
+      updates.carrierApprovedBy = uid;
+      updates.carrierApprovedIp = clientIp;
+      counterpartyId = String(c.customerId ?? '');
+      bothApprovedNow = Boolean(c.customerApprovedAt);
     } else {
       throw new Error('Bu sözleşmeyi onaylama yetkiniz yok.');
     }
 
+    let documentHash: string | null = null;
+    let pdfFileName: string | null = null;
+
+    if (bothApprovedNow) {
+      updates.status = 'finalized';
+      updates.fullySignedAt = serverTimestamp();
+      const digestInput = [
+        contractId,
+        requestCode,
+        String(c.customerId ?? ''),
+        String(c.carrierId ?? ''),
+        String(c.price ?? 0),
+        String(c.content ?? ''),
+        new Date().toISOString(),
+      ].join('|');
+      documentHash = await computeContractSha256(digestInput);
+      pdfFileName = `Hizmet_Sozlesmesi_${requestCode.replace(/[^a-zA-Z0-9_-]/g, '')}.pdf`;
+      updates.documentHash = documentHash;
+      updates.pdfFileName = pdfFileName;
+    } else {
+      updates.status = 'waiting_counterparty';
+    }
+
+    const batch = writeBatch(db);
+    batch.update(contractRef, updates);
+
+    if (bothApprovedNow && documentHash && pdfFileName) {
+      batch.set(
+        doc(db, 'load_requests', requestId, 'tender_files', 'hizmet-sozlesmesi'),
+        omitUndefined({
+          requestId,
+          contractId,
+          customerId: String(c.customerId ?? ''),
+          carrierId: String(c.carrierId ?? ''),
+          documentType: 'hizmet_sozlesmesi_pdf',
+          title: `Kesinleşmiş Hizmet Sözleşmesi (${requestCode})`,
+          fileName: pdfFileName,
+          documentHash,
+          templateVersion: typeof c.templateVersion === 'number' ? c.templateVersion : 1,
+          finalizedAt: serverTimestamp(),
+          createdBy: uid,
+          createdAt: serverTimestamp(),
+        })
+      );
+    }
+
     try {
-      await updateDoc(contractRef, updates);
-      return { ok: true } as unknown as T;
+      await batch.commit();
+
+      if (bothApprovedNow) {
+        const msgTitle = 'Hizmet Sözleşmesi Kesinleşti · PDF İhale Dosyasında';
+        const msgBody = `[${requestCode}] numaralı ihale için Hizmet Sözleşmesi her iki tarafça dijital olarak onaylandı ve "${pdfFileName}" olarak İhale Dosyası belgelerine kaydedildi.`;
+        await Promise.all([
+          c.customerId
+            ? pushNotification(String(c.customerId), uid, msgTitle, msgBody, `/sozlesmeler?contract=${encodeURIComponent(contractId)}`)
+            : Promise.resolve(),
+          c.carrierId
+            ? pushNotification(String(c.carrierId), uid, msgTitle, msgBody, `/sozlesmeler?contract=${encodeURIComponent(contractId)}`)
+            : Promise.resolve(),
+        ]);
+      } else if (counterpartyId) {
+        await pushNotification(
+          counterpartyId,
+          uid,
+          'Karşı Tarafın Onayı Bekleniyor · Hizmet Sözleşmesi',
+          `[${requestCode}] numaralı ihalenin Hizmet Sözleşmesi karşı tarafça onaylandı. Kesinleşmesi için dijital onayınız bekleniyor.`,
+          `/sozlesmeler?contract=${encodeURIComponent(contractId)}`
+        );
+      }
+
+      return {
+        ok: true,
+        status: bothApprovedNow ? 'finalized' : 'waiting_counterparty',
+        finalized: bothApprovedNow,
+        documentHash,
+        pdfFileName,
+      } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `contracts/${contractId}`, auth);
     }

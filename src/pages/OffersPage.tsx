@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Award, Check, Clock, Star, TrendingDown, Truck, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -48,6 +49,7 @@ interface OfferRow {
 export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
   const { dbUser } = useAuth();
   const { lang, t } = useLanguage();
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
   const [renewMap, setRenewMap] = useState<Record<string, string>>({});
@@ -114,25 +116,27 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
 
   const handleDecision = async (id: string, status: 'accepted' | 'rejected') => {
     try {
-      const result = await apiFetch<{ ok?: boolean; tripCode?: string | null }>(`/api/offers/${id}`, {
+      const result = await apiFetch<{
+        ok?: boolean;
+        tripCode?: string | null;
+        contractId?: string | null;
+      }>(`/api/offers/${id}`, {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
       toast.success(
         status === 'accepted'
           ? result?.tripCode
-            ? t(
-                `Teklif kabul edildi; diğer teklifler reddedildi ve sefer kaydı oluşturuldu (Trip_ID: ${result.tripCode}).`,
-                `Offer accepted; other offers rejected and trip created (Trip_ID: ${result.tripCode}).`
-              )
-            : t(
-                'Teklif kabul edildi; ilan atandı ve diğer teklifler reddedildi.',
-                'Offer accepted; load assigned and other offers rejected.'
-              )
+            ? `Teklif kabul edildi (Trip_ID: ${result.tripCode}). Kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için açılıyor.`
+            : 'Teklif kabul edildi. Kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için açılıyor.'
           : t('Teklif reddedildi.', 'Offer rejected.')
       );
       qc.invalidateQueries({ queryKey: ['offers'] });
       qc.invalidateQueries({ queryKey: ['loads'] });
+      qc.invalidateQueries({ queryKey: ['contracts'] });
+      if (status === 'accepted' && result?.contractId) {
+        navigate(`/sozlesmeler?contract=${encodeURIComponent(result.contractId)}`);
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('İşlem başarısız.', 'Action failed.'));
     }

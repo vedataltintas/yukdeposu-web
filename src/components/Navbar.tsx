@@ -258,7 +258,7 @@ export function Navbar() {
               {!isCompanyDriver && (
                 <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
                   <Link to="/sozlesmeler">
-                    <FileSignature className="h-4 w-4" /> {t('Sözleşmeler', 'Contracts')}
+                    <FileSignature className="h-4 w-4" /> Hizmet Sözleşmesi
                   </Link>
                 </Button>
               )}
