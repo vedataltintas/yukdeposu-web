@@ -22,16 +22,31 @@ import {
   getFirestoreDb,
 } from './firebase';
 import { handleFirestoreError, OperationType } from './firestore-errors';
+import {
+  buildCargoDetails,
+  canPlaceBidProfile,
+  generateEntityCode,
+  getOrCreateClientDeviceId,
+  isCompanyDriverProfile,
+  isCompanyRole,
+  isCustomerRole,
+  isDriverRole,
+  normalizePhoneE164,
+  resolveEntityCode,
+  sortBidsReverseAuction,
+  toAssignmentBridgeStatus,
+  toVehicleStatus,
+} from './identifiers';
 import { isNewLoadBroadcastNotification } from './notifications';
 
 const VERIFIED_ADMIN_EMAIL = 'pedroalenzinho@gmail.com';
 
-type AppRole = 'musteri' | 'tasiyici' | 'surucu' | 'admin';
+type AppRole = 'musteri' | 'customer' | 'tasiyici' | 'company' | 'surucu' | 'driver' | 'admin';
 
 export interface PendingSignupProfile {
   fullName?: string;
   phone?: string;
-  role?: 'musteri' | 'tasiyici' | 'surucu';
+  role?: 'musteri' | 'tasiyici' | 'surucu' | 'driver';
 }
 
 let pendingSignupProfile: PendingSignupProfile | null = null;
@@ -151,6 +166,8 @@ async function pushNotification(
 }
 
 function buildContractContent(params: {
+  requestCode?: string;
+  tripCode?: string;
   title: string;
   pickup: string;
   delivery: string;
@@ -160,6 +177,8 @@ function buildContractContent(params: {
 }): string {
   return [
     'YÜK DEPOSU DİJİTAL TAŞIMA HİZMET SÖZLEŞMESİ',
+    ...(params.requestCode ? [`Talep ID: ${params.requestCode}`] : []),
+    ...(params.tripCode ? [`Sefer Kimliği (Trip_ID): ${params.tripCode}`] : []),
     `İlan: ${params.title}`,
     `Alış Adresi: ${params.pickup}`,
     `Teslim Adresi: ${params.delivery}`,
@@ -180,11 +199,100 @@ function dedupeById<T extends { id: string }>(items: T[]): T[] {
   return Array.from(map.values());
 }
 
+async function pairDriverDeviceByIdentity(params: {
+  uid: string;
+  email: string | null;
+  phoneNumber: string | null;
+  currentProfile: DocumentData | null;
+}): Promise<{
+  driverCode: string | null;
+  linkedDriverId: string | null;
+  pairedDeviceId: string | null;
+  matchedCarrierId: string | null;
+  matchedDriverName: string | null;
+}> {
+  const db = getFirestoreDb();
+  const deviceId = getOrCreateClientDeviceId();
+  const normalizedPhone = normalizePhoneE164(
+    params.phoneNumber ?? (params.currentProfile?.phone as string | undefined) ?? null
+  );
+  const cleanEmail = params.email?.trim().toLowerCase() ?? null;
+
+  const queries = [
+    getDocs(query(collection(db, 'drivers'), where('driverUserId', '==', params.uid), limit(5))),
+  ];
+  if (normalizedPhone) {
+    queries.push(
+      getDocs(query(collection(db, 'drivers'), where('phoneNormalized', '==', normalizedPhone), limit(5)))
+    );
+  }
+  if (cleanEmail) {
+    queries.push(
+      getDocs(query(collection(db, 'drivers'), where('driverEmail', '==', cleanEmail), limit(5)))
+    );
+  }
+
+  const results = await Promise.allSettled(queries);
+  const matchedDocs: FirestoreRecord[] = [];
+  for (const res of results) {
+    if (res.status === 'fulfilled') {
+      for (const d of res.value.docs) {
+        matchedDocs.push({ id: d.id, ...d.data() });
+      }
+    }
+  }
+  const uniqueMatches = dedupeById(matchedDocs);
+  if (uniqueMatches.length > 0) {
+    const primary = uniqueMatches[0];
+    const driverCode = resolveEntityCode(primary.driverCode, 'DRV', primary.id);
+    for (const drv of uniqueMatches) {
+      if (drv.driverUserId !== params.uid || drv.pairedDeviceId !== deviceId) {
+        try {
+          await updateDoc(doc(db, 'drivers', drv.id), {
+            driverUserId: params.uid,
+            pairedDeviceId: deviceId,
+            pairedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal if carrier-only record cannot be self-updated without verified phone/email token
+        }
+      }
+    }
+    return {
+      driverCode,
+      linkedDriverId: primary.id,
+      pairedDeviceId: deviceId,
+      matchedCarrierId: primary.carrierId ? String(primary.carrierId) : null,
+      matchedDriverName: cleanString(primary.fullName, 100) ?? null,
+    };
+  }
+
+  if (isDriverRole(params.currentProfile?.role as string | undefined)) {
+    return {
+      driverCode: resolveEntityCode(params.currentProfile?.driverCode, 'DRV', params.uid),
+      linkedDriverId: (params.currentProfile?.linkedDriverId as string | null) ?? null,
+      pairedDeviceId: (params.currentProfile?.pairedDeviceId as string | null) ?? deviceId,
+      matchedCarrierId: null,
+      matchedDriverName: null,
+    };
+  }
+
+  return {
+    driverCode: null,
+    linkedDriverId: null,
+    pairedDeviceId: null,
+    matchedCarrierId: null,
+    matchedDriverName: null,
+  };
+}
+
 async function fetchUserLoads(
   uid: string,
   email: string | null,
   isAdmin: boolean,
-  userRole?: AppRole | null
+  userRole?: AppRole | null,
+  phoneNumber?: string | null
 ): Promise<FirestoreRecord[]> {
   const db = getFirestoreDb();
   const auth = getFirebaseAuthOrNull();
@@ -229,6 +337,18 @@ async function fetchUserLoads(
         query(
           collection(db, 'load_requests'),
           where('assignedDriverEmail', '==', cleanEmail),
+          limit(100)
+        )
+      )
+    );
+  }
+  const normalizedPhone = normalizePhoneE164(phoneNumber ?? auth?.currentUser?.phoneNumber ?? null);
+  if (normalizedPhone) {
+    queries.push(
+      getDocs(
+        query(
+          collection(db, 'load_requests'),
+          where('assignedDriverPhoneNormalized', '==', normalizedPhone),
           limit(100)
         )
       )
@@ -312,7 +432,7 @@ async function fetchPublicProfileMap(): Promise<Map<string, DocumentData>> {
     const snap = await getDocs(
       query(
         collection(db, 'public_profiles'),
-        where('role', 'in', ['musteri', 'tasiyici', 'surucu', 'admin'])
+        where('role', 'in', ['musteri', 'tasiyici', 'surucu', 'driver', 'admin'])
       )
     );
     for (const d of snap.docs) {
@@ -466,15 +586,34 @@ export async function firestoreApiFetch<T>(
 
       const email = user.email?.trim() || `${uid}@firebase.local`;
       const isPrimaryAdmin = isPrimaryAdminEmail(user.email, user.emailVerified);
-      const role: AppRole = isPrimaryAdmin
-        ? 'admin'
-        : pending?.role && ['musteri', 'tasiyici', 'surucu'].includes(pending.role)
-        ? pending.role
-        : 'musteri';
       const cleanPhone =
         cleanString(pending?.phone, 40) || cleanString(user.phoneNumber, 40);
+      const phoneNormalized = normalizePhoneE164(cleanPhone ?? user.phoneNumber ?? null) ?? undefined;
+
+      // Attempt automatic Driver_ID pairing via phone number / email on first login
+      const pairing = await pairDriverDeviceByIdentity({
+        uid,
+        email: user.email,
+        phoneNumber: cleanPhone ?? user.phoneNumber ?? null,
+        currentProfile: null,
+      });
+
+      const role: AppRole = isPrimaryAdmin
+        ? 'admin'
+        : pending?.role && ['musteri', 'tasiyici', 'surucu', 'driver'].includes(pending.role)
+        ? pending.role
+        : pairing.linkedDriverId
+        ? 'surucu'
+        : 'musteri';
+
+      const driverCode =
+        pairing.driverCode ?? (isDriverRole(role) ? generateEntityCode('DRV', uid) : undefined);
+      const pairedDeviceId =
+        pairing.pairedDeviceId ?? (isDriverRole(role) ? getOrCreateClientDeviceId() : undefined);
+
       const fallbackName =
         cleanString(pending?.fullName, 100) ||
+        pairing.matchedDriverName ||
         cleanString(user.displayName, 100) ||
         (user.email ? cleanString(user.email.split('@')[0], 100) : undefined) ||
         (cleanPhone ? `Üye ${cleanPhone.slice(-4)}` : 'Kullanıcı');
@@ -485,10 +624,16 @@ export async function firestoreApiFetch<T>(
         doc(db, 'users', uid),
         omitUndefined({
           userId: uid,
+          user_id: uid,
           email,
           role,
+          name: fullName,
           fullName,
           phone: cleanPhone,
+          phoneNormalized,
+          driverCode,
+          linkedDriverId: pairing.linkedDriverId ?? undefined,
+          pairedDeviceId,
           department: isPrimaryAdmin ? 'super_admin' : undefined,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -529,15 +674,74 @@ export async function firestoreApiFetch<T>(
       pendingSignupProfile = null;
     }
 
-    const role = (existing?.role as AppRole) || 'musteri';
+    // Sync Driver_ID and device pairing on every sign-in / refresh
+    const pairing = await pairDriverDeviceByIdentity({
+      uid,
+      email: user.email,
+      phoneNumber: user.phoneNumber ?? (existing?.phone as string | null) ?? null,
+      currentProfile: existing,
+    });
+    const currentRole = (existing?.role as AppRole) || 'musteri';
+    const nextDriverCode =
+      pairing.driverCode ??
+      (existing?.driverCode as string | null) ??
+      (isDriverRole(currentRole) ? generateEntityCode('DRV', uid) : null);
+    const nextLinkedDriverId =
+      pairing.linkedDriverId ?? (existing?.linkedDriverId as string | null) ?? null;
+    const nextPairedDeviceId =
+      pairing.pairedDeviceId ??
+      (existing?.pairedDeviceId as string | null) ??
+      (isDriverRole(currentRole) ? getOrCreateClientDeviceId() : null);
+    const nextPhoneNormalized = normalizePhoneE164(
+      user.phoneNumber ?? (existing?.phone as string | null) ?? null
+    );
+
+    const resolvedFullName =
+      (existing?.fullName as string | null) ?? (existing?.name as string | null) ?? user.displayName ?? null;
+
+    if (
+      existing &&
+      (nextDriverCode !== (existing.driverCode ?? null) ||
+        nextLinkedDriverId !== (existing.linkedDriverId ?? null) ||
+        nextPairedDeviceId !== (existing.pairedDeviceId ?? null) ||
+        !existing.user_id ||
+        !existing.name ||
+        (nextPhoneNormalized && nextPhoneNormalized !== (existing.phoneNormalized ?? null)))
+    ) {
+      try {
+        await updateDoc(
+          doc(db, 'users', uid),
+          omitUndefined({
+            user_id: uid,
+            name: resolvedFullName ?? undefined,
+            driverCode: nextDriverCode ?? undefined,
+            linkedDriverId: nextLinkedDriverId ?? undefined,
+            pairedDeviceId: nextPairedDeviceId ?? undefined,
+            phoneNormalized: nextPhoneNormalized ?? undefined,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      } catch {
+        // non-fatal sync
+      }
+    }
+
+    const role = currentRole;
     return {
       id: uid,
       uid,
+      userId: uid,
       email: String(existing?.email ?? user.email ?? ''),
       role,
+      companyId: (existing?.companyId as string | null) ?? null,
+      rating: typeof existing?.rating === 'number' ? existing.rating : 4.8,
       department: (existing?.department as string | null) ?? (role === 'admin' ? 'super_admin' : null),
-      fullName: (existing?.fullName as string | null) ?? user.displayName ?? null,
+      fullName: resolvedFullName,
       phone: (existing?.phone as string | null) ?? user.phoneNumber ?? null,
+      fcmToken: (existing?.fcm_token as string | null) ?? null,
+      driverCode: nextDriverCode,
+      linkedDriverId: nextLinkedDriverId,
+      pairedDeviceId: nextPairedDeviceId,
       companyName: (existing?.companyName as string | null) ?? null,
       taxNo: (existing?.taxNo as string | null) ?? null,
       taxOffice: (existing?.taxOffice as string | null) ?? null,
@@ -563,24 +767,40 @@ export async function firestoreApiFetch<T>(
     const requestedRole = typeof body.role === 'string' ? body.role : undefined;
     const currentRole = (current?.role as AppRole) || 'musteri';
     const nextRole: AppRole =
-      requestedRole && ['musteri', 'tasiyici', 'surucu'].includes(requestedRole)
+      requestedRole && ['musteri', 'tasiyici', 'surucu', 'driver'].includes(requestedRole)
         ? (requestedRole as AppRole)
         : isAdmin && requestedRole === 'admin'
         ? 'admin'
         : currentRole;
 
+    const cleanPhone = cleanString(body.phone, 40);
+    const phoneNormalized = normalizePhoneE164(cleanPhone ?? user.phoneNumber ?? null);
     const cleanCompany = cleanString(body.companyName, 140);
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', uid), {
+
+    const userUpdate: Record<string, unknown> = {
+      user_id: uid,
+      name: nextFullName,
       fullName: nextFullName,
-      phone: cleanString(body.phone, 40) ?? deleteField(),
+      phone: cleanPhone ?? deleteField(),
+      phoneNormalized: phoneNormalized ?? deleteField(),
       companyName: cleanCompany ?? deleteField(),
       taxNo: cleanString(body.taxNo, 40) ?? deleteField(),
       taxOffice: cleanString(body.taxOffice, 120) ?? deleteField(),
       address: cleanString(body.address, 300) ?? deleteField(),
       role: nextRole,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (body.fcmToken !== undefined || body.fcm_token !== undefined) {
+      userUpdate.fcm_token = cleanString(body.fcmToken ?? body.fcm_token, 512) ?? deleteField();
+    }
+
+    if (isDriverRole(nextRole) && !current?.driverCode) {
+      userUpdate.driverCode = generateEntityCode('DRV', uid);
+      userUpdate.pairedDeviceId = getOrCreateClientDeviceId();
+    }
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid), userUpdate);
     batch.update(doc(db, 'public_profiles', uid), {
       displayName: nextFullName,
       companyName: cleanCompany ?? deleteField(),
@@ -671,35 +891,51 @@ export async function firestoreApiFetch<T>(
     const uid = user.uid;
     const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
     const userRole = (profile?.role as AppRole | undefined) ?? null;
+    const isCompanyDriver =
+      !isAdmin &&
+      isCompanyDriverProfile({
+        role: userRole,
+        companyId: (profile?.companyId as string | null) ?? null,
+        linkedDriverId: (profile?.linkedDriverId as string | null) ?? null,
+      });
     const [loads, offers, contracts, liveLocs, vehiclesSnap, driversSnap] = await Promise.all([
       fetchUserLoads(uid, user.email, isAdmin, userRole),
-      fetchAccessibleOffers(uid, isAdmin),
-      fetchAccessibleContracts(uid, isAdmin),
+      isCompanyDriver ? Promise.resolve([]) : fetchAccessibleOffers(uid, isAdmin),
+      isCompanyDriver ? Promise.resolve([]) : fetchAccessibleContracts(uid, isAdmin),
       fetchAccessibleLiveLocations(uid, isAdmin),
-      getDocs(query(collection(db, 'vehicles'), where('carrierId', '==', uid))).catch(() => null),
-      getDocs(query(collection(db, 'drivers'), where('carrierId', '==', uid))).catch(() => null),
+      isCompanyDriver
+        ? Promise.resolve(null)
+        : getDocs(query(collection(db, 'vehicles'), where('carrierId', '==', uid))).catch(() => null),
+      isCompanyDriver
+        ? Promise.resolve(null)
+        : getDocs(query(collection(db, 'drivers'), where('carrierId', '==', uid))).catch(() => null),
     ]);
+
+    const cleanEmail = user.email?.trim().toLowerCase() ?? null;
+    const cleanPhoneNorm = normalizePhoneE164(user.phoneNumber ?? (profile?.phone as string | null) ?? null);
+    const isMyAssignedDriver = (l: FirestoreRecord) =>
+      l.assignedDriverUserId === uid ||
+      Boolean(cleanEmail && l.assignedDriverEmail === cleanEmail) ||
+      Boolean(cleanPhoneNorm && l.assignedDriverPhoneNormalized === cleanPhoneNorm);
 
     const openLoads = loads.filter((l) => l.status === 'open').length;
     const myLoads = loads.filter(
-      (l) => l.customerId === uid || l.assignedCarrierId === uid || l.assignedDriverUserId === uid
+      (l) => l.customerId === uid || l.assignedCarrierId === uid || isMyAssignedDriver(l)
     ).length;
     const activeLoads = loads.filter(
       (l) =>
         (l.status === 'assigned' || l.status === 'in_transit') &&
-        (isAdmin ||
-          l.customerId === uid ||
-          l.assignedCarrierId === uid ||
-          l.assignedDriverUserId === uid ||
-          (user.email && l.assignedDriverEmail === user.email.toLowerCase()))
+        (isAdmin || l.customerId === uid || l.assignedCarrierId === uid || isMyAssignedDriver(l))
     );
     const completedJobs = loads.filter((l) => l.status === 'completed').length;
-    const pendingOffers = offers.filter((o) => o.status === 'pending').length;
-    const unsignedContracts = contracts.filter((c) => !c.fullySignedAt).length;
-    const totalVolume = contracts.reduce(
-      (sum, c) => sum + (typeof c.price === 'number' ? c.price : 0),
-      0
-    );
+    const pendingOffers = isCompanyDriver ? 0 : offers.filter((o) => o.status === 'pending').length;
+    const unsignedContracts = isCompanyDriver ? 0 : contracts.filter((c) => !c.fullySignedAt).length;
+    const totalVolume = isCompanyDriver
+      ? 0
+      : contracts.reduce(
+          (sum, c) => sum + (typeof c.price === 'number' ? c.price : 0),
+          0
+        );
 
     const activeShipments = activeLoads.map((l) => {
       const loc = liveLocs.find(
@@ -710,6 +946,8 @@ export async function firestoreApiFetch<T>(
       );
       return {
         id: l.id,
+        requestCode: resolveEntityCode(l.requestCode, 'TLP', l.id),
+        tripCode: resolveEntityCode(l.tripCode, 'TRP', l.id),
         title: String(l.title ?? ''),
         vehicleType: String(l.vehicleType ?? 'minibus'),
         pickupAddress: String(l.pickupAddress ?? ''),
@@ -749,10 +987,19 @@ export async function firestoreApiFetch<T>(
     const uid = user.uid;
     const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
     const userRole = (profile?.role as AppRole | undefined) ?? null;
-    const isCustomer = !isAdmin && userRole === 'musteri';
+    const isCustomer = !isAdmin && isCustomerRole(userRole);
+    const isCompanyDriver =
+      !isAdmin &&
+      isCompanyDriverProfile({
+        role: userRole,
+        companyId: (profile?.companyId as string | null) ?? null,
+        linkedDriverId: (profile?.linkedDriverId as string | null) ?? null,
+      });
+    const cleanEmail = user.email?.trim().toLowerCase() ?? null;
+    const cleanPhoneNorm = normalizePhoneE164(user.phoneNumber ?? (profile?.phone as string | null) ?? null);
     const [loads, offers] = await Promise.all([
-      fetchUserLoads(uid, user.email, isAdmin, userRole),
-      fetchAccessibleOffers(uid, isAdmin),
+      fetchUserLoads(uid, user.email, isAdmin, userRole, user.phoneNumber ?? (profile?.phone as string | null)),
+      isCompanyDriver ? Promise.resolve([]) : fetchAccessibleOffers(uid, isAdmin),
     ]);
 
     const scope = search.get('scope') || 'all';
@@ -775,7 +1022,9 @@ export async function firestoreApiFetch<T>(
           scope === 'mine' &&
           l.customerId !== uid &&
           l.assignedCarrierId !== uid &&
-          l.assignedDriverUserId !== uid
+          l.assignedDriverUserId !== uid &&
+          !(cleanEmail && l.assignedDriverEmail === cleanEmail) &&
+          !(cleanPhoneNorm && l.assignedDriverPhoneNormalized === cleanPhoneNorm)
         ) {
           return false;
         }
@@ -785,7 +1034,9 @@ export async function firestoreApiFetch<T>(
         if (scope === 'completed' && l.status !== 'completed') return false;
         if (vehicleTypeFilter && l.vehicleType !== vehicleTypeFilter) return false;
         if (q) {
-          const hay = `${l.title ?? ''} ${l.pickupAddress ?? ''} ${l.deliveryAddress ?? ''} ${l.description ?? ''}`.toLowerCase();
+          const reqCode = resolveEntityCode(l.requestCode, 'TLP', l.id);
+          const trpCode = l.tripCode ? String(l.tripCode) : '';
+          const hay = `${reqCode} ${trpCode} ${l.title ?? ''} ${l.cargoType ?? ''} ${l.pickupAddress ?? ''} ${l.deliveryAddress ?? ''} ${l.description ?? ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -795,11 +1046,18 @@ export async function firestoreApiFetch<T>(
         const prices = loadOffers
           .map((o) => Number(o.price))
           .filter((n) => Number.isFinite(n) && n > 0);
+        const statusStr = String(l.status ?? 'open');
+        const hasTrip = statusStr === 'assigned' || statusStr === 'in_transit' || statusStr === 'completed';
         return {
           id: l.id,
+          requestCode: resolveEntityCode(l.requestCode, 'TLP', l.id),
+          tripCode: hasTrip ? resolveEntityCode(l.tripCode, 'TRP', l.id) : (l.tripCode ? String(l.tripCode) : null),
           customerId: String(l.customerId ?? ''),
           assignedCarrierId: l.assignedCarrierId ? String(l.assignedCarrierId) : null,
+          acceptedBidId: (l.acceptedBidId as string | null) ?? null,
           title: String(l.title ?? ''),
+          cargoType: (l.cargoType as string | null) ?? null,
+          targetDate: (l.targetDate as string | null) ?? null,
           description: (l.description as string | null) ?? null,
           vehicleType: String(l.vehicleType ?? 'minibus'),
           pickupAddress: String(l.pickupAddress ?? ''),
@@ -810,7 +1068,7 @@ export async function firestoreApiFetch<T>(
           lengthCm: typeof l.lengthCm === 'number' ? l.lengthCm : null,
           widthCm: typeof l.widthCm === 'number' ? l.widthCm : null,
           heightCm: typeof l.heightCm === 'number' ? l.heightCm : null,
-          status: String(l.status ?? 'open'),
+          status: statusStr,
           customerName: String(l.customerName ?? 'Müşteri'),
           carrierName: (l.assignedCarrierName as string | null) ?? null,
           carrierCompany: null,
@@ -865,13 +1123,17 @@ export async function firestoreApiFetch<T>(
     };
 
     const ref = doc(collection(db, 'load_requests'));
+    const requestCode = generateEntityCode('TLP', ref.id);
     try {
       await setDoc(
         ref,
         omitUndefined({
+          requestCode,
           customerId: uid,
           customerName,
           title,
+          cargoType: cleanString(body.cargoType, 80),
+          targetDate: cleanString(body.targetDate, 40),
           description: cleanString(body.description, 2000),
           weightKg,
           lengthCm: toOptionalPositive(body.lengthCm),
@@ -888,25 +1150,25 @@ export async function firestoreApiFetch<T>(
         })
       );
 
-      // Notify ONLY carriers (tasiyici) and drivers (surucu) — never other customers (musteri)
+      // Notify ONLY carriers (tasiyici) and drivers (surucu/driver) — never other customers (musteri)
       try {
         const recipientsSnap = await getDocs(
           query(
             collection(db, 'public_profiles'),
-            where('role', 'in', ['tasiyici', 'surucu']),
+            where('role', 'in', ['tasiyici', 'surucu', 'driver']),
             limit(100)
           )
         );
         const targetIds = recipientsSnap.docs
           .filter((d) => {
             const targetRole = String(d.data().role ?? '');
-            return d.id !== uid && (targetRole === 'tasiyici' || targetRole === 'surucu');
+            return d.id !== uid && (targetRole === 'tasiyici' || isDriverRole(targetRole));
           })
           .map((d) => d.id);
 
         if (targetIds.length > 0) {
           const notifBatch = writeBatch(db);
-          const notifBody = `${title} (${pickupAddress} → ${deliveryAddress})`.slice(0, 1000);
+          const notifBody = `[${requestCode}] ${title} (${pickupAddress} → ${deliveryAddress})`.slice(0, 1000);
           for (const targetUid of targetIds) {
             const notifRef = doc(collection(db, 'users', targetUid, 'notifications'));
             notifBatch.set(notifRef, {
@@ -926,7 +1188,7 @@ export async function firestoreApiFetch<T>(
         console.warn('New load carrier/driver notification dispatch skipped:', notifyErr);
       }
 
-      return { id: ref.id } as unknown as T;
+      return { id: ref.id, requestCode } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `load_requests/${ref.id}`, auth);
     }
@@ -953,6 +1215,7 @@ export async function firestoreApiFetch<T>(
       throw new Error('Sadece kendi oluşturduğunuz yük taleplerini görüntüleyebilirsiniz.');
     }
 
+    const cleanPhoneNorm = normalizePhoneE164(user.phoneNumber ?? (profile?.phone as string | null) ?? null);
     const isParticipant =
       isAdmin ||
       String(l.customerId ?? '') === uid ||
@@ -961,32 +1224,112 @@ export async function firestoreApiFetch<T>(
       Boolean(
         user.email &&
           String(l.assignedDriverEmail ?? '').toLowerCase() === user.email.toLowerCase()
-      );
+      ) ||
+      Boolean(cleanPhoneNorm && String(l.assignedDriverPhoneNormalized ?? '') === cleanPhoneNorm);
 
-    const [offersAll, profilesMap, liveLocs] = await Promise.all([
+    const [offersAll, profilesMap, liveLocs, rankSnap] = await Promise.all([
       fetchAccessibleOffers(uid, isAdmin),
       fetchPublicProfileMap(),
       fetchAccessibleLiveLocations(uid, isAdmin),
+      getDocs(
+        query(
+          collection(db, 'load_requests', requestId, 'bid_ranks'),
+          where('requestId', '==', requestId),
+          limit(100)
+        )
+      ).catch(() => null),
     ]);
 
-    const loadOffers = offersAll
-      .filter((o) => o.requestId === requestId)
-      .sort((a, b) => Number(a.price ?? 0) - Number(b.price ?? 0))
-      .map((o, idx) => {
-        const p = profilesMap.get(String(o.carrierId ?? ''));
-        return {
+    const sortedOffersRaw = sortBidsReverseAuction(
+      offersAll
+        .filter((o) => o.requestId === requestId)
+        .map((o) => ({
           id: o.id,
-          rank: idx + 1,
-          carrierId: String(o.carrierId ?? ''),
-          carrierName: String(o.carrierName ?? p?.displayName ?? 'Taşıyıcı'),
-          carrierCompany: (p?.companyName as string | null) ?? null,
-          price: Number(o.price ?? 0),
-          counterPrice: null,
-          counterBy: null,
-          message: (o.message as string | null) ?? null,
-          status: String(o.status ?? 'pending'),
-        };
-      });
+          amount: Number(o.price ?? 0),
+          createdAt: toIso(o.createdAt),
+          raw: o,
+        }))
+    );
+
+    const activeBidRanks = sortBidsReverseAuction(
+      (rankSnap?.docs ?? [])
+        .map((d) => {
+          const r = d.data();
+          return {
+            id: d.id,
+            offerId: String(r.offerId ?? d.id),
+            bidderId: String(r.bidderId ?? ''),
+            amount: Number(r.amount ?? 0),
+            status: String(r.status ?? 'pending'),
+            createdAt: toIso(r.createdAt),
+          };
+        })
+        .filter((r) => r.status === 'pending' || r.status === 'accepted')
+    );
+
+    const rankByOfferId = new Map<string, number>();
+    activeBidRanks.forEach((r, idx) => rankByOfferId.set(r.offerId, idx + 1));
+
+    const loadOffers = sortedOffersRaw.map((entry, idx) => {
+      const o = entry.raw;
+      const p = profilesMap.get(String(o.carrierId ?? ''));
+      const rank = rankByOfferId.get(o.id) ?? idx + 1;
+      const rawRole = String(o.bidderRole ?? p?.role ?? 'company');
+      const bidderRole: 'company' | 'driver' = isDriverRole(rawRole) ? 'driver' : 'company';
+      const bidderRating =
+        typeof o.bidderRating === 'number'
+          ? o.bidderRating
+          : typeof p?.rating === 'number'
+          ? p.rating
+          : 4.8;
+      return {
+        id: o.id,
+        rank,
+        isBestPrice: rank === 1 && (o.status === 'pending' || o.status === 'accepted'),
+        carrierId: String(o.carrierId ?? ''),
+        carrierName: String(o.carrierName ?? p?.displayName ?? 'Taşıyıcı'),
+        carrierCompany: (p?.companyName as string | null) ?? null,
+        bidderRole,
+        bidderRating,
+        estimatedDelivery: (o.estimatedDelivery as string | null) ?? null,
+        vehiclePlate: (o.vehiclePlate as string | null) ?? null,
+        vehicleBrandModel: (o.vehicleBrandModel as string | null) ?? null,
+        price: Number(o.price ?? 0),
+        counterPrice: null,
+        counterBy: null,
+        message: (o.message as string | null) ?? null,
+        status: String(o.status ?? 'pending'),
+        createdAt: entry.createdAt,
+      };
+    });
+
+    const myRankIdx = activeBidRanks.findIndex((r) => r.bidderId === uid);
+    const myOwnOffer = loadOffers.find((o) => o.carrierId === uid && o.status === 'pending') ?? null;
+    const myStanding =
+      myRankIdx >= 0 || myOwnOffer
+        ? {
+            rank: myRankIdx >= 0 ? myRankIdx + 1 : myOwnOffer?.rank ?? null,
+            totalBids: activeBidRanks.length > 0 ? activeBidRanks.length : loadOffers.length,
+            leaderAmount:
+              activeBidRanks.length > 0
+                ? activeBidRanks[0].amount
+                : loadOffers.length > 0
+                ? loadOffers[0].price
+                : null,
+            myOfferId: myOwnOffer?.id ?? (myRankIdx >= 0 ? activeBidRanks[myRankIdx].offerId : null),
+            myPrice: myOwnOffer?.price ?? (myRankIdx >= 0 ? activeBidRanks[myRankIdx].amount : null),
+            myEstimatedDelivery: myOwnOffer?.estimatedDelivery ?? null,
+            myMessage: myOwnOffer?.message ?? null,
+          }
+        : {
+            rank: null,
+            totalBids: activeBidRanks.length > 0 ? activeBidRanks.length : loadOffers.length,
+            leaderAmount: activeBidRanks.length > 0 ? activeBidRanks[0].amount : null,
+            myOfferId: null,
+            myPrice: null,
+            myEstimatedDelivery: null,
+            myMessage: null,
+          };
 
     let messages: Array<{
       id: string;
@@ -1023,39 +1366,114 @@ export async function firestoreApiFetch<T>(
       messages = [];
     }
 
+    const requestCode = resolveEntityCode(l.requestCode, 'TLP', loadSnap.id);
+    const statusStr = String(l.status ?? 'open');
+    const hasTrip = statusStr === 'assigned' || statusStr === 'in_transit' || statusStr === 'completed';
+    let resolvedTripCode: string | null = hasTrip
+      ? resolveEntityCode(l.tripCode, 'TRP', loadSnap.id)
+      : (l.tripCode ? String(l.tripCode) : null);
+
     let assignment: {
+      assignmentCode: string | null;
+      status: string | null;
+      assignedAt: string | null;
+      tripCode: string | null;
+      requestCode: string;
+      vehicleCode: string | null;
       vehiclePlate: string | null;
       vehicleModel: string | null;
+      driverCode: string | null;
       driverName: string | null;
       driverPhone: string | null;
       notes: string | null;
     } | null = null;
+    let trip: {
+      id: string;
+      tripId: string;
+      assignmentId: string;
+      origin: string;
+      destination: string;
+      cargoDetails: string;
+      status: string;
+    } | null = null;
     if (isParticipant) {
       try {
-        const aSnap = await getDoc(doc(db, 'assignments', requestId));
+        const [aSnap, tSnap] = await Promise.all([
+          getDoc(doc(db, 'assignments', requestId)),
+          getDoc(doc(db, 'trips', requestId)).catch(() => null),
+        ]);
+        if (tSnap?.exists()) {
+          const td = tSnap.data();
+          const tripC = resolveEntityCode(td.trip_id ?? l.tripCode, 'TRP', requestId);
+          resolvedTripCode = tripC;
+          trip = {
+            id: tSnap.id,
+            tripId: tripC,
+            assignmentId: String(td.assignment_id ?? requestId),
+            origin: String(td.origin ?? l.pickupAddress ?? ''),
+            destination: String(td.destination ?? l.deliveryAddress ?? ''),
+            cargoDetails: String(td.cargo_details ?? ''),
+            status: String(td.status ?? 'bekliyor'),
+          };
+        }
         if (aSnap.exists()) {
           const a = aSnap.data();
+          const tripC = resolveEntityCode(a.tripCode ?? trip?.tripId ?? l.tripCode, 'TRP', requestId);
+          resolvedTripCode = tripC;
           assignment = {
+            assignmentCode: resolveEntityCode(a.assignment_id, 'ASN', aSnap.id),
+            status: toAssignmentBridgeStatus(a.status as string | undefined),
+            assignedAt: toIsoOrNull(a.assigned_at ?? a.createdAt),
+            tripCode: tripC,
+            requestCode: resolveEntityCode(a.requestCode ?? requestCode, 'TLP', requestId),
+            vehicleCode: a.vehicleId
+              ? resolveEntityCode(a.vehicleCode ?? a.vehicle_id ?? l.assignedVehicleCode, 'VEH', String(a.vehicleId))
+              : (l.assignedVehicleCode as string | null) ?? null,
             vehiclePlate: (a.vehiclePlate as string | null) ?? (l.assignedVehiclePlate as string | null) ?? null,
             vehicleModel: (a.vehicleBrandModel as string | null) ?? (l.assignedVehicleBrandModel as string | null) ?? null,
+            driverCode: a.driverId
+              ? resolveEntityCode(a.driverCode ?? a.driver_id ?? l.assignedDriverCode, 'DRV', String(a.driverId))
+              : (l.assignedDriverCode as string | null) ?? null,
             driverName: (a.driverName as string | null) ?? (l.assignedDriverName as string | null) ?? null,
             driverPhone: (a.driverPhone as string | null) ?? null,
             notes: (a.notes as string | null) ?? null,
           };
-        } else if (l.assignedVehiclePlate || l.assignedDriverName) {
+        } else if (hasTrip || l.assignedVehiclePlate || l.assignedDriverName) {
           assignment = {
+            assignmentCode: resolveEntityCode(null, 'ASN', requestId),
+            status: toAssignmentBridgeStatus(statusStr),
+            assignedAt: toIsoOrNull(l.updatedAt ?? l.createdAt),
+            tripCode: resolvedTripCode,
+            requestCode,
+            vehicleCode: l.assignedVehicleId
+              ? resolveEntityCode(l.assignedVehicleCode, 'VEH', String(l.assignedVehicleId))
+              : null,
             vehiclePlate: (l.assignedVehiclePlate as string | null) ?? null,
             vehicleModel: (l.assignedVehicleBrandModel as string | null) ?? null,
+            driverCode: l.assignedDriverId
+              ? resolveEntityCode(l.assignedDriverCode, 'DRV', String(l.assignedDriverId))
+              : null,
             driverName: (l.assignedDriverName as string | null) ?? null,
             driverPhone: null,
             notes: null,
           };
         }
       } catch {
-        if (l.assignedVehiclePlate || l.assignedDriverName) {
+        if (hasTrip || l.assignedVehiclePlate || l.assignedDriverName) {
           assignment = {
+            assignmentCode: resolveEntityCode(null, 'ASN', requestId),
+            status: toAssignmentBridgeStatus(statusStr),
+            assignedAt: toIsoOrNull(l.updatedAt ?? l.createdAt),
+            tripCode: resolvedTripCode,
+            requestCode,
+            vehicleCode: l.assignedVehicleId
+              ? resolveEntityCode(l.assignedVehicleCode, 'VEH', String(l.assignedVehicleId))
+              : null,
             vehiclePlate: (l.assignedVehiclePlate as string | null) ?? null,
             vehicleModel: (l.assignedVehicleBrandModel as string | null) ?? null,
+            driverCode: l.assignedDriverId
+              ? resolveEntityCode(l.assignedDriverCode, 'DRV', String(l.assignedDriverId))
+              : null,
             driverName: (l.assignedDriverName as string | null) ?? null,
             driverPhone: null,
             notes: null,
@@ -1075,9 +1493,14 @@ export async function firestoreApiFetch<T>(
     return {
       load: {
         id: loadSnap.id,
+        requestCode,
+        tripCode: resolvedTripCode,
         customerId: String(l.customerId ?? ''),
         assignedCarrierId: l.assignedCarrierId ? String(l.assignedCarrierId) : null,
+        acceptedBidId: (l.acceptedBidId as string | null) ?? null,
         title: String(l.title ?? ''),
+        cargoType: (l.cargoType as string | null) ?? null,
+        targetDate: (l.targetDate as string | null) ?? null,
         description: (l.description as string | null) ?? null,
         vehicleType: String(l.vehicleType ?? 'minibus'),
         pickupAddress: String(l.pickupAddress ?? ''),
@@ -1088,18 +1511,24 @@ export async function firestoreApiFetch<T>(
         lengthCm: typeof l.lengthCm === 'number' ? l.lengthCm : null,
         widthCm: typeof l.widthCm === 'number' ? l.widthCm : null,
         heightCm: typeof l.heightCm === 'number' ? l.heightCm : null,
-        status: String(l.status ?? 'open'),
+        status: statusStr,
         customerName: String(l.customerName ?? 'Müşteri'),
         carrierName: (l.assignedCarrierName as string | null) ?? null,
         carrierCompany: l.assignedCarrierId
           ? ((profilesMap.get(String(l.assignedCarrierId))?.companyName as string | null) ?? null)
           : null,
         carrierPhone: null,
-        offerCount: loadOffers.length,
-        lowestOffer: prices.length > 0 ? Math.min(...prices) : null,
+        offerCount: activeBidRanks.length > 0 ? activeBidRanks.length : loadOffers.length,
+        lowestOffer:
+          activeBidRanks.length > 0
+            ? activeBidRanks[0].amount
+            : prices.length > 0
+            ? Math.min(...prices)
+            : null,
         createdAt: toIso(l.createdAt),
       },
       offers: loadOffers,
+      myStanding,
       messages,
       liveLocation: loc
         ? {
@@ -1110,6 +1539,7 @@ export async function firestoreApiFetch<T>(
           }
         : null,
       assignment,
+      trip,
     } as unknown as T;
   }
 
@@ -1131,8 +1561,19 @@ export async function firestoreApiFetch<T>(
     ]);
     if (!loadSnap.exists()) throw new Error('İlan bulunamadı.');
     const load = loadSnap.data();
-    if (!isAdmin && profile?.role === 'musteri') {
+    const roleProfile = {
+      role: (profile?.role as string | undefined) ?? null,
+      companyId: (profile?.companyId as string | null) ?? null,
+      linkedDriverId: (profile?.linkedDriverId as string | null) ?? null,
+    };
+    if (!isAdmin && isCustomerRole(roleProfile.role)) {
       throw new Error('Müşteri hesapları yük ilanlarına teklif veremez.');
+    }
+    if (!isAdmin && isCompanyDriverProfile(roleProfile)) {
+      throw new Error('Lojistik şirketine bağlı sürücüler yük ilanlarına teklif veremez.');
+    }
+    if (!isAdmin && !canPlaceBidProfile(roleProfile)) {
+      throw new Error('Bu hesap türü teklif verme yetkisine sahip değil.');
     }
     if (String(load.customerId ?? '') === uid) {
       throw new Error('Kendi ilanınıza teklif veremezsiniz.');
@@ -1145,6 +1586,9 @@ export async function firestoreApiFetch<T>(
       cleanString(profile?.fullName, 120) ||
       cleanString(user.displayName, 120) ||
       'Taşıyıcı';
+    const bidderRole: 'company' | 'driver' = isCompanyRole(roleProfile.role) ? 'company' : 'driver';
+    const bidderRating = typeof profile?.rating === 'number' ? profile.rating : 4.8;
+    const estimatedDelivery = cleanString(body.estimatedDelivery, 80);
 
     let vehicleId = cleanString(body.vehicleId, 128);
     let vehiclePlate = cleanString(body.vehiclePlate, 30);
@@ -1184,7 +1628,28 @@ export async function firestoreApiFetch<T>(
         updatedAt: serverTimestamp(),
       };
       if (cleanMsg !== undefined) updatePayload.message = cleanMsg;
+      if (estimatedDelivery !== undefined) updatePayload.estimatedDelivery = estimatedDelivery;
       batch.update(pendingDoc.ref, updatePayload);
+
+      const rankRef = doc(db, 'load_requests', requestId, 'bid_ranks', offerId);
+      const existingRank = await getDoc(rankRef).catch(() => null);
+      if (existingRank?.exists()) {
+        batch.update(rankRef, {
+          amount: price,
+          status: 'pending',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(rankRef, {
+          offerId,
+          requestId,
+          bidderId: uid,
+          amount: price,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
     } else {
       const newRef = doc(collection(db, 'offers'));
       offerId = newRef.id;
@@ -1195,6 +1660,9 @@ export async function firestoreApiFetch<T>(
           customerId: String(load.customerId),
           carrierId: uid,
           carrierName,
+          bidderRole,
+          bidderRating,
+          estimatedDelivery,
           vehicleId,
           vehiclePlate,
           vehicleBrandModel,
@@ -1205,6 +1673,15 @@ export async function firestoreApiFetch<T>(
           updatedAt: serverTimestamp(),
         })
       );
+      batch.set(doc(db, 'load_requests', requestId, 'bid_ranks', offerId), {
+        offerId,
+        requestId,
+        bidderId: uid,
+        amount: price,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     }
 
     try {
@@ -1365,18 +1842,67 @@ export async function firestoreApiFetch<T>(
 
     batch.update(loadRef, loadUpdates);
 
-    // Sync assignment status if assignment exists
+    const isAdmin = await checkIsAdmin(uid);
+    const bridgeStatus =
+      nextStatus === 'completed'
+        ? 'tamamlandı'
+        : nextStatus === 'in_transit'
+        ? 'aktif'
+        : 'bekliyor';
+    const tripStatus =
+      nextStatus === 'completed'
+        ? 'tamamlandı'
+        : nextStatus === 'in_transit'
+        ? 'aktif'
+        : nextStatus === 'cancelled'
+        ? 'iptal'
+        : 'bekliyor';
+
+    // Sync assignment & trip status if docs exist
     try {
       const assignRef = doc(db, 'assignments', requestId);
       const assignSnap = await getDoc(assignRef);
       if (assignSnap.exists() && (nextStatus === 'in_transit' || nextStatus === 'completed')) {
         batch.update(assignRef, {
-          status: nextStatus,
+          status: bridgeStatus,
           updatedAt: serverTimestamp(),
         });
       }
     } catch {
       // ignore if user has no assignment access
+    }
+
+    try {
+      const tripRef = doc(db, 'trips', requestId);
+      const tripSnap = await getDoc(tripRef);
+      if (tripSnap.exists()) {
+        batch.update(tripRef, {
+          status: tripStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // ignore if user has no trip access
+    }
+
+    // Sync vehicle status (boşta / seferde) when carrier or admin updates shipment status
+    if (
+      load.assignedVehicleId &&
+      (load.assignedCarrierId === uid || isAdmin) &&
+      (nextStatus === 'in_transit' || nextStatus === 'completed' || nextStatus === 'cancelled')
+    ) {
+      try {
+        const vehRef = doc(db, 'vehicles', String(load.assignedVehicleId));
+        const vehSnap = await getDoc(vehRef);
+        if (vehSnap.exists()) {
+          batch.update(vehRef, {
+            status: nextStatus === 'in_transit' ? 'seferde' : 'boşta',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // non-fatal
+      }
     }
 
     try {
@@ -1407,56 +1933,179 @@ export async function firestoreApiFetch<T>(
       fetchPublicProfileMap(),
     ]);
     const loadMap = new Map(loads.map((l) => [l.id, l]));
-    const incoming = offers
-      .filter((o) => isAdmin || o.customerId === uid)
-      .sort((a, b) => toIso(b.createdAt).localeCompare(toIso(a.createdAt)))
+    const filtered = offers.filter((o) => isAdmin || o.customerId === uid);
+
+    // Group offers per load and compute reverse-auction ranking (price ASC, createdAt ASC)
+    const grouped = new Map<string, typeof filtered>();
+    for (const o of filtered) {
+      const rid = String(o.requestId ?? '');
+      const list = grouped.get(rid) ?? [];
+      list.push(o);
+      grouped.set(rid, list);
+    }
+
+    const rankInfoMap = new Map<string, { rank: number; totalForLoad: number }>();
+    for (const [, list] of grouped) {
+      const sorted = sortBidsReverseAuction(
+        list
+          .filter((o) => o.status !== 'withdrawn')
+          .map((o) => ({
+            id: o.id,
+            amount: Number(o.price ?? 0),
+            createdAt: toIso(o.createdAt),
+            status: String(o.status ?? 'pending'),
+          }))
+      );
+      sorted.forEach((item, idx) => {
+        rankInfoMap.set(item.id, { rank: idx + 1, totalForLoad: sorted.length });
+      });
+    }
+
+    const incoming = filtered
       .map((o) => {
-        const load = loadMap.get(String(o.requestId));
+        const rid = String(o.requestId ?? '');
+        const load = loadMap.get(rid);
         const p = profiles.get(String(o.carrierId ?? ''));
+        const rInfo = rankInfoMap.get(o.id) ?? { rank: 99, totalForLoad: 1 };
+        const rawRole = String(o.bidderRole ?? p?.role ?? 'company');
+        const bidderRole = isDriverRole(rawRole) ? 'driver' : 'company';
+        const bidderRating =
+          typeof o.bidderRating === 'number'
+            ? o.bidderRating
+            : typeof p?.rating === 'number'
+            ? p.rating
+            : 4.8;
         return {
           id: o.id,
-          requestId: String(o.requestId ?? ''),
+          requestId: rid,
+          requestCode: resolveEntityCode(load?.requestCode, 'TLP', rid),
           loadTitle: String(load?.title ?? 'Yük İlanı'),
+          loadStatus: String(load?.status ?? 'open'),
+          pickupAddress: String(load?.pickupAddress ?? '-'),
+          deliveryAddress: String(load?.deliveryAddress ?? '-'),
+          targetDate: (load?.targetDate as string | null) ?? null,
           carrierId: String(o.carrierId ?? ''),
           carrierName: String(o.carrierName ?? p?.displayName ?? 'Taşıyıcı'),
           carrierCompany: (p?.companyName as string | null) ?? null,
+          bidderRole,
+          bidderRating,
+          estimatedDelivery: (o.estimatedDelivery as string | null) ?? null,
+          vehiclePlate: (o.vehiclePlate as string | null) ?? null,
+          vehicleBrandModel: (o.vehicleBrandModel as string | null) ?? null,
+          rank: rInfo.rank,
+          totalForLoad: rInfo.totalForLoad,
+          isBestPrice: rInfo.rank === 1 && (o.status === 'pending' || o.status === 'accepted'),
           price: Number(o.price ?? 0),
           counterPrice: null,
           counterBy: null,
           message: (o.message as string | null) ?? null,
           status: String(o.status ?? 'pending'),
+          createdAt: toIso(o.createdAt),
         };
+      })
+      .sort((a, b) => {
+        if (a.requestId !== b.requestId) return a.requestId.localeCompare(b.requestId);
+        if (a.price !== b.price) return a.price - b.price;
+        return a.createdAt.localeCompare(b.createdAt);
       });
     return incoming as unknown as T;
   }
 
   if (pathname === '/api/offers/mine' && method === 'GET') {
-    const { user } = await requireSignedIn();
+    const { db, user } = await requireSignedIn();
     const uid = user.uid;
-    const isAdmin = await checkIsAdmin(uid);
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+    const isCompanyDriver =
+      !isAdmin &&
+      isCompanyDriverProfile({
+        role: (profile?.role as string | undefined) ?? null,
+        companyId: (profile?.companyId as string | null) ?? null,
+        linkedDriverId: (profile?.linkedDriverId as string | null) ?? null,
+      });
+    if (isCompanyDriver) {
+      return [] as unknown as T;
+    }
     const [offers, loads] = await Promise.all([
       fetchAccessibleOffers(uid, isAdmin),
       fetchUserLoads(uid, user.email, isAdmin),
     ]);
     const loadMap = new Map(loads.map((l) => [l.id, l]));
-    const mine = offers
+    const myOffers = offers
       .filter((o) => o.carrierId === uid)
-      .sort((a, b) => toIso(b.createdAt).localeCompare(toIso(a.createdAt)))
-      .map((o) => {
-        const load = loadMap.get(String(o.requestId));
-        return {
-          id: o.id,
-          requestId: String(o.requestId ?? ''),
-          loadTitle: String(load?.title ?? 'Yük İlanı'),
-          pickupAddress: String(load?.pickupAddress ?? '-'),
-          deliveryAddress: String(load?.deliveryAddress ?? '-'),
-          price: Number(o.price ?? 0),
-          counterPrice: null,
-          counterBy: null,
-          message: (o.message as string | null) ?? null,
-          status: String(o.status ?? 'pending'),
-        };
-      });
+      .sort((a, b) => toIso(b.createdAt).localeCompare(toIso(a.createdAt)));
+
+    // Fetch privacy-safe bid_ranks for each unique load ID to calculate exact live auction rank
+    const uniqueRequestIds = Array.from(
+      new Set(myOffers.map((o) => String(o.requestId ?? '')).filter(Boolean))
+    ).slice(0, 30);
+
+    interface BidRankRow {
+      id: string;
+      offerId: string;
+      bidderId: string;
+      amount: number;
+      status: string;
+      createdAt: string;
+    }
+
+    const rankEntries: Array<[string, BidRankRow[]]> = await Promise.all(
+      uniqueRequestIds.map(async (rid): Promise<[string, BidRankRow[]]> => {
+        try {
+          const snap = await getDocs(
+            query(
+              collection(db, 'load_requests', rid, 'bid_ranks'),
+              where('requestId', '==', rid),
+              limit(100)
+            )
+          );
+          const sorted = sortBidsReverseAuction(
+            snap.docs
+              .map((d) => {
+                const r = d.data();
+                return {
+                  id: d.id,
+                  offerId: String(r.offerId ?? d.id),
+                  bidderId: String(r.bidderId ?? ''),
+                  amount: Number(r.amount ?? 0),
+                  status: String(r.status ?? 'pending'),
+                  createdAt: toIso(r.createdAt),
+                };
+              })
+              .filter((r) => r.status === 'pending' || r.status === 'accepted')
+          );
+          return [rid, sorted];
+        } catch {
+          return [rid, []];
+        }
+      })
+    );
+    const ranksByRequest = new Map<string, BidRankRow[]>(rankEntries);
+
+    const mine = myOffers.map((o) => {
+      const rid = String(o.requestId ?? '');
+      const load = loadMap.get(rid);
+      const board = ranksByRequest.get(rid) ?? [];
+      const myIdx = board.findIndex((r) => r.offerId === o.id || r.bidderId === uid);
+      return {
+        id: o.id,
+        requestId: rid,
+        requestCode: resolveEntityCode(load?.requestCode, 'TLP', rid),
+        loadTitle: String(load?.title ?? 'Yük İlanı'),
+        loadStatus: String(load?.status ?? 'open'),
+        pickupAddress: String(load?.pickupAddress ?? '-'),
+        deliveryAddress: String(load?.deliveryAddress ?? '-'),
+        estimatedDelivery: (o.estimatedDelivery as string | null) ?? null,
+        rank: myIdx >= 0 ? myIdx + 1 : null,
+        totalBids: board.length,
+        leaderAmount: board.length > 0 ? board[0].amount : null,
+        price: Number(o.price ?? 0),
+        counterPrice: null,
+        counterBy: null,
+        message: (o.message as string | null) ?? null,
+        status: String(o.status ?? 'pending'),
+        createdAt: toIso(o.createdAt),
+      };
+    });
     return mine as unknown as T;
   }
 
@@ -1467,7 +2116,19 @@ export async function firestoreApiFetch<T>(
     const uid = user.uid;
     const counterPrice = Number(body.counterPrice);
     if (!Number.isFinite(counterPrice) || counterPrice <= 0) {
-      throw new Error('Geçerli bir karşı teklif tutarı girin.');
+      throw new Error('Geçerli bir teklif tutarı girin.');
+    }
+
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+    const isCompanyDriver =
+      !isAdmin &&
+      isCompanyDriverProfile({
+        role: (profile?.role as string | undefined) ?? null,
+        companyId: (profile?.companyId as string | null) ?? null,
+        linkedDriverId: (profile?.linkedDriverId as string | null) ?? null,
+      });
+    if (isCompanyDriver) {
+      throw new Error('Lojistik şirketine bağlı sürücüler teklif veya pazarlık işlemi yapamaz.');
     }
 
     const offerRef = doc(db, 'offers', offerId);
@@ -1476,17 +2137,45 @@ export async function firestoreApiFetch<T>(
     const offer = offerSnap.data();
 
     if (offer.carrierId === uid) {
-      try {
-        await updateDoc(offerRef, {
-          price: counterPrice,
-          message: `Güncel teklif: ${counterPrice.toLocaleString('tr-TR')} TL`,
+      const requestId = String(offer.requestId);
+      const cleanEst = cleanString(body.estimatedDelivery, 80);
+      const cleanNote = cleanString(body.message, 1000);
+      const batch = writeBatch(db);
+      const offerUpdate: Record<string, unknown> = {
+        price: counterPrice,
+        message: cleanNote ?? `Güncel teklif: ${counterPrice.toLocaleString('tr-TR')} TL`,
+        status: 'pending',
+        updatedAt: serverTimestamp(),
+      };
+      if (cleanEst !== undefined) offerUpdate.estimatedDelivery = cleanEst;
+      batch.update(offerRef, offerUpdate);
+
+      const rankRef = doc(db, 'load_requests', requestId, 'bid_ranks', offerId);
+      const rankSnap = await getDoc(rankRef).catch(() => null);
+      if (rankSnap?.exists()) {
+        batch.update(rankRef, {
+          amount: counterPrice,
           status: 'pending',
           updatedAt: serverTimestamp(),
         });
+      } else {
+        batch.set(rankRef, {
+          offerId,
+          requestId,
+          bidderId: uid,
+          amount: counterPrice,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      try {
+        await batch.commit();
         await pushNotification(
           String(offer.customerId),
           uid,
-          'Karşı Teklif Geldi',
+          'Teklif Yenilendi',
           `${offer.carrierName} teklifini ${counterPrice.toLocaleString('tr-TR')} TL olarak güncelledi.`,
           '/gelen-teklifler'
         );
@@ -1537,17 +2226,40 @@ export async function firestoreApiFetch<T>(
       throw new Error('Geçersiz teklif durumu.');
     }
 
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+    const isCompanyDriver =
+      !isAdmin &&
+      isCompanyDriverProfile({
+        role: (profile?.role as string | undefined) ?? null,
+        companyId: (profile?.companyId as string | null) ?? null,
+        linkedDriverId: (profile?.linkedDriverId as string | null) ?? null,
+      });
+    if (isCompanyDriver) {
+      throw new Error('Lojistik şirketine bağlı sürücüler teklif işlemi yapamaz.');
+    }
+
     const offerRef = doc(db, 'offers', offerId);
     const offerSnap = await getDoc(offerRef);
     if (!offerSnap.exists()) throw new Error('Teklif bulunamadı.');
     const offer = offerSnap.data();
 
     if (newStatus !== 'accepted') {
-      try {
-        await updateDoc(offerRef, {
+      const requestId = String(offer.requestId);
+      const batch = writeBatch(db);
+      batch.update(offerRef, {
+        status: newStatus,
+        updatedAt: serverTimestamp(),
+      });
+      const rankRef = doc(db, 'load_requests', requestId, 'bid_ranks', offerId);
+      const rankSnap = await getDoc(rankRef).catch(() => null);
+      if (rankSnap?.exists()) {
+        batch.update(rankRef, {
           status: newStatus,
           updatedAt: serverTimestamp(),
         });
+      }
+      try {
+        await batch.commit();
         return { ok: true } as unknown as T;
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `offers/${offerId}`, auth);
@@ -1560,14 +2272,23 @@ export async function firestoreApiFetch<T>(
     if (!loadSnap.exists()) throw new Error('İlan bulunamadı.');
     const load = loadSnap.data();
 
-    const relatedOffersSnap = await getDocs(
-      query(
-        collection(db, 'offers'),
-        where('requestId', '==', requestId),
-        where('customerId', '==', uid)
-      )
-    );
-    const existingContractSnap = await getDoc(doc(db, 'contracts', requestId)).catch(() => null);
+    const [relatedOffersSnap, existingContractSnap, relatedRanksSnap] = await Promise.all([
+      getDocs(
+        query(
+          collection(db, 'offers'),
+          where('requestId', '==', requestId),
+          where('customerId', '==', uid)
+        )
+      ),
+      getDoc(doc(db, 'contracts', requestId)).catch(() => null),
+      getDocs(
+        query(
+          collection(db, 'load_requests', requestId, 'bid_ranks'),
+          where('requestId', '==', requestId),
+          limit(100)
+        )
+      ).catch(() => null),
+    ]);
 
     const batch = writeBatch(db);
     for (const d of relatedOffersSnap.docs) {
@@ -1577,42 +2298,107 @@ export async function firestoreApiFetch<T>(
         batch.update(d.ref, { status: 'rejected', updatedAt: serverTimestamp() });
       }
     }
+    if (relatedRanksSnap) {
+      for (const rd of relatedRanksSnap.docs) {
+        if (rd.id === offerId) {
+          batch.update(rd.ref, { status: 'accepted', updatedAt: serverTimestamp() });
+        } else if (rd.data().status === 'pending') {
+          batch.update(rd.ref, { status: 'rejected', updatedAt: serverTimestamp() });
+        }
+      }
+    }
+
+    const requestCode = resolveEntityCode(load.requestCode, 'TLP', requestId);
+    const tripCode = resolveEntityCode(load.tripCode, 'TRP', requestId);
+    const assignedVehicleCode = offer.vehicleId
+      ? resolveEntityCode(undefined, 'VEH', String(offer.vehicleId))
+      : undefined;
+    const isIndependentWinner = isDriverRole(offer.bidderRole as string | undefined);
 
     const loadUpdate: Record<string, unknown> = {
       status: 'assigned',
+      acceptedBidId: offerId,
+      tripCode,
       assignedCarrierId: String(offer.carrierId),
       assignedCarrierName: String(offer.carrierName ?? 'Taşıyıcı'),
       updatedAt: serverTimestamp(),
     };
-    if (offer.vehicleId) loadUpdate.assignedVehicleId = String(offer.vehicleId);
+    if (isIndependentWinner) {
+      loadUpdate.assignedDriverUserId = String(offer.carrierId);
+      loadUpdate.assignedDriverName = String(offer.carrierName ?? 'Sürücü');
+    }
+    if (offer.vehicleId) {
+      loadUpdate.assignedVehicleId = String(offer.vehicleId);
+      loadUpdate.assignedVehicleCode = assignedVehicleCode;
+    }
     if (offer.vehiclePlate) loadUpdate.assignedVehiclePlate = String(offer.vehiclePlate);
     if (offer.vehicleBrandModel) loadUpdate.assignedVehicleBrandModel = String(offer.vehicleBrandModel);
     batch.update(loadRef, loadUpdate);
 
-    if (offer.vehicleId) {
-      batch.set(
-        doc(db, 'assignments', requestId),
-        omitUndefined({
-          requestId,
-          carrierId: String(offer.carrierId),
-          carrierName: cleanString(offer.carrierName, 120),
-          customerId: uid,
-          customerName: cleanString(load.customerName, 120),
-          vehicleId: cleanString(offer.vehicleId, 128),
-          vehiclePlate: cleanString(offer.vehiclePlate, 30),
-          vehicleBrandModel: cleanString(offer.vehicleBrandModel, 100),
-          loadTitle: cleanString(load.title, 200),
-          pickupAddress: cleanString(load.pickupAddress, 300),
-          deliveryAddress: cleanString(load.deliveryAddress, 300),
-          weightKg: typeof load.weightKg === 'number' ? load.weightKg : undefined,
-          vehicleType: cleanString(load.vehicleType, 50),
-          status: 'auto_assigned',
-          autoAssigned: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
-    }
+    // Create bridge assignment record (assignments) and dedicated trip record (trips) upon tender award
+    const assignmentCode = generateEntityCode('ASN', requestId);
+    const originText = cleanString(load.pickupAddress, 300) ?? 'Alış Noktası';
+    const destinationText = cleanString(load.deliveryAddress, 300) ?? 'Teslim Noktası';
+    const cargoDetailsText = buildCargoDetails({
+      requestCode,
+      title: cleanString(load.title, 200),
+      vehicleType: cleanString(load.vehicleType, 50),
+      weightKg: typeof load.weightKg === 'number' ? load.weightKg : null,
+      description: cleanString(load.description, 500),
+    });
+
+    batch.set(
+      doc(db, 'assignments', requestId),
+      omitUndefined({
+        assignment_id: assignmentCode,
+        vehicle_id: assignedVehicleCode ?? cleanString(offer.vehicleId, 128),
+        driver_id: isIndependentWinner ? String(offer.carrierId) : undefined,
+        driverUserId: isIndependentWinner ? String(offer.carrierId) : undefined,
+        driverName: isIndependentWinner ? cleanString(offer.carrierName, 120) : undefined,
+        assigned_at: serverTimestamp(),
+        tripCode,
+        requestCode,
+        requestId,
+        carrierId: String(offer.carrierId),
+        carrierName: cleanString(offer.carrierName, 120),
+        customerId: uid,
+        customerName: cleanString(load.customerName, 120),
+        vehicleId: cleanString(offer.vehicleId, 128),
+        vehicleCode: assignedVehicleCode,
+        vehiclePlate: cleanString(offer.vehiclePlate, 30),
+        vehicleBrandModel: cleanString(offer.vehicleBrandModel, 100),
+        loadTitle: cleanString(load.title, 200),
+        pickupAddress: originText,
+        deliveryAddress: destinationText,
+        weightKg: typeof load.weightKg === 'number' ? load.weightKg : undefined,
+        vehicleType: cleanString(load.vehicleType, 50),
+        status: 'bekliyor',
+        autoAssigned: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    batch.set(
+      doc(db, 'trips', requestId),
+      omitUndefined({
+        trip_id: tripCode,
+        assignment_id: requestId,
+        requestId,
+        requestCode,
+        carrierId: String(offer.carrierId),
+        customerId: uid,
+        vehicle_id: assignedVehicleCode ?? cleanString(offer.vehicleId, 128),
+        driver_id: isIndependentWinner ? String(offer.carrierId) : undefined,
+        driverUserId: isIndependentWinner ? String(offer.carrierId) : undefined,
+        origin: originText,
+        destination: destinationText,
+        cargo_details: cargoDetailsText,
+        status: 'bekliyor',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
 
     if (!existingContractSnap?.exists()) {
       batch.set(doc(db, 'contracts', requestId), {
@@ -1622,6 +2408,8 @@ export async function firestoreApiFetch<T>(
         carrierId: String(offer.carrierId),
         price: Number(offer.price ?? 0),
         content: buildContractContent({
+          requestCode,
+          tripCode,
           title: String(load.title ?? ''),
           pickup: String(load.pickupAddress ?? ''),
           delivery: String(load.deliveryAddress ?? ''),
@@ -1640,10 +2428,12 @@ export async function firestoreApiFetch<T>(
         String(offer.carrierId),
         uid,
         'Teklifiniz Kabul Edildi!',
-        `${load.title} için sözleşme oluşturuldu.`,
-        '/sozlesmeler'
+        isIndependentWinner
+          ? `[${tripCode}] ${load.title} ihalesini kazandınız! Seferi başlatabilirsiniz.`
+          : `[${tripCode} / ${requestCode}] ${load.title} ihalesini kazandınız. Araç ve sürücü ataması yapabilirsiniz.`,
+        isIndependentWinner ? '/panel' : '/tasiyici'
       );
-      return { ok: true } as unknown as T;
+      return { ok: true, tripCode, requestCode } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `offers/${offerId}`, auth);
     }
@@ -1651,29 +2441,64 @@ export async function firestoreApiFetch<T>(
 
   // ---- CONTRACTS ----
   if (pathname === '/api/contracts' && method === 'GET') {
-    const { user } = await requireSignedIn();
+    const { db, user } = await requireSignedIn();
     const uid = user.uid;
-    const isAdmin = await checkIsAdmin(uid);
-    const [contracts, loads] = await Promise.all([
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+    const isCompanyDriver =
+      !isAdmin &&
+      isCompanyDriverProfile({
+        role: (profile?.role as string | undefined) ?? null,
+        companyId: (profile?.companyId as string | null) ?? null,
+        linkedDriverId: (profile?.linkedDriverId as string | null) ?? null,
+      });
+    if (isCompanyDriver) {
+      throw new Error('Taşıyıcı firmaya bağlı sürücüler onay bekleyen sözleşmeleri görüntüleyemez.');
+    }
+    const [contracts, loads, assignSnap] = await Promise.all([
       fetchAccessibleContracts(uid, isAdmin),
       fetchUserLoads(uid, user.email, isAdmin),
+      isAdmin
+        ? getDocs(collection(db, 'assignments')).catch(() => null)
+        : getDocs(query(collection(db, 'assignments'), where('carrierId', '==', uid))).catch(() => null),
     ]);
     const loadMap = new Map(loads.map((l) => [l.id, l]));
+    const assignByReq = new Map<string, DocumentData>();
+    if (assignSnap) {
+      for (const d of assignSnap.docs) {
+        const ad = d.data();
+        if (ad.requestId) assignByReq.set(String(ad.requestId), ad);
+      }
+    }
     const items = contracts
       .sort((a, b) => toIso(b.createdAt).localeCompare(toIso(a.createdAt)))
-      .map((c) => ({
-        id: c.id,
-        requestId: String(c.requestId ?? ''),
-        loadTitle: String(loadMap.get(String(c.requestId))?.title ?? 'Taşıma Sözleşmesi'),
-        customerId: String(c.customerId ?? ''),
-        carrierId: String(c.carrierId ?? ''),
-        price: Number(c.price ?? 0),
-        content: String(c.content ?? ''),
-        customerApprovedAt: toIsoOrNull(c.customerApprovedAt),
-        carrierApprovedAt: toIsoOrNull(c.carrierApprovedAt),
-        fullySignedAt: toIsoOrNull(c.fullySignedAt),
-        createdAt: toIso(c.createdAt),
-      }));
+      .map((c) => {
+        const reqId = String(c.requestId ?? '');
+        const load = loadMap.get(reqId);
+        const assign = assignByReq.get(reqId);
+        return {
+          id: c.id,
+          requestId: reqId,
+          requestCode: resolveEntityCode(assign?.requestCode ?? load?.requestCode, 'TLP', reqId),
+          tripCode: resolveEntityCode(assign?.tripCode ?? load?.tripCode, 'TRP', reqId),
+          loadTitle: String(load?.title ?? 'Taşıma Sözleşmesi'),
+          customerId: String(c.customerId ?? ''),
+          carrierId: String(c.carrierId ?? ''),
+          price: Number(c.price ?? 0),
+          content: String(c.content ?? ''),
+          driverName:
+            (assign?.driverName as string | null) ??
+            (load?.assignedDriverName as string | null) ??
+            null,
+          vehiclePlate:
+            (assign?.vehiclePlate as string | null) ??
+            (load?.assignedVehiclePlate as string | null) ??
+            null,
+          customerApprovedAt: toIsoOrNull(c.customerApprovedAt),
+          carrierApprovedAt: toIsoOrNull(c.carrierApprovedAt),
+          fullySignedAt: toIsoOrNull(c.fullySignedAt),
+          createdAt: toIso(c.createdAt),
+        };
+      });
     return items as unknown as T;
   }
 
@@ -1682,6 +2507,17 @@ export async function firestoreApiFetch<T>(
     const { auth, db, user } = await requireSignedIn();
     const contractId = decodeURIComponent(contractSignMatch[1]);
     const uid = user.uid;
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+    const isCompanyDriver =
+      !isAdmin &&
+      isCompanyDriverProfile({
+        role: (profile?.role as string | undefined) ?? null,
+        companyId: (profile?.companyId as string | null) ?? null,
+        linkedDriverId: (profile?.linkedDriverId as string | null) ?? null,
+      });
+    if (isCompanyDriver) {
+      throw new Error('Taşıyıcı firmaya bağlı sürücüler sözleşme onaylayamaz.');
+    }
     const contractRef = doc(db, 'contracts', contractId);
     const snap = await getDoc(contractRef);
     if (!snap.exists()) throw new Error('Sözleşme bulunamadı.');
@@ -1716,26 +2552,55 @@ export async function firestoreApiFetch<T>(
     const uid = user.uid;
     try {
       const isAdmin = await checkIsAdmin(uid);
-      const [vehiclesSnap, driversSnap, jobsSnap, assignSnap, liveLocs] = await Promise.all([
+      const [
+        vehiclesSnap,
+        driversSnap,
+        jobsSnap,
+        assignSnap,
+        tripsSnap,
+        liveLocs,
+        contractsSnap,
+        invoicesSnap,
+      ] = await Promise.all([
         getDocs(query(collection(db, 'vehicles'), where('carrierId', '==', uid))),
         getDocs(query(collection(db, 'drivers'), where('carrierId', '==', uid))),
         getDocs(query(collection(db, 'load_requests'), where('assignedCarrierId', '==', uid))),
         getDocs(query(collection(db, 'assignments'), where('carrierId', '==', uid))),
+        getDocs(query(collection(db, 'trips'), where('carrierId', '==', uid))).catch(() => null),
         fetchAccessibleLiveLocations(uid, isAdmin),
+        getDocs(query(collection(db, 'contracts'), where('carrierId', '==', uid))).catch(() => null),
+        getDocs(query(collection(db, 'invoices'), where('carrierId', '==', uid))).catch(() => null),
       ]);
 
+      const jobTitleMap = new Map<string, string>();
+      for (const d of jobsSnap.docs) {
+        jobTitleMap.set(d.id, String(d.data().title ?? 'Taşıma Sözleşmesi'));
+      }
+
       return {
-        vehicles: vehiclesSnap.docs.map((d) => ({
-          id: d.id,
-          plate: String(d.data().plate ?? ''),
-          brandModel: (d.data().brandModel as string | null) ?? null,
-          loadCapacityKg:
-            typeof d.data().loadCapacityKg === 'number' ? d.data().loadCapacityKg : null,
-        })),
+        vehicles: vehiclesSnap.docs.map((d) => {
+          const vd = d.data();
+          const vCode = resolveEntityCode(vd.vehicle_id ?? vd.vehicleCode, 'VEH', d.id);
+          return {
+            id: d.id,
+            vehicleCode: vCode,
+            plate: String(vd.plate_number ?? vd.plate ?? ''),
+            brandModel: (vd.model as string | null) ?? (vd.brandModel as string | null) ?? null,
+            status: toVehicleStatus(vd.status as string | undefined),
+            chassisNo: (vd.chassisNo as string | null) ?? null,
+            trackerDeviceNo: (vd.trackerDeviceNo as string | null) ?? null,
+            loadCapacityKg:
+              typeof vd.loadCapacityKg === 'number' ? vd.loadCapacityKg : null,
+          };
+        }),
         drivers: driversSnap.docs.map((d) => ({
           id: d.id,
+          driverCode: resolveEntityCode(d.data().driverCode, 'DRV', d.id),
           fullName: String(d.data().fullName ?? ''),
           phone: (d.data().phone as string | null) ?? null,
+          phoneNormalized: (d.data().phoneNormalized as string | null) ?? null,
+          pairedDeviceId: (d.data().pairedDeviceId as string | null) ?? null,
+          pairedAt: toIsoOrNull(d.data().pairedAt),
           licenseNo: (d.data().licenseNo as string | null) ?? null,
           driverEmail: (d.data().driverEmail as string | null) ?? null,
           driverUserId: (d.data().driverUserId as string | null) ?? null,
@@ -1744,23 +2609,68 @@ export async function firestoreApiFetch<T>(
         })),
         jobs: jobsSnap.docs.map((d) => ({
           id: d.id,
+          requestCode: resolveEntityCode(d.data().requestCode, 'TLP', d.id),
+          tripCode: resolveEntityCode(d.data().tripCode, 'TRP', d.id),
           title: String(d.data().title ?? ''),
           pickupAddress: String(d.data().pickupAddress ?? ''),
           deliveryAddress: String(d.data().deliveryAddress ?? ''),
+          weightKg: typeof d.data().weightKg === 'number' ? d.data().weightKg : null,
           status: String(d.data().status ?? 'assigned'),
+          assignedDriverId: (d.data().assignedDriverId as string | null) ?? null,
+          assignedDriverUserId: (d.data().assignedDriverUserId as string | null) ?? null,
+          assignedDriverEmail: (d.data().assignedDriverEmail as string | null) ?? null,
+          assignedDriverName: (d.data().assignedDriverName as string | null) ?? null,
         })),
-        assignments: assignSnap.docs.map((d) => ({
-          id: d.id,
-          requestId: String(d.data().requestId ?? ''),
-          vehicleId: (d.data().vehicleId as string | null) ?? null,
-          vehiclePlate: (d.data().vehiclePlate as string | null) ?? null,
-          vehicleBrandModel: (d.data().vehicleBrandModel as string | null) ?? null,
-          driverId: (d.data().driverId as string | null) ?? null,
-          driverUserId: (d.data().driverUserId as string | null) ?? null,
-          driverName: (d.data().driverName as string | null) ?? null,
-          status: (d.data().status as string | null) ?? null,
-          notes: (d.data().notes as string | null) ?? null,
-        })),
+        assignments: assignSnap.docs.map((d) => {
+          const ad = d.data();
+          const reqId = String(ad.requestId ?? d.id);
+          return {
+            id: d.id,
+            assignmentCode: resolveEntityCode(ad.assignment_id, 'ASN', d.id),
+            tripCode: resolveEntityCode(ad.tripCode, 'TRP', reqId),
+            requestCode: resolveEntityCode(ad.requestCode, 'TLP', reqId),
+            requestId: reqId,
+            vehicleId: (ad.vehicleId as string | null) ?? null,
+            vehicleCode: ad.vehicleId
+              ? resolveEntityCode(ad.vehicleCode ?? ad.vehicle_id, 'VEH', String(ad.vehicleId))
+              : null,
+            vehiclePlate: (ad.vehiclePlate as string | null) ?? null,
+            vehicleBrandModel: (ad.vehicleBrandModel as string | null) ?? null,
+            driverId: (ad.driverId as string | null) ?? null,
+            driverCode: ad.driverId
+              ? resolveEntityCode(ad.driverCode ?? ad.driver_id, 'DRV', String(ad.driverId))
+              : null,
+            driverUserId: (ad.driverUserId as string | null) ?? null,
+            driverEmail: (ad.driverEmail as string | null) ?? null,
+            driverName: (ad.driverName as string | null) ?? null,
+            pickupAddress: (ad.pickupAddress as string | null) ?? null,
+            deliveryAddress: (ad.deliveryAddress as string | null) ?? null,
+            weightKg: typeof ad.weightKg === 'number' ? ad.weightKg : null,
+            status: (ad.status as string | null) ?? null,
+            bridgeStatus: toAssignmentBridgeStatus(ad.status as string | undefined),
+            assignedAt: toIsoOrNull(ad.assigned_at ?? ad.createdAt),
+            notes: (ad.notes as string | null) ?? null,
+          };
+        }),
+        trips: (tripsSnap?.docs ?? []).map((d) => {
+          const td = d.data();
+          const reqId = String(td.requestId ?? d.id);
+          return {
+            id: d.id,
+            tripId: resolveEntityCode(td.trip_id, 'TRP', reqId),
+            assignmentId: String(td.assignment_id ?? reqId),
+            requestId: reqId,
+            requestCode: resolveEntityCode(td.requestCode, 'TLP', reqId),
+            vehicleId: (td.vehicle_id as string | null) ?? null,
+            driverId: (td.driver_id as string | null) ?? null,
+            origin: String(td.origin ?? ''),
+            destination: String(td.destination ?? ''),
+            cargoDetails: String(td.cargo_details ?? ''),
+            status: String(td.status ?? 'bekliyor'),
+            createdAt: toIso(td.createdAt),
+            updatedAt: toIso(td.updatedAt),
+          };
+        }),
         liveLocations: liveLocs.map((loc) => ({
           id: loc.id,
           carrierId: String(loc.carrierId ?? ''),
@@ -1772,40 +2682,113 @@ export async function firestoreApiFetch<T>(
           speedKmh: typeof loc.speedKmh === 'number' ? loc.speedKmh : null,
           updatedAt: toIso(loc.updatedAt),
         })),
+        contracts: (contractsSnap?.docs ?? [])
+          .map((d) => {
+            const c = d.data();
+            const reqId = String(c.requestId ?? '');
+            return {
+              id: d.id,
+              requestId: reqId,
+              requestCode: resolveEntityCode(undefined, 'TLP', reqId),
+              loadTitle: jobTitleMap.get(reqId) ?? 'Taşıma Sözleşmesi',
+              price: Number(c.price ?? 0),
+              customerApprovedAt: toIsoOrNull(c.customerApprovedAt),
+              carrierApprovedAt: toIsoOrNull(c.carrierApprovedAt),
+              fullySignedAt: toIsoOrNull(c.fullySignedAt),
+              createdAt: toIso(c.createdAt),
+            };
+          })
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+        invoices: (invoicesSnap?.docs ?? []).map((d) => ({
+          id: d.id,
+          requestId: (d.data().requestId as string | null) ?? null,
+          amount: Number(d.data().amount ?? 0),
+          issuedAt: toIso(d.data().issuedAt ?? d.data().createdAt),
+        })),
       } as unknown as T;
     } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'vehicles|drivers|assignments', auth);
+      handleFirestoreError(err, OperationType.LIST, 'vehicles|drivers|assignments|trips', auth);
     }
   }
 
   if (pathname === '/api/carrier/vehicles' && method === 'POST') {
     const { auth, db, user } = await requireSignedIn();
-    const plate = cleanString(body.plate, 30)?.toUpperCase();
+    const plate = cleanString(body.plate ?? body.plate_number, 30)?.toUpperCase();
     if (!plate || plate.length < 2) throw new Error('Plaka en az 2 karakter olmalıdır.');
     const cap = Number(body.loadCapacityKg);
     const ref = doc(collection(db, 'vehicles'));
+    const vehicleCode = generateEntityCode('VEH', ref.id);
+    const model = cleanString(body.brandModel ?? body.model, 100);
+    const chassisNo = cleanString(body.chassisNo, 64)?.toUpperCase();
+    const trackerDeviceNo = cleanString(body.trackerDeviceNo, 64)?.toUpperCase();
+    const status = toVehicleStatus(body.status as string | undefined);
     try {
       await setDoc(
         ref,
         omitUndefined({
           carrierId: user.uid,
+          vehicle_id: vehicleCode,
+          vehicleCode,
           plate,
-          brandModel: cleanString(body.brandModel, 100),
+          plate_number: plate,
+          model,
+          brandModel: model,
+          status,
+          chassisNo,
+          trackerDeviceNo,
           loadCapacityKg: Number.isFinite(cap) && cap >= 0 ? cap : undefined,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         })
       );
-      return { id: ref.id } as unknown as T;
+      return { id: ref.id, vehicleCode, status } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `vehicles/${ref.id}`, auth);
     }
   }
 
-  const vehicleDeleteMatch = pathname.match(/^\/api\/carrier\/vehicles\/([^/]+)$/);
-  if (vehicleDeleteMatch && method === 'DELETE') {
+  const vehicleItemMatch = pathname.match(/^\/api\/carrier\/vehicles\/([^/]+)$/);
+  if (vehicleItemMatch && method === 'PATCH') {
     const { auth, db } = await requireSignedIn();
-    const id = decodeURIComponent(vehicleDeleteMatch[1]);
+    const id = decodeURIComponent(vehicleItemMatch[1]);
+    const updates: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (body.plate !== undefined || body.plate_number !== undefined) {
+      const nextPlate = cleanString(body.plate ?? body.plate_number, 30)?.toUpperCase();
+      if (!nextPlate || nextPlate.length < 2) throw new Error('Plaka en az 2 karakter olmalıdır.');
+      updates.plate = nextPlate;
+      updates.plate_number = nextPlate;
+    }
+    if (body.brandModel !== undefined || body.model !== undefined) {
+      const nextModel = cleanString(body.brandModel ?? body.model, 100);
+      updates.brandModel = nextModel ?? deleteField();
+      updates.model = nextModel ?? deleteField();
+    }
+    if (body.status !== undefined) {
+      updates.status = toVehicleStatus(body.status as string | undefined);
+    }
+    if (body.chassisNo !== undefined) {
+      updates.chassisNo = cleanString(body.chassisNo, 64)?.toUpperCase() ?? deleteField();
+    }
+    if (body.trackerDeviceNo !== undefined) {
+      updates.trackerDeviceNo = cleanString(body.trackerDeviceNo, 64)?.toUpperCase() ?? deleteField();
+    }
+    if (body.loadCapacityKg !== undefined) {
+      const cap = Number(body.loadCapacityKg);
+      updates.loadCapacityKg = Number.isFinite(cap) && cap >= 0 ? cap : deleteField();
+    }
+    try {
+      await updateDoc(doc(db, 'vehicles', id), updates);
+      return { ok: true } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `vehicles/${id}`, auth);
+    }
+  }
+
+  if (vehicleItemMatch && method === 'DELETE') {
+    const { auth, db } = await requireSignedIn();
+    const id = decodeURIComponent(vehicleItemMatch[1]);
     try {
       await deleteDoc(doc(db, 'vehicles', id));
       return { ok: true } as unknown as T;
@@ -1821,24 +2804,29 @@ export async function firestoreApiFetch<T>(
     const rawPhoto = typeof body.licensePhotoUrl === 'string' ? body.licensePhotoUrl.trim() : '';
     const licenseImageUri = rawPhoto && rawPhoto.length <= 1000 ? rawPhoto : undefined;
     const rawEmail = cleanString(body.driverEmail, 200)?.toLowerCase();
+    const rawPhone = cleanString(body.phone, 40);
+    const phoneNormalized = normalizePhoneE164(rawPhone) ?? undefined;
 
     const ref = doc(collection(db, 'drivers'));
+    const driverCode = generateEntityCode('DRV', ref.id);
     try {
       await setDoc(
         ref,
         omitUndefined({
           carrierId: user.uid,
+          driverCode,
           vehicleId: cleanString(body.vehicleId, 128),
           driverEmail: rawEmail,
           fullName,
-          phone: cleanString(body.phone, 40),
+          phone: rawPhone,
+          phoneNormalized,
           licenseNo: cleanString(body.licenseNo, 50),
           licenseImageUri,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         })
       );
-      return { id: ref.id } as unknown as T;
+      return { id: ref.id, driverCode } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `drivers/${ref.id}`, auth);
     }
@@ -1876,74 +2864,564 @@ export async function firestoreApiFetch<T>(
     const driver = driverSnap?.exists() ? driverSnap.data() : null;
 
     const assignRef = doc(db, 'assignments', requestId);
-    const existingAssign = await getDoc(assignRef).catch(() => null);
+    const tripRef = doc(db, 'trips', requestId);
+    const [existingAssign, existingTrip] = await Promise.all([
+      getDoc(assignRef).catch(() => null),
+      getDoc(tripRef).catch(() => null),
+    ]);
+    const prevVehicleId = existingAssign?.exists()
+      ? (existingAssign.data().vehicleId as string | undefined) ?? null
+      : null;
+
+    const assignmentCode = resolveEntityCode(existingAssign?.data()?.assignment_id, 'ASN', requestId);
+    const requestCode = resolveEntityCode(load.requestCode, 'TLP', requestId);
+    const tripCode = resolveEntityCode(
+      existingTrip?.data()?.trip_id ?? existingAssign?.data()?.tripCode ?? load.tripCode,
+      'TRP',
+      requestId
+    );
+    const vehicleCode = vehicleId
+      ? resolveEntityCode(vehicle?.vehicle_id ?? vehicle?.vehicleCode, 'VEH', vehicleId)
+      : undefined;
+    const driverCode = driverId
+      ? resolveEntityCode(driver?.driverCode, 'DRV', driverId)
+      : undefined;
+    const driverPhoneNormalized =
+      cleanString(driver?.phoneNormalized, 40) ??
+      normalizePhoneE164(cleanString(driver?.phone, 40)) ??
+      undefined;
+
+    const originText = cleanString(load.pickupAddress, 300) ?? 'Alış Noktası';
+    const destinationText = cleanString(load.deliveryAddress, 300) ?? 'Teslim Noktası';
+    const cargoDetailsText = buildCargoDetails({
+      requestCode,
+      title: cleanString(load.title, 200),
+      vehicleType: cleanString(load.vehicleType, 50),
+      weightKg: typeof load.weightKg === 'number' ? load.weightKg : null,
+      description: cleanString(load.description, 500),
+    });
+    const bridgeStatus =
+      load.status === 'completed'
+        ? 'tamamlandı'
+        : load.status === 'in_transit'
+        ? 'aktif'
+        : 'bekliyor';
+
     const batch = writeBatch(db);
 
     const assignData = omitUndefined({
+      assignment_id: assignmentCode,
+      vehicle_id: vehicleCode ?? vehicleId,
+      driver_id: driverCode ?? driverId,
+      assigned_at: serverTimestamp(),
+      tripCode,
+      requestCode,
       requestId,
       carrierId: uid,
       carrierName: cleanString(profile?.fullName, 120) ?? cleanString(user.displayName, 120),
       customerId: cleanString(load.customerId, 128),
       customerName: cleanString(load.customerName, 120),
       vehicleId,
-      vehiclePlate: cleanString(vehicle?.plate, 30),
-      vehicleBrandModel: cleanString(vehicle?.brandModel, 100),
+      vehicleCode,
+      vehiclePlate: cleanString(vehicle?.plate_number ?? vehicle?.plate, 30),
+      vehicleBrandModel: cleanString(vehicle?.model ?? vehicle?.brandModel, 100),
       vehicleCapacityKg:
         typeof vehicle?.loadCapacityKg === 'number' ? vehicle.loadCapacityKg : undefined,
       driverId,
+      driverCode,
       driverUserId: cleanString(driver?.driverUserId, 128),
       driverEmail: cleanString(driver?.driverEmail, 200)?.toLowerCase(),
+      driverPhoneNormalized,
       driverName: cleanString(driver?.fullName, 120),
       driverPhone: cleanString(driver?.phone, 40),
       loadTitle: cleanString(load.title, 200),
-      pickupAddress: cleanString(load.pickupAddress, 300),
-      deliveryAddress: cleanString(load.deliveryAddress, 300),
+      pickupAddress: originText,
+      deliveryAddress: destinationText,
       weightKg: typeof load.weightKg === 'number' ? load.weightKg : undefined,
       vehicleType: cleanString(load.vehicleType, 50),
-      status: driver ? 'pending_driver' : 'auto_assigned',
+      status: bridgeStatus,
       autoAssigned: false,
       notes: cleanString(body.notes, 500),
       updatedAt: serverTimestamp(),
     });
 
     if (existingAssign?.exists()) {
-      batch.update(assignRef, assignData);
+      const { requestId: _reqId, carrierId: _carId, ...assignUpdateData } = assignData;
+      batch.update(assignRef, assignUpdateData);
     } else {
       batch.set(assignRef, { ...assignData, createdAt: serverTimestamp() });
     }
 
+    if (existingTrip?.exists()) {
+      batch.update(tripRef, {
+        assignment_id: requestId,
+        vehicle_id: (vehicleCode ?? vehicleId) ?? deleteField(),
+        driver_id: (driverCode ?? driverId) ?? deleteField(),
+        driverUserId: cleanString(driver?.driverUserId, 128) ?? deleteField(),
+        driverEmail: cleanString(driver?.driverEmail, 200)?.toLowerCase() ?? deleteField(),
+        driverPhoneNormalized: driverPhoneNormalized ?? deleteField(),
+        origin: originText,
+        destination: destinationText,
+        cargo_details: cargoDetailsText,
+        status: bridgeStatus,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(
+        tripRef,
+        omitUndefined({
+          trip_id: tripCode,
+          assignment_id: requestId,
+          requestId,
+          requestCode,
+          carrierId: uid,
+          customerId: cleanString(load.customerId, 128),
+          vehicle_id: vehicleCode ?? vehicleId,
+          driver_id: driverCode ?? driverId,
+          driverUserId: cleanString(driver?.driverUserId, 128),
+          driverEmail: cleanString(driver?.driverEmail, 200)?.toLowerCase(),
+          driverPhoneNormalized,
+          origin: originText,
+          destination: destinationText,
+          cargo_details: cargoDetailsText,
+          status: bridgeStatus,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+    }
+
+    if (vehicleId && vehicle?.carrierId === uid) {
+      batch.update(doc(db, 'vehicles', vehicleId), {
+        status: load.status === 'completed' || load.status === 'cancelled' ? 'boşta' : 'seferde',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (prevVehicleId && prevVehicleId !== vehicleId) {
+      const prevSnap = await getDoc(doc(db, 'vehicles', prevVehicleId)).catch(() => null);
+      if (prevSnap?.exists() && prevSnap.data().carrierId === uid) {
+        batch.update(doc(db, 'vehicles', prevVehicleId), {
+          status: 'boşta',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
     batch.update(doc(db, 'load_requests', requestId), {
+      tripCode,
       assignedVehicleId: vehicleId ?? deleteField(),
-      assignedVehiclePlate: cleanString(vehicle?.plate, 30) ?? deleteField(),
-      assignedVehicleBrandModel: cleanString(vehicle?.brandModel, 100) ?? deleteField(),
+      assignedVehicleCode: vehicleCode ?? deleteField(),
+      assignedVehiclePlate: cleanString(vehicle?.plate_number ?? vehicle?.plate, 30) ?? deleteField(),
+      assignedVehicleBrandModel: cleanString(vehicle?.model ?? vehicle?.brandModel, 100) ?? deleteField(),
       assignedDriverId: driverId ?? deleteField(),
+      assignedDriverCode: driverCode ?? deleteField(),
       assignedDriverUserId: cleanString(driver?.driverUserId, 128) ?? deleteField(),
       assignedDriverEmail: cleanString(driver?.driverEmail, 200)?.toLowerCase() ?? deleteField(),
+      assignedDriverPhoneNormalized: driverPhoneNormalized ?? deleteField(),
       assignedDriverName: cleanString(driver?.fullName, 120) ?? deleteField(),
       updatedAt: serverTimestamp(),
     });
 
     try {
       await batch.commit();
-      return { id: requestId } as unknown as T;
+      return { id: requestId, assignmentCode, tripCode, requestCode } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `assignments/${requestId}`, auth);
+    }
+  }
+
+  // ---- ROLE-BASED DISPATCH BOARD (ADMIN & CARRIER) ----
+  if (pathname === '/api/dispatch/board' && method === 'GET') {
+    const { auth, db, user } = await requireSignedIn();
+    const uid = user.uid;
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+    const role = (profile?.role as AppRole | undefined) ?? 'musteri';
+    if (!isAdmin && role !== 'tasiyici') {
+      throw new Error('Sevk ve araç atama ekranı yalnızca yönetici ve taşıyıcılar içindir.');
+    }
+
+    try {
+      const [vehSnap, drvSnap, assignSnap, usersSnap, liveLocs] = await Promise.all([
+        isAdmin
+          ? getDocs(collection(db, 'vehicles'))
+          : getDocs(query(collection(db, 'vehicles'), where('carrierId', '==', uid))),
+        isAdmin
+          ? getDocs(collection(db, 'drivers'))
+          : getDocs(query(collection(db, 'drivers'), where('carrierId', '==', uid))),
+        isAdmin
+          ? getDocs(collection(db, 'assignments'))
+          : getDocs(query(collection(db, 'assignments'), where('carrierId', '==', uid))),
+        isAdmin ? getDocs(collection(db, 'users')).catch(() => null) : Promise.resolve(null),
+        fetchAccessibleLiveLocations(uid, isAdmin),
+      ]);
+
+      const rawAssignments = assignSnap.docs
+        .map((d): FirestoreRecord => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => toIso(b.updatedAt ?? b.createdAt).localeCompare(toIso(a.updatedAt ?? a.createdAt)));
+
+      const busyVehicleIds = new Set<string>();
+      const busyDriverKeys = new Set<string>();
+
+      for (const a of rawAssignments) {
+        const rawStatus = String(a.status ?? 'bekliyor').toLowerCase();
+        if (rawStatus === 'rejected' || rawStatus === 'tamamlandı' || rawStatus === 'tamamlandi' || rawStatus === 'completed') {
+          continue;
+        }
+        const bridge = toAssignmentBridgeStatus(rawStatus);
+        if (bridge === 'bekliyor' || bridge === 'aktif') {
+          if (a.vehicleId) busyVehicleIds.add(String(a.vehicleId));
+          if (a.vehicle_id) busyVehicleIds.add(String(a.vehicle_id));
+          if (a.driverId) busyDriverKeys.add(String(a.driverId));
+          if (a.driverUserId) busyDriverKeys.add(String(a.driverUserId));
+          if (a.driver_id) busyDriverKeys.add(String(a.driver_id));
+        }
+      }
+
+      const allVehicles = vehSnap.docs
+        .map((d) => {
+          const v = d.data();
+          const vehicleCode = resolveEntityCode(v.vehicle_id ?? v.vehicleCode, 'VEH', d.id);
+          const storedStatus = toVehicleStatus(v.status as string | undefined);
+          const hasPendingOrActiveAssign = busyVehicleIds.has(d.id) || busyVehicleIds.has(vehicleCode);
+          const effectiveStatus = storedStatus === 'seferde' ? 'seferde' : 'boşta';
+          const isIdle = effectiveStatus === 'boşta' && !hasPendingOrActiveAssign;
+          return {
+            id: d.id,
+            carrierId: String(v.carrierId ?? ''),
+            vehicleCode,
+            plate: String(v.plate_number ?? v.plate ?? ''),
+            brandModel: (v.model as string | null) ?? (v.brandModel as string | null) ?? null,
+            status: effectiveStatus,
+            isIdle,
+            hasPendingAssignment: hasPendingOrActiveAssign && effectiveStatus === 'boşta',
+            loadCapacityKg: typeof v.loadCapacityKg === 'number' ? v.loadCapacityKg : null,
+            trackerDeviceNo: (v.trackerDeviceNo as string | null) ?? null,
+          };
+        })
+        .sort((a, b) => a.plate.localeCompare(b.plate, 'tr'));
+
+      const userAccountsByUid = new Map<string, FirestoreRecord>();
+      const userAccountsByEmail = new Map<string, FirestoreRecord>();
+      const userAccountsByPhone = new Map<string, FirestoreRecord>();
+      const driverUserAccounts: FirestoreRecord[] = [];
+
+      if (usersSnap) {
+        for (const d of usersSnap.docs) {
+          const ud: FirestoreRecord = { id: d.id, ...d.data() };
+          userAccountsByUid.set(d.id, ud);
+          const em = typeof ud.email === 'string' ? ud.email.trim().toLowerCase() : '';
+          if (em) userAccountsByEmail.set(em, ud);
+          const ph = normalizePhoneE164(
+            (ud.phoneNormalized as string | null) ?? (ud.phone as string | null) ?? null
+          );
+          if (ph) userAccountsByPhone.set(ph, ud);
+          if (isDriverRole(ud.role as string | undefined)) {
+            driverUserAccounts.push(ud);
+          }
+        }
+      }
+
+      const seenDriverUserIds = new Set<string>();
+      const allDrivers: Array<{
+        id: string;
+        driverRecordId: string | null;
+        driverUserId: string | null;
+        driverCode: string;
+        fullName: string;
+        phone: string | null;
+        email: string | null;
+        carrierId: string | null;
+        pairedDeviceId: string | null;
+        source: 'fleet' | 'user_account';
+        isBusy: boolean;
+      }> = [];
+
+      for (const d of drvSnap.docs) {
+        const drv = d.data();
+        const drvEmail = typeof drv.driverEmail === 'string' ? drv.driverEmail.trim().toLowerCase() : '';
+        const drvPhoneNorm = normalizePhoneE164(
+          (drv.phoneNormalized as string | null) ?? (drv.phone as string | null) ?? null
+        );
+        const matchedUser =
+          (drv.driverUserId ? userAccountsByUid.get(String(drv.driverUserId)) : undefined) ??
+          (drvEmail ? userAccountsByEmail.get(drvEmail) : undefined) ??
+          (drvPhoneNorm ? userAccountsByPhone.get(drvPhoneNorm) : undefined);
+
+        const resolvedUserId = (drv.driverUserId as string | null) ?? matchedUser?.id ?? null;
+        if (resolvedUserId) seenDriverUserIds.add(resolvedUserId);
+
+        const driverCode = resolveEntityCode(drv.driverCode ?? matchedUser?.driverCode, 'DRV', d.id);
+        const isBusy =
+          busyDriverKeys.has(d.id) ||
+          busyDriverKeys.has(driverCode) ||
+          Boolean(resolvedUserId && busyDriverKeys.has(resolvedUserId));
+
+        allDrivers.push({
+          id: resolvedUserId ?? d.id,
+          driverRecordId: d.id,
+          driverUserId: resolvedUserId,
+          driverCode,
+          fullName: String(drv.fullName ?? matchedUser?.fullName ?? 'Sürücü'),
+          phone: (drv.phone as string | null) ?? (matchedUser?.phone as string | null) ?? null,
+          email: (drv.driverEmail as string | null) ?? (matchedUser?.email as string | null) ?? null,
+          carrierId: (drv.carrierId as string | null) ?? null,
+          pairedDeviceId:
+            (drv.pairedDeviceId as string | null) ??
+            (matchedUser?.pairedDeviceId as string | null) ??
+            null,
+          source: 'fleet',
+          isBusy,
+        });
+      }
+
+      for (const u of driverUserAccounts) {
+        if (seenDriverUserIds.has(u.id)) continue;
+        const driverCode = resolveEntityCode(u.driverCode, 'DRV', u.id);
+        const isBusy = busyDriverKeys.has(u.id) || busyDriverKeys.has(driverCode);
+        allDrivers.push({
+          id: u.id,
+          driverRecordId: null,
+          driverUserId: u.id,
+          driverCode,
+          fullName: String(u.fullName ?? u.name ?? u.email ?? 'Sürücü'),
+          phone: (u.phone as string | null) ?? null,
+          email: (u.email as string | null) ?? null,
+          carrierId: null,
+          pairedDeviceId: (u.pairedDeviceId as string | null) ?? null,
+          source: 'user_account',
+          isBusy,
+        });
+      }
+
+      allDrivers.sort((a, b) => a.fullName.localeCompare(b.fullName, 'tr'));
+
+      const formattedAssignments = rawAssignments.map((a) => {
+        const rawStatus = String(a.status ?? 'bekliyor');
+        const bridgeStatus =
+          rawStatus === 'rejected' ? 'rejected' : toAssignmentBridgeStatus(rawStatus);
+        const matchedLoc = liveLocs.find(
+          (loc) =>
+            (a.driverUserId && (loc.driverUserId === a.driverUserId || loc.id === a.driverUserId)) ||
+            (a.driver_id && (loc.driverUserId === a.driver_id || loc.id === a.driver_id)) ||
+            (a.vehiclePlate && loc.vehiclePlate === a.vehiclePlate)
+        );
+        return {
+          id: a.id,
+          assignmentCode: resolveEntityCode(a.assignment_id, 'ASN', a.id),
+          requestId: (a.requestId as string | null) ?? null,
+          vehicleId: (a.vehicleId as string | null) ?? null,
+          vehicleCode: a.vehicleId
+            ? resolveEntityCode(a.vehicleCode ?? a.vehicle_id, 'VEH', String(a.vehicleId))
+            : (a.vehicle_id as string | null) ?? null,
+          vehiclePlate: (a.vehiclePlate as string | null) ?? null,
+          vehicleBrandModel: (a.vehicleBrandModel as string | null) ?? null,
+          driverId: (a.driverId as string | null) ?? null,
+          driverUserId: (a.driverUserId as string | null) ?? null,
+          driver_id: (a.driver_id as string | null) ?? null,
+          driverCode: resolveEntityCode(
+            a.driverCode,
+            'DRV',
+            String(a.driverId ?? a.driverUserId ?? a.driver_id ?? a.id)
+          ),
+          driverName: (a.driverName as string | null) ?? null,
+          driverPhone: (a.driverPhone as string | null) ?? null,
+          status: rawStatus,
+          bridgeStatus,
+          assignedAt: toIsoOrNull(a.assigned_at ?? a.createdAt),
+          acceptedAt: toIsoOrNull(a.acceptedAt),
+          loadTitle: (a.loadTitle as string | null) ?? null,
+          notes: (a.notes as string | null) ?? null,
+          liveLocation: matchedLoc
+            ? {
+                latitude: Number(matchedLoc.latitude ?? 0),
+                longitude: Number(matchedLoc.longitude ?? 0),
+                speedKmh: typeof matchedLoc.speedKmh === 'number' ? matchedLoc.speedKmh : null,
+                updatedAt: toIso(matchedLoc.updatedAt),
+              }
+            : null,
+        };
+      });
+
+      return {
+        idleVehicles: allVehicles.filter((v) => v.isIdle),
+        allVehicles,
+        availableDrivers: allDrivers.filter((d) => !d.isBusy),
+        allDrivers,
+        assignments: formattedAssignments,
+      } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'vehicles|drivers|assignments', auth);
+    }
+  }
+
+  if (pathname === '/api/dispatch/assign' && method === 'POST') {
+    const { auth, db, user } = await requireSignedIn();
+    const uid = user.uid;
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+    const role = (profile?.role as AppRole | undefined) ?? 'musteri';
+    if (!isAdmin && role !== 'tasiyici') {
+      throw new Error('Araç-sürücü ataması yalnızca yönetici ve taşıyıcılar tarafından yapılabilir.');
+    }
+
+    const vehicleId = cleanString(body.vehicleId, 128);
+    const driverRecordId = cleanString(body.driverRecordId ?? body.driverId, 128);
+    const requestedDriverUserId = cleanString(body.driverUserId, 128);
+    if (!vehicleId) throw new Error('Lütfen boşta olan bir araç seçin.');
+    if (!driverRecordId && !requestedDriverUserId) {
+      throw new Error('Lütfen müsait bir sürücü seçin.');
+    }
+
+    const vehSnap = await getDoc(doc(db, 'vehicles', vehicleId));
+    if (!vehSnap.exists()) throw new Error('Seçilen araç bulunamadı.');
+    const veh = vehSnap.data();
+    if (!isAdmin && String(veh.carrierId) !== uid) {
+      throw new Error('Bu araca atama yapma yetkiniz yok.');
+    }
+    if (toVehicleStatus(veh.status as string | undefined) !== 'boşta') {
+      throw new Error('Seçilen araç şu anda seferde görünüyor. Lütfen boşta olan bir araç seçin.');
+    }
+
+    const [drvSnap, drvUserSnap] = await Promise.all([
+      driverRecordId ? getDoc(doc(db, 'drivers', driverRecordId)).catch(() => null) : Promise.resolve(null),
+      requestedDriverUserId
+        ? getDoc(doc(db, 'users', requestedDriverUserId)).catch(() => null)
+        : driverRecordId
+        ? getDoc(doc(db, 'users', driverRecordId)).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const drvData = drvSnap?.exists() ? drvSnap.data() : null;
+    const drvUserData = drvUserSnap?.exists() ? drvUserSnap.data() : null;
+
+    const resolvedDriverUserId =
+      requestedDriverUserId ??
+      (drvData?.driverUserId ? String(drvData.driverUserId) : null) ??
+      (drvUserSnap?.exists() ? drvUserSnap.id : null);
+
+    const vehicleCode = resolveEntityCode(veh.vehicle_id ?? veh.vehicleCode, 'VEH', vehicleId);
+    const vehiclePlate = String(veh.plate_number ?? veh.plate ?? '');
+    const vehicleBrandModel = cleanString(veh.model ?? veh.brandModel, 100);
+    const driverCode = resolveEntityCode(
+      drvData?.driverCode ?? drvUserData?.driverCode,
+      'DRV',
+      drvSnap?.exists() ? drvSnap.id : resolvedDriverUserId ?? driverRecordId ?? vehicleId
+    );
+    const driverName =
+      cleanString(drvData?.fullName ?? drvUserData?.fullName ?? drvUserData?.name, 120) ?? 'Sürücü';
+    const driverPhone = cleanString(drvData?.phone ?? drvUserData?.phone, 40);
+    const driverEmail = cleanString(
+      drvData?.driverEmail ?? drvUserData?.email,
+      200
+    )?.toLowerCase();
+    const driverPhoneNormalized =
+      normalizePhoneE164(
+        (drvData?.phoneNormalized as string | null) ??
+          (drvUserData?.phoneNormalized as string | null) ??
+          driverPhone ??
+          null
+      ) ?? undefined;
+
+    const assignRef = doc(collection(db, 'assignments'));
+    const assignmentCode = generateEntityCode('ASN', assignRef.id);
+    const carrierName =
+      cleanString(profile?.companyName ?? profile?.fullName ?? user.displayName, 120) ?? 'Yönetici';
+
+    const payload = omitUndefined({
+      assignment_id: assignmentCode,
+      vehicle_id: vehicleCode,
+      driver_id: resolvedDriverUserId ?? driverCode,
+      assigned_at: serverTimestamp(),
+      carrierId: String(veh.carrierId ?? uid),
+      carrierName,
+      vehicleId,
+      vehicleCode,
+      vehiclePlate,
+      vehicleBrandModel,
+      vehicleCapacityKg: typeof veh.loadCapacityKg === 'number' ? veh.loadCapacityKg : undefined,
+      driverId: drvSnap?.exists() ? drvSnap.id : undefined,
+      driverCode,
+      driverUserId: resolvedDriverUserId ?? undefined,
+      driverEmail,
+      driverPhoneNormalized,
+      driverName,
+      driverPhone,
+      status: 'bekliyor',
+      autoAssigned: false,
+      notes: cleanString(body.notes, 500),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await setDoc(assignRef, payload);
+      if (resolvedDriverUserId) {
+        await pushNotification(
+          resolvedDriverUserId,
+          uid,
+          `${vehiclePlate} plakalı araca atandınız`,
+          `Yönetici sizi ${vehiclePlate}${vehicleBrandModel ? ` (${vehicleBrandModel})` : ''} aracına atadı. Onayla / Başla diyerek görevi başlatabilirsiniz.`,
+          '/panel'
+        );
+      }
+      return {
+        ok: true,
+        id: assignRef.id,
+        assignmentCode,
+        vehiclePlate,
+        driverName,
+        status: 'bekliyor',
+      } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `assignments/${assignRef.id}`, auth);
     }
   }
 
   if (pathname === '/api/driver/assignments' && method === 'GET') {
     const { db, user } = await requireSignedIn();
     const uid = user.uid;
+    const profile = await getCurrentProfile(uid);
     const cleanEmail = user.email?.trim().toLowerCase();
-    const queries = [
+    const cleanPhoneNorm = normalizePhoneE164(
+      user.phoneNumber ?? (profile?.phone as string | null) ?? null
+    );
+    const assignQueries = [
+      getDocs(query(collection(db, 'assignments'), where('driver_id', '==', uid))),
       getDocs(query(collection(db, 'assignments'), where('driverUserId', '==', uid))),
     ];
+    const tripQueries = [
+      getDocs(query(collection(db, 'trips'), where('driver_id', '==', uid))),
+      getDocs(query(collection(db, 'trips'), where('driverUserId', '==', uid))),
+    ];
     if (cleanEmail) {
-      queries.push(
+      assignQueries.push(
         getDocs(query(collection(db, 'assignments'), where('driverEmail', '==', cleanEmail)))
       );
+      tripQueries.push(
+        getDocs(query(collection(db, 'trips'), where('driverEmail', '==', cleanEmail)))
+      );
     }
-    const results = await Promise.allSettled(queries);
+    if (cleanPhoneNorm) {
+      assignQueries.push(
+        getDocs(
+          query(
+            collection(db, 'assignments'),
+            where('driverPhoneNormalized', '==', cleanPhoneNorm)
+          )
+        )
+      );
+      tripQueries.push(
+        getDocs(
+          query(
+            collection(db, 'trips'),
+            where('driverPhoneNormalized', '==', cleanPhoneNorm)
+          )
+        )
+      );
+    }
+    const [results, tripResults] = await Promise.all([
+      Promise.allSettled(assignQueries),
+      Promise.allSettled(tripQueries),
+    ]);
     const all: Array<{ id: string } & DocumentData> = [];
     for (const res of results) {
       if (res.status === 'fulfilled') {
@@ -1952,21 +3430,67 @@ export async function firestoreApiFetch<T>(
         }
       }
     }
+    const tripByReq = new Map<string, DocumentData>();
+    for (const res of tripResults) {
+      if (res.status === 'fulfilled') {
+        for (const d of res.value.docs) {
+          const td = d.data();
+          tripByReq.set(String(td.requestId ?? d.id), td);
+        }
+      }
+    }
     const items = dedupeById(all)
-      .sort((a, b) => toIso(b.updatedAt).localeCompare(toIso(a.updatedAt)))
-      .map((a) => ({
-        id: a.id,
-        requestId: String(a.requestId ?? a.id),
-        status: String(a.status ?? 'pending_driver'),
-        loadTitle: (a.loadTitle as string | null) ?? null,
-        pickupAddress: (a.pickupAddress as string | null) ?? null,
-        deliveryAddress: (a.deliveryAddress as string | null) ?? null,
-        weightKg: typeof a.weightKg === 'number' ? a.weightKg : null,
-        vehicleType: (a.vehicleType as string | null) ?? null,
-        loadStatus: String(a.status ?? 'assigned'),
-        vehiclePlate: (a.vehiclePlate as string | null) ?? null,
-        vehicleBrandModel: (a.vehicleBrandModel as string | null) ?? null,
-      }));
+      .sort((a, b) => toIso(b.updatedAt ?? b.createdAt).localeCompare(toIso(a.updatedAt ?? a.createdAt)))
+      .map((a) => {
+        const reqId = a.requestId ? String(a.requestId) : null;
+        const tripDoc = reqId ? tripByReq.get(reqId) : undefined;
+        const rawStatus = String(a.status ?? 'bekliyor');
+        const bridgeStatus = rawStatus === 'rejected' ? 'rejected' : toAssignmentBridgeStatus(rawStatus);
+        return {
+          id: a.id,
+          assignmentCode: resolveEntityCode(a.assignment_id, 'ASN', a.id),
+          tripCode: reqId ? resolveEntityCode(tripDoc?.trip_id ?? a.tripCode, 'TRP', reqId) : null,
+          requestCode: reqId ? resolveEntityCode(a.requestCode, 'TLP', reqId) : null,
+          requestId: reqId,
+          status: rawStatus,
+          bridgeStatus,
+          assignedAt: toIsoOrNull(a.assigned_at ?? a.createdAt),
+          acceptedAt: toIsoOrNull(a.acceptedAt),
+          loadTitle: (a.loadTitle as string | null) ?? null,
+          pickupAddress: (tripDoc?.origin as string | null) ?? (a.pickupAddress as string | null) ?? null,
+          deliveryAddress: (tripDoc?.destination as string | null) ?? (a.deliveryAddress as string | null) ?? null,
+          cargoDetails:
+            (tripDoc?.cargo_details as string | null) ??
+            (reqId
+              ? buildCargoDetails({
+                  requestCode: resolveEntityCode(a.requestCode, 'TLP', reqId),
+                  title: (a.loadTitle as string | null) ?? null,
+                  vehicleType: (a.vehicleType as string | null) ?? null,
+                  weightKg: typeof a.weightKg === 'number' ? a.weightKg : null,
+                })
+              : null),
+          weightKg: typeof a.weightKg === 'number' ? a.weightKg : null,
+          vehicleType: (a.vehicleType as string | null) ?? null,
+          loadStatus:
+            bridgeStatus === 'tamamlandı'
+              ? 'completed'
+              : bridgeStatus === 'aktif'
+              ? 'in_transit'
+              : bridgeStatus === 'rejected'
+              ? 'rejected'
+              : 'assigned',
+          vehicleId: (a.vehicleId as string | null) ?? null,
+          vehicleCode: a.vehicleId
+            ? resolveEntityCode(a.vehicleCode ?? a.vehicle_id, 'VEH', String(a.vehicleId))
+            : (a.vehicle_id as string | null) ?? null,
+          vehiclePlate: (a.vehiclePlate as string | null) ?? null,
+          vehicleBrandModel: (a.vehicleBrandModel as string | null) ?? null,
+          driverCode: a.driverId
+            ? resolveEntityCode(a.driverCode ?? a.driver_id, 'DRV', String(a.driverId))
+            : (profile?.driverCode as string | null) ?? null,
+          notes: (a.notes as string | null) ?? null,
+        };
+      });
     return items as unknown as T;
   }
 
@@ -1981,34 +3505,134 @@ export async function firestoreApiFetch<T>(
     const assignSnap = await getDoc(assignRef);
     if (!assignSnap.exists()) throw new Error('Atama bulunamadı.');
     const assign = assignSnap.data();
-    const requestId = String(assign.requestId ?? assignmentId);
+    const requestId = assign.requestId ? String(assign.requestId) : null;
+    const tripRef = requestId ? doc(db, 'trips', requestId) : null;
+    const tripSnap = tripRef ? await getDoc(tripRef).catch(() => null) : null;
 
     const batch = writeBatch(db);
+    const nextBridgeStatus = accept ? (startTransit ? 'aktif' : 'bekliyor') : 'rejected';
+
     if (accept) {
-      const nextStatus = startTransit ? 'in_transit' : 'accepted';
       batch.update(assignRef, {
         driverUserId: user.uid,
-        status: nextStatus,
+        driver_id: user.uid,
+        status: nextBridgeStatus,
         acceptedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      batch.update(doc(db, 'load_requests', requestId), {
-        assignedDriverUserId: user.uid,
-        driverAcceptedAt: serverTimestamp(),
-        status: startTransit ? 'in_transit' : 'assigned',
-        updatedAt: serverTimestamp(),
-      });
+      if (requestId) {
+        batch.update(doc(db, 'load_requests', requestId), {
+          assignedDriverUserId: user.uid,
+          driverAcceptedAt: serverTimestamp(),
+          status: startTransit ? 'in_transit' : 'assigned',
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (tripRef && tripSnap?.exists()) {
+        batch.update(tripRef, {
+          driverUserId: user.uid,
+          driver_id: user.uid,
+          status: nextBridgeStatus,
+          updatedAt: serverTimestamp(),
+        });
+      }
     } else {
       batch.update(assignRef, {
         driverUserId: user.uid,
+        driver_id: user.uid,
         status: 'rejected',
         updatedAt: serverTimestamp(),
       });
+      if (tripRef && tripSnap?.exists()) {
+        batch.update(tripRef, {
+          driverUserId: user.uid,
+          driver_id: user.uid,
+          status: 'bekliyor',
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
 
     try {
       await batch.commit();
-      return { ok: true } as unknown as T;
+      if (accept && startTransit && assign.vehicleId) {
+        try {
+          await updateDoc(doc(db, 'vehicles', String(assign.vehicleId)), {
+            status: 'seferde',
+            activeAssignmentId: assignmentId,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal if vehicle record no longer exists
+        }
+      }
+      if (assign.carrierId && String(assign.carrierId) !== user.uid) {
+        const plateText = assign.vehiclePlate ? `${assign.vehiclePlate} plakalı araç` : 'Araç';
+        await pushNotification(
+          String(assign.carrierId),
+          user.uid,
+          accept ? 'Sürücü Atamayı Onayladı' : 'Sürücü Atamayı Reddetti',
+          accept
+            ? `${plateText} ataması onaylandı ve GPS konum paylaşımı başlatıldı.`
+            : `${plateText} ataması sürücü tarafından reddedildi.`,
+          '/panel'
+        );
+      }
+      return {
+        ok: true,
+        status: nextBridgeStatus,
+        vehiclePlate: (assign.vehiclePlate as string | null) ?? null,
+        requestId,
+      } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `assignments/${assignmentId}`, auth);
+    }
+  }
+
+  const driverCompleteMatch = pathname.match(/^\/api\/driver\/assignments\/([^/]+)\/complete$/);
+  if (driverCompleteMatch && method === 'POST') {
+    const { auth, db, user } = await requireSignedIn();
+    const assignmentId = decodeURIComponent(driverCompleteMatch[1]);
+    const assignRef = doc(db, 'assignments', assignmentId);
+    const assignSnap = await getDoc(assignRef);
+    if (!assignSnap.exists()) throw new Error('Atama bulunamadı.');
+    const assign = assignSnap.data();
+
+    try {
+      await updateDoc(assignRef, {
+        driverUserId: user.uid,
+        driver_id: user.uid,
+        status: 'tamamlandı',
+        updatedAt: serverTimestamp(),
+      });
+      if (assign.vehicleId) {
+        try {
+          await updateDoc(doc(db, 'vehicles', String(assign.vehicleId)), {
+            status: 'boşta',
+            activeAssignmentId: assignmentId,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // non-fatal
+        }
+      }
+      if (assign.requestId) {
+        try {
+          const tripRef = doc(db, 'trips', String(assign.requestId));
+          const tripSnap = await getDoc(tripRef);
+          if (tripSnap.exists()) {
+            await updateDoc(tripRef, {
+              driverUserId: user.uid,
+              driver_id: user.uid,
+              status: 'tamamlandı',
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // non-fatal
+        }
+      }
+      return { ok: true, status: 'tamamlandı' } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `assignments/${assignmentId}`, auth);
     }
@@ -2024,9 +3648,10 @@ export async function firestoreApiFetch<T>(
       throw new Error('Geçerli enlem ve boylam bilgisi gereklidir.');
     }
 
-    const [profile, loads] = await Promise.all([
+    const [profile, loads, driverAssignSnap] = await Promise.all([
       getCurrentProfile(uid),
       fetchUserLoads(uid, user.email, false),
+      getDocs(query(collection(db, 'assignments'), where('driver_id', '==', uid))).catch(() => null),
     ]);
     const activeLoads = loads.filter(
       (l) =>
@@ -2035,35 +3660,54 @@ export async function firestoreApiFetch<T>(
           l.assignedDriverUserId === uid ||
           (user.email && l.assignedDriverEmail === user.email.toLowerCase()))
     );
+    const activeDirectAssigns = driverAssignSnap
+      ? driverAssignSnap.docs
+          .map((d) => d.data())
+          .filter((a) => toAssignmentBridgeStatus(a.status as string | undefined) === 'aktif')
+      : [];
+
     const activeCustomerIds = Array.from(
       new Set(activeLoads.map((l) => String(l.customerId)).filter(Boolean))
     ).slice(0, 50);
     const activeFleetCarrierIds = Array.from(
-      new Set(
-        activeLoads
+      new Set([
+        ...activeLoads
           .map((l) => (l.assignedCarrierId ? String(l.assignedCarrierId) : ''))
-          .filter((id) => id && id !== uid)
-      )
+          .filter((id) => id && id !== uid),
+        ...activeDirectAssigns
+          .map((a) => (a.carrierId ? String(a.carrierId) : ''))
+          .filter((id) => id && id !== uid),
+      ])
     ).slice(0, 50);
 
     const displayName =
       cleanString(profile?.fullName, 120) ||
       cleanString(user.displayName, 120) ||
       'Taşıyıcı';
-    const isDriver = profile?.role === 'surucu';
+    const isDriver = isDriverRole(profile?.role as string | undefined);
     const speedKmh = Number(body.speedKmh);
     const heading = Number(body.heading);
 
     const locRef = doc(db, 'live_locations', uid);
     const existing = await getDoc(locRef).catch(() => null);
-    const payload = omitUndefined({
-      carrierId: isDriver && activeLoads[0]?.assignedCarrierId
+    const primaryCarrierId =
+      isDriver && activeLoads[0]?.assignedCarrierId
         ? String(activeLoads[0].assignedCarrierId)
-        : uid,
+        : isDriver && activeDirectAssigns[0]?.carrierId
+        ? String(activeDirectAssigns[0].carrierId)
+        : uid;
+
+    const payload = omitUndefined({
+      carrierId: primaryCarrierId,
       carrierName: displayName,
       driverUserId: isDriver ? uid : undefined,
       driverName: isDriver ? displayName : undefined,
-      vehiclePlate: cleanString(body.vehiclePlate ?? activeLoads[0]?.assignedVehiclePlate, 30),
+      vehiclePlate: cleanString(
+        body.vehiclePlate ??
+          activeDirectAssigns[0]?.vehiclePlate ??
+          activeLoads[0]?.assignedVehiclePlate,
+        30
+      ),
       activeRequestId: cleanString(body.activeRequestId ?? activeLoads[0]?.id, 128),
       latitude,
       longitude,

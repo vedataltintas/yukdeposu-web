@@ -14,6 +14,7 @@ import { OffersPage } from '@/pages/OffersPage';
 import { ContractsPage } from '@/pages/ContractsPage';
 import { CarrierFleetPage } from '@/pages/CarrierFleetPage';
 import { AdminPanelPage } from '@/pages/AdminPanelPage';
+import { ReverseAuctionPage } from '@/pages/ReverseAuctionPage';
 
 const queryClient = new QueryClient();
 
@@ -69,6 +70,7 @@ export default function App() {
                 <Routes>
                   <Route path="/" element={<LandingPage />} />
                   <Route path="/auth" element={<AuthPage />} />
+                  <Route path="/ihale" element={<ReverseAuctionPage />} />
                   <Route
                     path="/panel"
                     element={

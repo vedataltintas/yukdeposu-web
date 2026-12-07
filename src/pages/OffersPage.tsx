@@ -1,262 +1,424 @@
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
-import { Check, X, Undo2, Handshake } from 'lucide-react';
+import { Award, Check, Clock, Star, TrendingDown, Truck, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { apiFetch } from '@/lib/api';
 import { offerStatusLabel } from '@/lib/constants';
+import {
+  getLiveRankMessage,
+  getRankBadgeClasses,
+  isCompanyDriverProfile,
+} from '@/lib/identifiers';
+import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { toast } from 'sonner';
 
-interface IncomingOffer {
+interface OfferRow {
   id: string;
   requestId: string;
+  requestCode?: string;
   loadTitle: string;
-  carrierId: string;
-  carrierName: string;
-  carrierCompany: string | null;
+  loadStatus?: string;
+  pickupAddress?: string;
+  deliveryAddress?: string;
+  targetDate?: string | null;
+  carrierId?: string;
+  carrierName?: string;
+  carrierCompany?: string | null;
+  bidderRole?: 'company' | 'driver';
+  bidderRating?: number;
+  estimatedDelivery?: string | null;
+  vehiclePlate?: string | null;
+  vehicleBrandModel?: string | null;
+  rank?: number | null;
+  totalBids?: number;
+  totalForLoad?: number;
+  leaderAmount?: number | null;
+  isBestPrice?: boolean;
   price: number;
   counterPrice: number | null;
   counterBy: string | null;
   message: string | null;
   status: string;
-}
-
-interface MyOffer {
-  id: string;
-  requestId: string;
-  loadTitle: string;
-  pickupAddress: string;
-  deliveryAddress: string;
-  price: number;
-  counterPrice: number | null;
-  counterBy: string | null;
-  message: string | null;
-  status: string;
+  createdAt?: string;
 }
 
 export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
+  const { dbUser } = useAuth();
   const { lang, t } = useLanguage();
   const qc = useQueryClient();
-  const [counterMap, setCounterMap] = useState<Record<string, string>>({});
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
+  const [renewMap, setRenewMap] = useState<Record<string, string>>({});
+  const isCompanyDriver = isCompanyDriverProfile(dbUser);
 
-  const { data: incoming = [], isLoading: loadingIncoming } = useQuery({
-    queryKey: ['offers-incoming'],
-    queryFn: () => apiFetch<IncomingOffer[]>('/api/offers/incoming'),
-    enabled: mode === 'incoming',
+  const { data: offers = [], isLoading } = useQuery({
+    queryKey: ['offers', mode],
+    queryFn: () =>
+      apiFetch<OfferRow[]>(mode === 'incoming' ? '/api/offers/incoming' : '/api/offers/mine'),
+    enabled: !(mode === 'mine' && isCompanyDriver),
   });
 
-  const { data: mine = [], isLoading: loadingMine } = useQuery({
-    queryKey: ['offers-mine'],
-    queryFn: () => apiFetch<MyOffer[]>('/api/offers/mine'),
-    enabled: mode === 'mine',
-  });
+  // Group incoming offers by load so customers compare bids cheapest-first per load
+  const groupedIncoming = useMemo(() => {
+    if (mode !== 'incoming') return [];
+    const map = new Map<
+      string,
+      {
+        requestId: string;
+        requestCode?: string;
+        loadTitle: string;
+        pickupAddress?: string;
+        deliveryAddress?: string;
+        targetDate?: string | null;
+        items: OfferRow[];
+      }
+    >();
+    for (const o of offers) {
+      const existing = map.get(o.requestId);
+      if (existing) {
+        existing.items.push(o);
+      } else {
+        map.set(o.requestId, {
+          requestId: o.requestId,
+          requestCode: o.requestCode,
+          loadTitle: o.loadTitle,
+          pickupAddress: o.pickupAddress,
+          deliveryAddress: o.deliveryAddress,
+          targetDate: o.targetDate,
+          items: [o],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [mode, offers]);
 
-  const handleAction = async (
-    offerId: string,
-    status: 'accepted' | 'rejected' | 'withdrawn'
-  ) => {
+  if (mode === 'mine' && isCompanyDriver) {
+    return (
+      <div className="container mx-auto max-w-3xl px-4 py-8">
+        <Card>
+          <CardHeader>
+            <CardTitle>{t('Yetkisiz Erişim', 'Restricted Access')}</CardTitle>
+            <CardDescription>
+              {t(
+                'Taşıyıcı lojistik şirketine bağlı sürücü hesapları ilanlara teklif veremez; talepleri yalnızca görüntüleyebilir.',
+                'Drivers linked to a logistics company cannot submit bids; they can only view load requests.'
+              )}
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
+    );
+  }
+
+  const handleDecision = async (id: string, status: 'accepted' | 'rejected') => {
     try {
-      await apiFetch(`/api/offers/${offerId}`, {
+      const result = await apiFetch<{ ok?: boolean; tripCode?: string | null }>(`/api/offers/${id}`, {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
       toast.success(
         status === 'accepted'
-          ? t('Teklif kabul edildi ve sözleşme oluşturuldu.', 'Offer accepted and contract created.')
-          : t('Teklif güncellendi.', 'Offer updated.')
+          ? result?.tripCode
+            ? t(
+                `Teklif kabul edildi; diğer teklifler reddedildi ve sefer kaydı oluşturuldu (Trip_ID: ${result.tripCode}).`,
+                `Offer accepted; other offers rejected and trip created (Trip_ID: ${result.tripCode}).`
+              )
+            : t(
+                'Teklif kabul edildi; ilan atandı ve diğer teklifler reddedildi.',
+                'Offer accepted; load assigned and other offers rejected.'
+              )
+          : t('Teklif reddedildi.', 'Offer rejected.')
       );
-      qc.invalidateQueries({ queryKey: ['offers-incoming'] });
-      qc.invalidateQueries({ queryKey: ['offers-mine'] });
+      qc.invalidateQueries({ queryKey: ['offers'] });
+      qc.invalidateQueries({ queryKey: ['loads'] });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('İşlem başarısız.', 'Action failed.'));
     }
   };
 
-  const handleCounter = async (offerId: string) => {
-    const val = Number(counterMap[offerId]);
+  const handleRenewBid = async (offer: OfferRow) => {
+    const val = Number(renewMap[offer.id]);
     if (!val || val <= 0) {
-      toast.error(t('Geçerli bir karşı teklif tutarı girin.', 'Enter a valid counter-offer amount.'));
+      toast.error(t('Geçerli bir yeni teklif tutarı girin.', 'Enter a valid new bid amount.'));
+      return;
+    }
+    if (mode === 'mine' && val >= offer.price) {
+      toast.error(
+        t(
+          'Ters açık artırmada sıranızı yükseltmek için mevcut teklifinizden daha düşük bir fiyat girin.',
+          'Enter a price lower than your current bid to improve your rank.'
+        )
+      );
       return;
     }
     try {
-      await apiFetch(`/api/offers/${offerId}/counter`, {
+      await apiFetch(`/api/offers/${offer.id}/counter`, {
         method: 'PATCH',
         body: JSON.stringify({ counterPrice: val }),
       });
-      toast.success(t('Karşı teklif iletildi.', 'Counter-offer sent.'));
-      setCounterMap((prev) => ({ ...prev, [offerId]: '' }));
-      qc.invalidateQueries({ queryKey: ['offers-incoming'] });
-      qc.invalidateQueries({ queryKey: ['offers-mine'] });
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t('Karşı teklif gönderilemedi.', 'Failed to send counter-offer.')
+      toast.success(
+        mode === 'mine'
+          ? t('Teklifiniz yenilendi ve ihale sıranız güncellendi.', 'Your bid has been lowered and rank updated.')
+          : t('Karşı teklif gönderildi.', 'Counter-offer sent.')
       );
+      setRenewMap((prev) => ({ ...prev, [offer.id]: '' }));
+      qc.invalidateQueries({ queryKey: ['offers'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('Teklif güncellenemedi.', 'Could not update bid.'));
     }
   };
 
-  if (mode === 'incoming') {
-    return (
-      <div className="container mx-auto px-4 py-8 space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">
-            {t('Gelen Teklifler', 'Incoming Offers')}
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            {t(
-              'Yük ilanlarınıza taşıyıcılardan gelen teklifleri değerlendirin ve pazarlık yapın.',
-              'Review and negotiate offers received from carriers on your load requests.'
-            )}
-          </p>
-        </div>
-
-        {loadingIncoming ? (
-          <div className="text-sm text-muted-foreground">{t('Yükleniyor...', 'Loading...')}</div>
-        ) : incoming.length === 0 ? (
-          <Card>
-            <CardContent className="py-12 text-center text-sm text-muted-foreground">
-              {t('Henüz gelen teklif yok.', 'No incoming offers yet.')}
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2">
-            {incoming.map((o) => {
-              const awaitingCarrierCounter =
-                o.counterPrice !== null && o.counterBy !== o.carrierId;
-              return (
-                <Card key={o.id}>
-                  <CardHeader className="pb-2">
-                    <div className="text-xs text-muted-foreground">
-                      {offerStatusLabel(o.status, lang)}
-                    </div>
-                    <CardTitle className="text-base">{o.loadTitle}</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-3 text-sm">
-                    <div className="font-bold text-lg tabular-nums">
-                      {o.price.toLocaleString(numLocale)} TL
-                    </div>
-                    {o.counterPrice !== null && (
-                      <div className="text-xs font-medium text-primary tabular-nums">
-                        {t('Karşı Teklif', 'Counter-Offer')}: {o.counterPrice.toLocaleString(numLocale)} TL
-                      </div>
-                    )}
-                    <div className="text-xs text-muted-foreground">
-                      {t('Taşıyıcı', 'Carrier')}: {o.carrierCompany || o.carrierName}
-                    </div>
-                    {o.message && <p className="text-xs text-muted-foreground">{o.message}</p>}
-                    {o.status === 'pending' && (
-                      <div className="space-y-2 pt-2 border-t">
-                        <div className="flex flex-wrap gap-2">
-                          {!awaitingCarrierCounter && (
-                            <Button size="sm" onClick={() => handleAction(o.id, 'accepted')}>
-                              <Check className="h-3.5 w-3.5" /> {t('Kabul Et', 'Accept')}
-                            </Button>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => handleAction(o.id, 'rejected')}
-                          >
-                            <X className="h-3.5 w-3.5" /> {t('Reddet', 'Reject')}
-                          </Button>
-                        </div>
-                        <div className="flex gap-2">
-                          <Input
-                            type="number"
-                            min="1"
-                            className="h-8 text-xs"
-                            value={counterMap[o.id] ?? ''}
-                            onChange={(e) =>
-                              setCounterMap((p) => ({ ...p, [o.id]: e.target.value }))
-                            }
-                            placeholder={t('Karşı teklif (TL)', 'Counter-offer (TL)')}
-                          />
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => handleCounter(o.id)}
-                          >
-                            <Handshake className="h-3.5 w-3.5" /> {t('Gönder', 'Send')}
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-                  </CardContent>
-                </Card>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    );
-  }
-
   return (
-    <div className="container mx-auto px-4 py-8 space-y-6">
+    <div className="container mx-auto max-w-4xl px-4 py-8 space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">{t('Tekliflerim', 'My Offers')}</h1>
+        <h1 className="text-2xl font-bold tracking-tight">
+          {mode === 'incoming'
+            ? t('Gelen Teklifler (Ters İhale Sıralaması)', 'Incoming Bids (Reverse Auction)')
+            : t('Tekliflerim & Canlı Sıra Takibi', 'My Bids & Live Auction Rank')}
+        </h1>
         <p className="text-sm text-muted-foreground">
-          {t(
-            'Açık ilanlara verdiğiniz taşıma tekliflerinin ve karşı tekliflerin durumunu takip edin.',
-            'Track the status of your freight bids and counter-offers.'
-          )}
+          {mode === 'incoming'
+            ? t(
+                'İlanlarınıza gelen teklifler ucuzdan pahalıya sıralanır. 1. sıradaki en düşük fiyat "En İyi Fiyat" etiketiyle vurgulanır.',
+                'Incoming offers are ranked lowest-first. The #1 lowest offer is highlighted as Best Price.'
+              )
+            : t(
+                'Rakip kimliklerini görmeden ihalelerdeki anlık sıranızı takip edin ve teklif yenileyerek 1. sıraya yükselin.',
+                'Track your live auction rank privately and renew your bid to climb to #1.'
+              )}
         </p>
       </div>
 
-      {loadingMine ? (
+      {isLoading ? (
         <div className="text-sm text-muted-foreground">{t('Yükleniyor...', 'Loading...')}</div>
-      ) : mine.length === 0 ? (
+      ) : offers.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center text-sm text-muted-foreground">
-            {t('Henüz verdiğiniz bir teklif yok.', 'You have not placed any offers yet.')}
+            {t('Henüz teklif kaydı bulunmuyor.', 'No offer records found yet.')}
           </CardContent>
         </Card>
-      ) : (
-        <div className="grid gap-4 md:grid-cols-2">
-          {mine.map((o) => (
-            <Card key={o.id}>
-              <CardHeader className="pb-2">
-                <div className="text-xs text-muted-foreground">
-                  {offerStatusLabel(o.status, lang)}
+      ) : mode === 'incoming' ? (
+        <div className="space-y-5">
+          {groupedIncoming.map((group) => (
+            <Card key={group.requestId}>
+              <CardHeader className="pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span className="font-mono">
+                    {t('Talep ID', 'Request ID')}: {group.requestCode}
+                  </span>
+                  {group.targetDate && (
+                    <span>
+                      {t('Hedef Tarih', 'Target Date')}: {group.targetDate}
+                    </span>
+                  )}
                 </div>
-                <CardTitle className="text-base">{o.loadTitle}</CardTitle>
+                <CardTitle className="text-base">{group.loadTitle}</CardTitle>
+                {group.pickupAddress && group.deliveryAddress && (
+                  <CardDescription>
+                    {group.pickupAddress} → {group.deliveryAddress}
+                  </CardDescription>
+                )}
               </CardHeader>
-              <CardContent className="space-y-3 text-sm">
-                <div className="text-xs text-muted-foreground">
-                  {o.pickupAddress} → {o.deliveryAddress}
-                </div>
-                <div className="font-bold text-lg tabular-nums">
-                  {o.price.toLocaleString(numLocale)} TL
-                </div>
-                {o.counterPrice !== null && (
-                  <div className="text-xs font-medium text-primary tabular-nums">
-                    {t('Güncel Karşı Teklif', 'Current Counter-Offer')}: {o.counterPrice.toLocaleString(numLocale)} TL
-                  </div>
-                )}
-                {o.status === 'pending' && (
-                  <div className="space-y-2 pt-2 border-t">
-                    <div className="flex flex-wrap gap-2">
-                      {o.counterPrice !== null && (
-                        <Button size="sm" onClick={() => handleAction(o.id, 'accepted')}>
-                          <Check className="h-3.5 w-3.5" />{' '}
-                          {t('Karşı Teklifi Kabul Et', 'Accept Counter-Offer')}
-                        </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleAction(o.id, 'withdrawn')}
-                      >
-                        <Undo2 className="h-3.5 w-3.5" /> {t('Teklifi Geri Çek', 'Withdraw Bid')}
-                      </Button>
+              <CardContent className="space-y-3">
+                {group.items.map((o) => {
+                  const rank = o.rank ?? 1;
+                  const canAccept = o.status === 'pending' && (o.loadStatus ?? 'open') === 'open';
+                  return (
+                    <div
+                      key={o.id}
+                      className={`rounded-xl border p-4 space-y-2 ${
+                        o.status === 'accepted'
+                          ? 'border-emerald-500/45 bg-emerald-500/5'
+                          : o.isBestPrice
+                          ? 'border-emerald-500/35 bg-emerald-500/[0.03]'
+                          : 'border-border bg-card'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-bold tabular-nums ${getRankBadgeClasses(
+                                rank
+                              )}`}
+                            >
+                              {rank}. {t('Sıra', 'Place')}
+                            </span>
+                            {o.isBestPrice && o.status !== 'rejected' && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white">
+                                <Award className="h-3 w-3" />
+                                {t('En İyi Fiyat', 'Best Price')}
+                              </span>
+                            )}
+                            <span className="text-xs text-muted-foreground">
+                              {o.bidderRole === 'driver'
+                                ? t('Bireysel Sürücü', 'Independent Driver')
+                                : t('Lojistik Şirketi', 'Logistics Company')}
+                            </span>
+                            {typeof o.bidderRating === 'number' && (
+                              <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-foreground tabular-nums">
+                                <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                                {o.bidderRating.toFixed(1)}
+                              </span>
+                            )}
+                            <span className="text-xs font-medium text-muted-foreground">
+                              · {offerStatusLabel(o.status, lang)}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-baseline gap-2">
+                            <span className="text-lg font-bold text-foreground tabular-nums">
+                              {o.price.toLocaleString(numLocale)} TL
+                            </span>
+                            <span className="text-sm text-muted-foreground">
+                              · {o.carrierCompany || o.carrierName}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                            {(o.vehiclePlate || o.vehicleBrandModel) && (
+                              <span className="inline-flex items-center gap-1">
+                                <Truck className="h-3.5 w-3.5" />
+                                {[o.vehiclePlate, o.vehicleBrandModel].filter(Boolean).join(' · ')}
+                              </span>
+                            )}
+                            {o.estimatedDelivery && (
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="h-3.5 w-3.5" />
+                                {t('Tahmini Teslim', 'Est. Delivery')}: {o.estimatedDelivery}
+                              </span>
+                            )}
+                          </div>
+
+                          {o.message && <p className="text-xs text-muted-foreground">{o.message}</p>}
+                        </div>
+
+                        {canAccept && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <Button
+                              size="sm"
+                              variant={o.isBestPrice ? 'hero' : 'default'}
+                              className="whitespace-nowrap"
+                              onClick={() => handleDecision(o.id, 'accepted')}
+                            >
+                              <Check className="h-4 w-4" />
+                              {t('Teklifi Kabul Et', 'Accept Bid')}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleDecision(o.id, 'rejected')}
+                            >
+                              <X className="h-4 w-4" /> {t('Reddet', 'Reject')}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })}
               </CardContent>
             </Card>
           ))}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {offers.map((o) => {
+            const rank = o.rank ?? null;
+            const totalBids = o.totalBids ?? 1;
+            const isOpenPending = o.status === 'pending' && (o.loadStatus ?? 'open') === 'open';
+            return (
+              <Card key={o.id}>
+                <CardContent className="p-5 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {rank !== null && o.status !== 'rejected' && o.status !== 'withdrawn' && (
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-bold tabular-nums ${getRankBadgeClasses(
+                              rank
+                            )}`}
+                          >
+                            {rank}. {t('Sıra', 'Place')}
+                          </span>
+                        )}
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {o.requestCode}
+                        </span>
+                        <span className="text-xs font-medium text-muted-foreground">
+                          · {offerStatusLabel(o.status, lang)}
+                        </span>
+                      </div>
+
+                      <div className="font-semibold text-foreground">{o.loadTitle}</div>
+                      {o.pickupAddress && o.deliveryAddress && (
+                        <div className="text-xs text-muted-foreground">
+                          {o.pickupAddress} → {o.deliveryAddress}
+                        </div>
+                      )}
+                      {o.estimatedDelivery && (
+                        <div className="text-xs text-muted-foreground">
+                          {t('Tahmini Teslim', 'Est. Delivery')}: {o.estimatedDelivery}
+                        </div>
+                      )}
+                      {o.message && <p className="text-xs text-muted-foreground">{o.message}</p>}
+                    </div>
+
+                    <div className="text-right space-y-1">
+                      <div className="text-xl font-bold text-foreground tabular-nums">
+                        {o.price.toLocaleString(numLocale)} TL
+                      </div>
+                      {rank !== null && o.status === 'pending' && (
+                        <div className="text-xs font-medium text-foreground">
+                          {getLiveRankMessage(rank, totalBids, o.price, o.leaderAmount ?? null, lang)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {isOpenPending && (
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
+                      <span className="text-xs text-muted-foreground">
+                        {rank === 1
+                          ? t(
+                              'Şu an 1. sıradasınız. İsterseniz teklifinizi daha da güçlendirebilirsiniz.',
+                              'You are currently #1. You can still lower your offer if needed.'
+                            )
+                          : t(
+                              'Teklifinizi düşürerek 1. sıraya yükselmeyi deneyin:',
+                              'Lower your bid to climb to #1:'
+                            )}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          type="number"
+                          min="1"
+                          max={o.price - 1}
+                          value={renewMap[o.id] ?? ''}
+                          onChange={(e) =>
+                            setRenewMap((prev) => ({ ...prev, [o.id]: e.target.value }))
+                          }
+                          placeholder={t('Yeni tutar (TL)', 'New price (TL)')}
+                          className="h-8 w-40"
+                        />
+                        <Button
+                          size="sm"
+                          variant="hero"
+                          className="whitespace-nowrap"
+                          onClick={() => handleRenewBid(o)}
+                        >
+                          <TrendingDown className="h-3.5 w-3.5" />
+                          {t('Teklif Yenile', 'Renew Bid')}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            );
+          })}
         </div>
       )}
     </div>

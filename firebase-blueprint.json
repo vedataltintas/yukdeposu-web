@@ -5,11 +5,20 @@
       "description": "Private user account profile containing PII and role.",
       "type": "object",
       "properties": {
-        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "userId": { "type": "string", "description": "Firebase Auth UID (user_id)" },
+        "user_id": { "type": "string", "description": "Canonical user_id mirror of Firebase Auth UID" },
         "email": { "type": "string", "format": "email" },
-        "role": { "type": "string", "enum": ["musteri", "tasiyici", "admin"] },
+        "role": { "type": "string", "enum": ["musteri", "customer", "tasiyici", "company", "surucu", "driver", "admin"] },
+        "companyId": { "type": "string", "description": "Parent logistics company ID for company-attached drivers" },
+        "rating": { "type": "number", "description": "Marketplace reputation rating (1.0 - 5.0)" },
+        "name": { "type": "string", "description": "Display name (synced with fullName)" },
         "fullName": { "type": "string" },
         "phone": { "type": "string" },
+        "phoneNormalized": { "type": "string", "description": "E.164 normalized phone number for driver pairing" },
+        "fcm_token": { "type": "string", "description": "Firebase Cloud Messaging push notification token" },
+        "driverCode": { "type": "string", "description": "System Driver_ID (e.g. DRV-XXXXXX)" },
+        "linkedDriverId": { "type": "string", "description": "Matched drivers collection document ID" },
+        "pairedDeviceId": { "type": "string", "description": "Paired mobile/web device ID" },
         "companyName": { "type": "string" },
         "taxNo": { "type": "string" },
         "taxOffice": { "type": "string" },
@@ -28,7 +37,9 @@
         "userId": { "type": "string" },
         "displayName": { "type": "string" },
         "companyName": { "type": "string" },
-        "role": { "type": "string", "enum": ["musteri", "tasiyici", "admin"] },
+        "companyId": { "type": "string" },
+        "rating": { "type": "number" },
+        "role": { "type": "string", "enum": ["musteri", "customer", "tasiyici", "company", "surucu", "driver", "admin"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -50,11 +61,19 @@
       "description": "Freight listing and shipment lifecycle record.",
       "type": "object",
       "properties": {
+        "requestCode": { "type": "string", "description": "System Talep ID (e.g. TLP-XXXXXX)" },
+        "tripCode": { "type": "string", "description": "System Trip_ID created when tender is awarded (e.g. TRP-XXXXXX)" },
         "customerId": { "type": "string" },
         "customerName": { "type": "string" },
         "assignedCarrierId": { "type": "string" },
         "assignedCarrierName": { "type": "string" },
+        "assignedVehicleCode": { "type": "string" },
+        "assignedDriverCode": { "type": "string" },
+        "assignedDriverPhoneNormalized": { "type": "string" },
         "title": { "type": "string" },
+        "cargoType": { "type": "string", "description": "Cargo classification (e.g. Kuru Gıda, Makina, Paletli)" },
+        "targetDate": { "type": "string", "description": "Target pickup or delivery date (YYYY-MM-DD)" },
+        "acceptedBidId": { "type": "string", "description": "Winning offer document ID" },
         "description": { "type": "string" },
         "weightKg": { "type": "number" },
         "lengthCm": { "type": "number" },
@@ -79,13 +98,19 @@
     },
     "Offer": {
       "title": "Offer",
-      "description": "Carrier bid for a load request.",
+      "description": "Carrier or independent driver reverse-auction bid for a load request.",
       "type": "object",
       "properties": {
         "requestId": { "type": "string" },
         "customerId": { "type": "string" },
         "carrierId": { "type": "string" },
         "carrierName": { "type": "string" },
+        "bidderRole": { "type": "string", "enum": ["driver", "company", "tasiyici", "surucu", "admin"] },
+        "bidderRating": { "type": "number" },
+        "estimatedDelivery": { "type": "string", "description": "Estimated delivery duration (e.g. 16 Saat)" },
+        "vehicleId": { "type": "string" },
+        "vehiclePlate": { "type": "string" },
+        "vehicleBrandModel": { "type": "string" },
         "price": { "type": "number" },
         "message": { "type": "string" },
         "status": { "type": "string", "enum": ["pending", "accepted", "rejected", "withdrawn"] },
@@ -93,6 +118,21 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["requestId", "customerId", "carrierId", "carrierName", "price", "status", "createdAt", "updatedAt"]
+    },
+    "BidRank": {
+      "title": "BidRank",
+      "description": "Anonymous, non-PII reverse-auction price ledger enabling privacy-safe live rank calculation.",
+      "type": "object",
+      "properties": {
+        "offerId": { "type": "string" },
+        "requestId": { "type": "string" },
+        "bidderId": { "type": "string" },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected", "withdrawn"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["offerId", "requestId", "bidderId", "amount", "status", "createdAt", "updatedAt"]
     },
     "Contract": {
       "title": "Contract",
@@ -115,12 +155,22 @@
     },
     "Vehicle": {
       "title": "Vehicle",
-      "description": "Carrier fleet vehicle specification.",
+      "description": "Company inventory vehicle record (vehicle_id, plate_number, model, status).",
       "type": "object",
       "properties": {
         "carrierId": { "type": "string" },
+        "vehicle_id": { "type": "string", "description": "System Vehicle_ID (e.g. VEH-XXXXXX)" },
+        "vehicleCode": { "type": "string", "description": "Alias of vehicle_id (e.g. VEH-XXXXXX)" },
+        "plate_number": { "type": "string", "description": "Vehicle license plate number" },
         "plate": { "type": "string" },
+        "model": { "type": "string", "description": "Vehicle brand/model" },
         "brandModel": { "type": "string" },
+        "vehicle_type": { "type": "string", "description": "Vehicle class (e.g. tir, kamyon, kamyonet)" },
+        "assigned_driver_id": { "type": "string", "description": "Assigned company driver ID" },
+        "status": { "type": "string", "enum": ["boşta", "seferde"], "description": "Live inventory availability status" },
+        "activeAssignmentId": { "type": "string", "description": "Active assignment document ID locking this vehicle" },
+        "chassisNo": { "type": "string", "description": "Vehicle chassis / VIN number" },
+        "trackerDeviceNo": { "type": "string", "description": "GPS tracker device serial/IMEI number" },
         "loadLengthCm": { "type": "number" },
         "loadWidthCm": { "type": "number" },
         "loadHeightCm": { "type": "number" },
@@ -132,13 +182,19 @@
     },
     "Driver": {
       "title": "Driver",
-      "description": "Carrier driver record.",
+      "description": "Carrier driver record paired to phone/device via Driver_ID.",
       "type": "object",
       "properties": {
         "carrierId": { "type": "string" },
+        "driverCode": { "type": "string", "description": "System Driver_ID (e.g. DRV-XXXXXX)" },
         "vehicleId": { "type": "string" },
+        "driverUserId": { "type": "string" },
+        "driverEmail": { "type": "string" },
         "fullName": { "type": "string" },
         "phone": { "type": "string" },
+        "phoneNormalized": { "type": "string" },
+        "pairedDeviceId": { "type": "string" },
+        "pairedAt": { "type": "string", "format": "date-time" },
         "licenseNo": { "type": "string" },
         "licenseImageUri": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -148,18 +204,56 @@
     },
     "Assignment": {
       "title": "Assignment",
-      "description": "Vehicle and driver assignment to a load request.",
+      "description": "Bridge entity pairing vehicle_id and driver_id with status (bekliyor/aktif/tamamlandı) and assigned_at.",
       "type": "object",
       "properties": {
+        "assignment_id": { "type": "string", "description": "System Assignment_ID (e.g. ASN-XXXXXX)" },
+        "vehicle_id": { "type": "string", "description": "Paired vehicle reference / Vehicle_ID" },
+        "driver_id": { "type": "string", "description": "Paired driver reference / Driver_ID" },
+        "status": {
+          "type": "string",
+          "enum": ["bekliyor", "aktif", "tamamlandı", "auto_assigned", "pending_driver", "accepted", "in_transit", "completed", "rejected"]
+        },
+        "assigned_at": { "type": "string", "format": "date-time", "description": "Timestamp when vehicle/driver assignment occurred" },
+        "tripCode": { "type": "string", "description": "Linked Trip_ID (e.g. TRP-XXXXXX)" },
+        "requestCode": { "type": "string", "description": "Linked Talep ID (e.g. TLP-XXXXXX)" },
         "requestId": { "type": "string" },
         "carrierId": { "type": "string" },
         "vehicleId": { "type": "string" },
+        "vehicleCode": { "type": "string" },
         "driverId": { "type": "string" },
+        "driverCode": { "type": "string" },
+        "driverPhoneNormalized": { "type": "string" },
         "notes": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["requestId", "carrierId", "createdAt", "updatedAt"]
+      "required": ["carrierId", "createdAt", "updatedAt"]
+    },
+    "Trip": {
+      "title": "Trip",
+      "description": "Trip / work order record (trips) defining the job assigned to a paired vehicle and driver.",
+      "type": "object",
+      "properties": {
+        "trip_id": { "type": "string", "description": "System Trip_ID (e.g. TRP-XXXXXX)" },
+        "assignment_id": { "type": "string", "description": "Linked assignment document ID / Assignment_ID" },
+        "requestId": { "type": "string", "description": "Linked load_requests document ID" },
+        "requestCode": { "type": "string", "description": "Linked Talep ID (e.g. TLP-XXXXXX)" },
+        "carrierId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "vehicle_id": { "type": "string" },
+        "driver_id": { "type": "string" },
+        "driverUserId": { "type": "string" },
+        "driverEmail": { "type": "string" },
+        "driverPhoneNormalized": { "type": "string" },
+        "origin": { "type": "string", "description": "Pickup / departure location" },
+        "destination": { "type": "string", "description": "Delivery / arrival location" },
+        "cargo_details": { "type": "string", "description": "Cargo summary including title, weight, dimensions, and notes" },
+        "status": { "type": "string", "enum": ["bekliyor", "aktif", "tamamlandı", "iptal"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["trip_id", "assignment_id", "requestId", "carrierId", "origin", "destination", "cargo_details", "createdAt", "updatedAt"]
     },
     "LiveLocation": {
       "title": "LiveLocation",
@@ -253,7 +347,7 @@
         "userId": { "type": "string" },
         "userName": { "type": "string" },
         "action": { "type": "string" },
-        "role": { "type": "string", "enum": ["musteri", "tasiyici", "admin"] },
+        "role": { "type": "string", "enum": ["musteri", "tasiyici", "surucu", "driver", "admin"] },
         "changedBy": { "type": "string" },
         "changedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -298,6 +392,10 @@
       "schema": { "$ref": "#/entities/JobMessage" },
       "description": "Job chat messages and confirmation-gated assistant actions."
     },
+    "/load_requests/{requestId}/bid_ranks/{offerId}": {
+      "schema": { "$ref": "#/entities/BidRank" },
+      "description": "Privacy-safe reverse-auction bid price entries without rival identities."
+    },
     "/offers/{offerId}": {
       "schema": { "$ref": "#/entities/Offer" },
       "description": "Carrier bids scoped to carrier, load customer, and admin."
@@ -316,7 +414,11 @@
     },
     "/assignments/{assignmentId}": {
       "schema": { "$ref": "#/entities/Assignment" },
-      "description": "Carrier job assignments scoped to carrier and admin."
+      "description": "Vehicle-to-driver pairing bridge records (assignment_id, vehicle_id, driver_id, status, assigned_at)."
+    },
+    "/trips/{tripId}": {
+      "schema": { "$ref": "#/entities/Trip" },
+      "description": "Trips / work orders (trip_id, assignment_id, origin, destination, cargo_details) scoped to carrier, customer, assigned driver, and admin."
     },
     "/live_locations/{carrierId}": {
       "schema": { "$ref": "#/entities/LiveLocation" },

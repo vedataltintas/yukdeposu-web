@@ -19,6 +19,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { LeadForm } from '@/components/LeadForm';
 import { statusLabel, vehicleLabel } from '@/lib/constants';
+import { isDriverRole } from '@/lib/identifiers';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { apiFetch } from '@/lib/api';
@@ -101,6 +102,16 @@ export function LandingPage() {
               <Button size="lg" variant="hero" asChild>
                 <Link to="/auth">
                   {t('Google ile Giriş / Kayıt', 'Sign In / Register with Google')}
+                </Link>
+              </Button>
+              <Button
+                size="lg"
+                variant="outline"
+                className="border-white/30 bg-[#010c1e]/55 text-white hover:bg-white/20"
+                asChild
+              >
+                <Link to="/ihale">
+                  {t('Ters İhale Merkezi', 'Reverse Auction Hub')}
                 </Link>
               </Button>
               <Button
@@ -194,7 +205,7 @@ export function LandingPage() {
                       {item.pickupAddress} → {item.deliveryAddress}
                     </p>
                   </div>
-                  {role !== 'musteri' && (
+                  {role !== 'musteri' && !isDriverRole(role) && (
                     <div className="pt-1">
                       {isOpen ? (
                         <Button size="sm" className="w-full" asChild>

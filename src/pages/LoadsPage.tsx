@@ -2,17 +2,24 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  Award,
+  Building2,
+  Calendar,
+  Check,
+  Clock,
+  Handshake,
   Loader2,
   MapPin,
   MessageSquare,
   Package,
   PlusCircle,
-  Send,
-  Check,
-  X,
   Search,
+  Send,
+  Star,
+  TrendingDown,
   Truck,
-  Handshake,
+  User,
+  X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -31,6 +38,14 @@ import type { ResolvedDeliveryLocation } from '@/components/DeliveryGoogleMap';
 import { MapTracker } from '@/components/MapTracker';
 import { apiFetch } from '@/lib/api';
 import {
+  canPlaceBidProfile,
+  getLiveRankMessage,
+  getRankBadgeClasses,
+  isCompanyDriverProfile,
+  isCompanyRole,
+  isCustomerRole,
+} from '@/lib/identifiers';
+import {
   LOAD_VEHICLE_TYPES,
   offerStatusLabel,
   statusLabel,
@@ -42,9 +57,14 @@ import { toast } from 'sonner';
 
 interface LoadItem {
   id: string;
+  requestCode?: string;
+  tripCode?: string | null;
   customerId: string;
   assignedCarrierId: string | null;
+  acceptedBidId?: string | null;
   title: string;
+  cargoType?: string | null;
+  targetDate?: string | null;
   description: string | null;
   vehicleType: string;
   pickupAddress: string;
@@ -70,15 +90,31 @@ interface LoadDetailResponse {
   offers: Array<{
     id: string;
     rank: number;
+    isBestPrice?: boolean;
     carrierId: string;
     carrierName: string;
     carrierCompany: string | null;
+    bidderRole?: 'company' | 'driver';
+    bidderRating?: number;
+    estimatedDelivery?: string | null;
+    vehiclePlate?: string | null;
+    vehicleBrandModel?: string | null;
     price: number;
     counterPrice: number | null;
     counterBy: string | null;
     message: string | null;
     status: string;
+    createdAt?: string;
   }>;
+  myStanding?: {
+    rank: number | null;
+    totalBids: number;
+    leaderAmount: number | null;
+    myOfferId: string | null;
+    myPrice: number | null;
+    myEstimatedDelivery: string | null;
+    myMessage: string | null;
+  };
   messages: Array<{
     id: string;
     kind: string;
@@ -93,6 +129,10 @@ interface LoadDetailResponse {
     updatedAt: string;
   } | null;
   assignment: {
+    tripCode?: string | null;
+    requestCode?: string;
+    vehicleCode?: string | null;
+    driverCode?: string | null;
     vehiclePlate: string | null;
     vehicleModel: string | null;
     driverName: string | null;
@@ -124,9 +164,10 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [vehicleFilter, setVehicleFilter] = useState('');
   const offerInputRef = useRef<HTMLInputElement | null>(null);
-  const isCustomer = dbUser?.role === 'musteri';
-  const canBidRole =
-    dbUser?.role === 'tasiyici' || dbUser?.role === 'surucu' || dbUser?.role === 'admin';
+  const isCustomer = isCustomerRole(dbUser?.role);
+  const isCompany = isCompanyRole(dbUser?.role);
+  const isCompanyDriver = isCompanyDriverProfile(dbUser);
+  const canBidRole = canPlaceBidProfile(dbUser);
 
   const scopeParam = searchParams.get('scope');
   const loadParam = searchParams.get('load');
@@ -153,6 +194,8 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
 
   // Create Load form
   const [title, setTitle] = useState('');
+  const [cargoType, setCargoType] = useState('');
+  const [targetDate, setTargetDate] = useState('');
   const [vehicleType, setVehicleType] = useState<string>(LOAD_VEHICLE_TYPES[0].value);
   const [loadModes, setLoadModes] = useState<Array<'komple' | 'parsiyel'>>([]);
   const [pickupAddress, setPickupAddress] = useState('');
@@ -178,7 +221,10 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
 
   // Offer & Negotiation & Message forms
   const [offerPrice, setOfferPrice] = useState('');
+  const [offerDelivery, setOfferDelivery] = useState('');
   const [offerMessage, setOfferMessage] = useState('');
+  const [renewPrice, setRenewPrice] = useState('');
+  const [renewing, setRenewing] = useState(false);
   const [counterOfferMap, setCounterOfferMap] = useState<Record<string, string>>({});
   const [chatText, setChatText] = useState('');
   const [submittingOffer, setSubmittingOffer] = useState(false);
@@ -231,10 +277,12 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
             : metaParts.join(' · ')
           : trimmedDesc;
 
-      await apiFetch('/api/loads', {
+      const created = await apiFetch<{ id: string; requestCode?: string }>('/api/loads', {
         method: 'POST',
         body: JSON.stringify({
           title,
+          cargoType: cargoType.trim() || null,
+          targetDate: targetDate.trim() || null,
           vehicleType,
           pickupAddress,
           deliveryAddress,
@@ -247,7 +295,14 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
           description: combinedDescription,
         }),
       });
-      toast.success(t('Yük ilanı oluşturuldu.', 'Load request published.'));
+      toast.success(
+        created?.requestCode
+          ? t(
+              `Yük ilanı oluşturuldu (Talep ID: ${created.requestCode}).`,
+              `Load request published (Request ID: ${created.requestCode}).`
+            )
+          : t('Yük ilanı oluşturuldu.', 'Load request published.')
+      );
       qc.invalidateQueries({ queryKey: ['loads'] });
       navigate('/talepler');
     } catch (err) {
@@ -270,14 +325,17 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
         method: 'POST',
         body: JSON.stringify({
           price: Number(offerPrice),
+          estimatedDelivery: offerDelivery.trim() || null,
           message: offerMessage,
         }),
       });
-      toast.success(t('Teklifiniz gönderildi.', 'Your offer has been submitted.'));
+      toast.success(t('Teklifiniz gönderildi ve sıranız güncellendi.', 'Your bid has been submitted and your rank updated.'));
       setOfferPrice('');
+      setOfferDelivery('');
       setOfferMessage('');
       qc.invalidateQueries({ queryKey: ['load-detail', selectedId] });
       qc.invalidateQueries({ queryKey: ['loads'] });
+      qc.invalidateQueries({ queryKey: ['my-offers'] });
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : t('Teklif gönderilemedi.', 'Failed to send offer.')
@@ -287,15 +345,66 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
     }
   };
 
-  const handleOfferDecision = async (offerId: string, status: 'accepted' | 'rejected') => {
+  const handleRenewStandingBid = async (offerId: string, currentPrice: number | null) => {
+    const nextAmount = Number(renewPrice);
+    if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
+      toast.error(t('Geçerli bir yeni teklif tutarı girin.', 'Enter a valid new bid amount.'));
+      return;
+    }
+    if (currentPrice !== null && nextAmount >= currentPrice) {
+      toast.error(
+        t(
+          'Ters ihalede teklif yenilemek için mevcut teklifinizden daha düşük bir tutar girin.',
+          'Enter a lower amount than your current bid to improve your rank.'
+        )
+      );
+      return;
+    }
+    setRenewing(true);
     try {
-      await apiFetch(`/api/offers/${offerId}`, {
+      await apiFetch(`/api/offers/${offerId}/counter`, {
         method: 'PATCH',
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ counterPrice: nextAmount }),
       });
       toast.success(
+        t(
+          'Teklifiniz düşürüldü ve ihale sıranız canlı olarak güncellendi.',
+          'Your bid was lowered and your auction rank updated live.'
+        )
+      );
+      setRenewPrice('');
+      qc.invalidateQueries({ queryKey: ['load-detail', selectedId] });
+      qc.invalidateQueries({ queryKey: ['loads'] });
+      qc.invalidateQueries({ queryKey: ['my-offers'] });
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t('Teklif güncellenemedi.', 'Could not renew bid.')
+      );
+    } finally {
+      setRenewing(false);
+    }
+  };
+
+  const handleOfferDecision = async (offerId: string, status: 'accepted' | 'rejected') => {
+    try {
+      const result = await apiFetch<{ ok?: boolean; tripCode?: string | null }>(
+        `/api/offers/${offerId}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ status }),
+        }
+      );
+      toast.success(
         status === 'accepted'
-          ? t('Teklif kabul edildi ve sözleşme oluşturuldu.', 'Offer accepted and contract created.')
+          ? result?.tripCode
+            ? t(
+                `Teklif kabul edildi; sözleşme ve sefer kaydı oluşturuldu (Trip_ID: ${result.tripCode}).`,
+                `Offer accepted; contract and trip record created (Trip_ID: ${result.tripCode}).`
+              )
+            : t(
+                'Teklif kabul edildi; sözleşme ve Trip_ID sefer kaydı oluşturuldu.',
+                'Offer accepted; contract and Trip_ID work order created.'
+              )
           : t('Teklif reddedildi.', 'Offer rejected.')
       );
       qc.invalidateQueries({ queryKey: ['load-detail', selectedId] });
@@ -399,6 +508,30 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                     'e.g. Istanbul → Ankara 12 Pallets Dry Freight'
                   )}
                 />
+              </div>
+
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="load-cargo-type">{t('Yük Tipi', 'Cargo Type')}</Label>
+                  <Input
+                    id="load-cargo-type"
+                    value={cargoType}
+                    onChange={(e) => setCargoType(e.target.value)}
+                    placeholder={t(
+                      'ör. Paletli Kuru Gıda / Tekstil / Soğuk Zincir',
+                      'e.g. Palletized Dry Goods / Cold Chain'
+                    )}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="load-target-date">{t('Hedef Teslim Tarihi', 'Target Delivery Date')}</Label>
+                  <Input
+                    id="load-target-date"
+                    type="date"
+                    value={targetDate}
+                    onChange={(e) => setTargetDate(e.target.value)}
+                  />
+                </div>
               </div>
 
               <div className="grid gap-4 md:grid-cols-12 items-end">
@@ -594,12 +727,17 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
           <p className="text-sm text-muted-foreground">
             {isCustomer
               ? t(
-                  'Yalnızca kendi oluşturduğunuz yük taleplerini görüntüleyin, gelen teklifleri karşılaştırın ve sevkiyatları takip edin.',
-                  'View your own load requests, compare incoming bids, and track shipments.'
+                  'Yalnızca kendi oluşturduğunuz yük taleplerini görüntüleyin, en ucuzdan pahalıya sıralanan teklifleri karşılaştırın ve sevkiyatları takip edin.',
+                  'View your own load requests, compare bids sorted lowest-first, and track shipments.'
+                )
+              : isCompanyDriver
+              ? t(
+                  'Yük taleplerini ve güzergâh detaylarını görüntüleyin; teklif ve sözleşme işlemleri bağlı olduğunuz lojistik şirketi tarafından yürütülür.',
+                  'View load requests and route details; bidding and contracts are managed by your logistics company.'
                 )
               : t(
-                  'Vitrindeki ihaleleri filtreleyin, açık ilanlara teklif verin ve pazarlık yapın.',
-                  'Filter showcase tenders, submit offers on open loads, and negotiate directly.'
+                  'Açık ihalelere teklif verin, canlı ihale sıranızı gizli olarak takip edin ve teklif yenileyerek 1. sıraya yükselin.',
+                  'Bid on open tenders, track your live auction rank privately, and lower your bid to climb to #1.'
                 )}
           </p>
         </div>
@@ -617,7 +755,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
           <Input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t('Başlık veya şehir ara...', 'Search title or city...')}
+            placeholder={t('Başlık, şehir, Talep ID veya Trip_ID ara...', 'Search title, city, Request ID, or Trip_ID...')}
             className="pl-9"
           />
         </div>
@@ -713,10 +851,37 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                           : ''}
                       </span>
                     </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      {item.requestCode && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground">
+                          {t('Talep ID', 'Request ID')}: {item.requestCode}
+                        </span>
+                      )}
+                      {item.tripCode && (
+                        <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
+                          Trip_ID: {item.tripCode}
+                        </span>
+                      )}
+                    </div>
                     <div className="mt-1 font-semibold text-foreground">{item.title}</div>
                     <div className="mt-1 text-xs text-muted-foreground">
                       {item.pickupAddress} → {item.deliveryAddress}
                     </div>
+                    {(item.cargoType || item.targetDate) && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                        {item.cargoType && (
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-foreground">
+                            {item.cargoType}
+                          </span>
+                        )}
+                        {item.targetDate && (
+                          <span className="inline-flex items-center gap-1 tabular-nums">
+                            <Calendar className="h-3 w-3" />
+                            {item.targetDate}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="shrink-0 flex flex-col items-end gap-1.5">
                     <Button
@@ -785,10 +950,41 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                       {statusLabel(detail.load.status, lang)} · {t('Sahibi', 'Owner')}:{' '}
                       {detail.load.customerName}
                     </div>
+                    {(detail.load.requestCode || detail.load.tripCode || detail.assignment?.tripCode) && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {detail.load.requestCode && (
+                          <span className="rounded bg-muted px-2 py-0.5 font-mono text-[11px] font-medium text-foreground">
+                            {t('Talep ID', 'Request ID')}: {detail.load.requestCode}
+                          </span>
+                        )}
+                        {(detail.assignment?.tripCode || detail.load.tripCode) && (
+                          <span className="rounded bg-primary/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-primary">
+                            Trip_ID: {detail.assignment?.tripCode || detail.load.tripCode}
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <CardTitle>{detail.load.title}</CardTitle>
-                    <CardDescription>
-                      {detail.load.pickupAddress} → {detail.load.deliveryAddress}
-                      {detail.load.weightKg ? ` (${detail.load.weightKg} kg)` : ''}
+                    <CardDescription className="space-y-1">
+                      <div>
+                        {detail.load.pickupAddress} → {detail.load.deliveryAddress}
+                        {detail.load.weightKg ? ` (${detail.load.weightKg} kg)` : ''}
+                      </div>
+                      {(detail.load.cargoType || detail.load.targetDate) && (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
+                          {detail.load.cargoType && (
+                            <span className="rounded bg-muted px-2 py-0.5 text-foreground">
+                              {t('Yük Tipi', 'Cargo Type')}: {detail.load.cargoType}
+                            </span>
+                          )}
+                          {detail.load.targetDate && (
+                            <span className="inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 text-foreground tabular-nums">
+                              <Calendar className="h-3 w-3 text-primary" />
+                              {t('Hedef Tarih', 'Target Date')}: {detail.load.targetDate}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </CardDescription>
                   </div>
                   <Button
@@ -812,9 +1008,23 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
 
                 {detail.load.assignedCarrierId && (
                   <div className="rounded-lg border bg-muted/20 p-4 space-y-1.5 text-xs">
-                    <div className="flex items-center gap-1.5 font-semibold text-sm text-foreground">
-                      <Truck className="h-4 w-4 text-primary" />{' '}
-                      {t('Atanan Taşıyıcı & Filo Kartı', 'Assigned Carrier & Fleet Card')}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-semibold text-sm text-foreground">
+                        <Truck className="h-4 w-4 text-primary" />{' '}
+                        {t('İş Emri / Sefer & Filo Kartı', 'Work Order / Trip & Fleet Card')}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {detail.load.requestCode && (
+                          <span className="rounded bg-background border px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground">
+                            {t('Talep ID', 'Req ID')}: {detail.load.requestCode}
+                          </span>
+                        )}
+                        {(detail.assignment?.tripCode || detail.load.tripCode) && (
+                          <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
+                            Trip_ID: {detail.assignment?.tripCode || detail.load.tripCode}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div>
                       {t('Taşıyıcı', 'Carrier')}:{' '}
@@ -824,21 +1034,60 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                       {detail.load.carrierPhone ? ` · ${detail.load.carrierPhone}` : ''}
                     </div>
                     {detail.assignment && (
-                      <div className="text-muted-foreground">
-                        {detail.assignment.vehiclePlate && (
+                      <div className="text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1">
+                        {(detail.assignment.vehiclePlate || detail.assignment.vehicleCode) && (
                           <span>
-                            {t('Araç', 'Vehicle')}: {detail.assignment.vehiclePlate} (
-                            {detail.assignment.vehicleModel || '-'}) ·{' '}
+                            {t('Araç', 'Vehicle')}:{' '}
+                            {detail.assignment.vehicleCode && (
+                              <span className="font-mono font-medium text-foreground mr-1">
+                                [{detail.assignment.vehicleCode}]
+                              </span>
+                            )}
+                            {detail.assignment.vehiclePlate || '-'}{' '}
+                            {detail.assignment.vehicleModel ? `(${detail.assignment.vehicleModel})` : ''}
                           </span>
                         )}
-                        {detail.assignment.driverName && (
+                        {(detail.assignment.driverName || detail.assignment.driverCode) && (
                           <span>
-                            {t('Sürücü', 'Driver')}: {detail.assignment.driverName}{' '}
+                            · {t('Sürücü', 'Driver')}:{' '}
+                            {detail.assignment.driverCode && (
+                              <span className="font-mono font-medium text-foreground mr-1">
+                                [{detail.assignment.driverCode}]
+                              </span>
+                            )}
+                            {detail.assignment.driverName || '-'}{' '}
                             {detail.assignment.driverPhone || ''}
                           </span>
                         )}
                       </div>
                     )}
+                    {isCompany &&
+                      detail.load.assignedCarrierId === dbUser?.id &&
+                      detail.load.status === 'assigned' &&
+                      !detail.assignment?.driverName && (
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 p-3">
+                          <div className="space-y-0.5">
+                            <div className="font-semibold text-foreground">
+                              {t('Araç ve Sürücü Ata', 'Assign Vehicle & Driver')}
+                            </div>
+                            <p className="text-[11px] text-muted-foreground">
+                              {t(
+                                'İhaleyi kazandınız. Filom panelinden araç ve sürücü eşleştirerek görevi sürücü ekranına düşürün.',
+                                'You won this auction. Pair a fleet vehicle and driver to dispatch the trip to the driver screen.'
+                              )}
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="whitespace-nowrap shrink-0"
+                            onClick={() => navigate('/tasiyici')}
+                          >
+                            <Truck className="h-3.5 w-3.5" />
+                            {t('Araç ve Sürücü Ata', 'Assign Vehicle & Driver')}
+                          </Button>
+                        </div>
+                      )}
                   </div>
                 )}
 
@@ -878,32 +1127,102 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
 
                 {canBidRole && detail.load.customerId !== dbUser?.id && (
                   detail.load.status === 'open' ? (
-                    <form onSubmit={handleSubmitOffer} className="space-y-3 rounded-lg border p-4 bg-muted/20">
-                      <div className="text-sm font-semibold">{t('Teklif Ver', 'Submit a Bid')}</div>
-                      <div className="grid gap-3 md:grid-cols-3">
-                        <Input
-                          ref={offerInputRef}
-                          type="number"
-                          required
-                          min="1"
-                          value={offerPrice}
-                          onChange={(e) => setOfferPrice(e.target.value)}
-                          placeholder={t('Fiyat (TL)', 'Price (TL)')}
-                        />
-                        <Input
-                          className="md:col-span-2"
-                          value={offerMessage}
-                          onChange={(e) => setOfferMessage(e.target.value)}
-                          placeholder={t(
-                            'Not (ör. Yarın sabah yükleyebiliriz)',
-                            'Note (e.g. Ready for pickup tomorrow morning)'
-                          )}
-                        />
-                      </div>
-                      <Button type="submit" size="sm" disabled={submittingOffer}>
-                        {t('Teklif Ver', 'Place Bid')}
-                      </Button>
-                    </form>
+                    <div className="space-y-3">
+                      {detail.myStanding?.rank && detail.myStanding.myOfferId && (
+                        <div className="rounded-xl border border-border bg-muted/20 p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-semibold tabular-nums ${getRankBadgeClasses(
+                                  detail.myStanding.rank
+                                )}`}
+                              >
+                                {detail.myStanding.rank}. {t('Sıra', 'Rank')}
+                              </span>
+                              <span className="text-sm font-semibold text-foreground">
+                                {t('Canlı İhale Sıranız', 'Your Live Auction Rank')}
+                              </span>
+                            </div>
+                            {detail.myStanding.myPrice !== null && (
+                              <span className="text-sm font-bold tabular-nums text-foreground">
+                                {detail.myStanding.myPrice.toLocaleString(numLocale)} TL
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {getLiveRankMessage(
+                              detail.myStanding.rank,
+                              detail.myStanding.totalBids,
+                              detail.myStanding.myPrice,
+                              detail.myStanding.leaderAmount,
+                              lang === 'en' ? 'en' : 'tr'
+                            )}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <Input
+                              type="number"
+                              min="1"
+                              className="h-8 max-w-[200px] text-xs tabular-nums"
+                              value={renewPrice}
+                              onChange={(e) => setRenewPrice(e.target.value)}
+                              placeholder={t('Daha düşük fiyat (TL)', 'Lower price (TL)')}
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={renewing}
+                              className="whitespace-nowrap shrink-0"
+                              onClick={() =>
+                                handleRenewStandingBid(
+                                  detail.myStanding!.myOfferId!,
+                                  detail.myStanding!.myPrice
+                                )
+                              }
+                            >
+                              <TrendingDown className="h-3.5 w-3.5" />
+                              {t('Teklif Yenile', 'Lower Bid')}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
+                      <form onSubmit={handleSubmitOffer} className="space-y-3 rounded-lg border p-4 bg-muted/20">
+                        <div className="text-sm font-semibold">
+                          {detail.myStanding?.rank
+                            ? t('Teklifi Güncelle / Yeniden Gönder', 'Update / Resubmit Bid')
+                            : t('Teklif Ver', 'Submit a Bid')}
+                        </div>
+                        <div className="grid gap-3 md:grid-cols-3">
+                          <Input
+                            ref={offerInputRef}
+                            type="number"
+                            required
+                            min="1"
+                            value={offerPrice}
+                            onChange={(e) => setOfferPrice(e.target.value)}
+                            placeholder={t('Fiyat (TL)', 'Price (TL)')}
+                          />
+                          <Input
+                            value={offerDelivery}
+                            onChange={(e) => setOfferDelivery(e.target.value)}
+                            placeholder={t('Tahmini Teslim (ör. 18 saat)', 'Est. Delivery (e.g. 18h)')}
+                          />
+                          <Input
+                            value={offerMessage}
+                            onChange={(e) => setOfferMessage(e.target.value)}
+                            placeholder={t(
+                              'Not (ör. Yarın sabah yükleyebiliriz)',
+                              'Note (e.g. Ready tomorrow morning)'
+                            )}
+                          />
+                        </div>
+                        <Button type="submit" size="sm" disabled={submittingOffer} className="whitespace-nowrap">
+                          {detail.myStanding?.rank
+                            ? t('Teklif Yenile', 'Update Bid')
+                            : t('Teklif Ver', 'Place Bid')}
+                        </Button>
+                      </form>
+                    </div>
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/25 p-4">
                       <div className="space-y-0.5">
@@ -912,8 +1231,8 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                         </div>
                         <p className="text-xs text-muted-foreground">
                           {t(
-                            'Bu ihale taşımaya döndüğü için vitrinde görüntülenir ancak yeni tekliflere kapalıdır.',
-                            'This tender has transitioned to active transit and is no longer accepting new bids.'
+                            'Bu ihale atandığı veya taşımaya döndüğü için yeni tekliflere kapalıdır.',
+                            'This tender has been assigned or is in transit and is no longer accepting bids.'
                           )}
                         </p>
                       </div>
@@ -924,15 +1243,23 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                   )
                 )}
 
-                <div className="space-y-2 border-t pt-4">
-                  <div className="text-sm font-semibold">
-                    {t('Teklif Sıralaması & Pazarlık', 'Ranked Bids & Negotiation')} ({detail.offers.length})
-                  </div>
-                  {detail.offers.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      {t('Henüz teklif verilmemiş.', 'No offers submitted yet.')}
-                    </p>
-                  ) : (
+                {!isCompanyDriver && (
+                  <div className="space-y-2 border-t pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-sm font-semibold">
+                        {t('Gelen Teklifler (En Düşükten Pahalıya)', 'Ranked Bids (Lowest First)')} ({detail.offers.length})
+                      </div>
+                      {detail.offers.length > 0 && (
+                        <span className="text-[11px] text-muted-foreground">
+                          {t('Eşit fiyatta erken teklif üst sırada yer alır', 'Ties favor earlier timestamp')}
+                        </span>
+                      )}
+                    </div>
+                    {detail.offers.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        {t('Henüz teklif verilmemiş.', 'No offers submitted yet.')}
+                      </p>
+                    ) : (
                     <div className="space-y-2">
                       {detail.offers.map((o) => {
                         const customerCountered =
@@ -951,17 +1278,72 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                             o.carrierId === dbUser?.id);
 
                         return (
-                          <div key={o.id} className="space-y-2 rounded-lg border p-3 text-sm">
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                              <div>
-                                <div className="text-xs text-muted-foreground">
-                                  {t('Sıra', 'Rank')} #{o.rank} · {offerStatusLabel(o.status, lang)}
+                          <div
+                            key={o.id}
+                            className={`space-y-2 rounded-lg border p-3 text-sm ${
+                              o.isBestPrice
+                                ? 'border-emerald-500/40 bg-emerald-500/[0.04]'
+                                : 'border-border bg-card'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                  <span
+                                    className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${getRankBadgeClasses(
+                                      o.rank
+                                    )}`}
+                                  >
+                                    {o.rank}. {t('Sıra', 'Rank')}
+                                  </span>
+                                  {o.isBestPrice && (
+                                    <span className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                                      <Award className="h-3 w-3" />
+                                      {t('En İyi Fiyat', 'Best Price')}
+                                    </span>
+                                  )}
+                                  <span className="text-muted-foreground">
+                                    · {offerStatusLabel(o.status, lang)}
+                                  </span>
                                 </div>
-                                <div className="font-semibold tabular-nums">
-                                  {o.price.toLocaleString(numLocale)} TL ·{' '}
-                                  <span className="font-normal text-muted-foreground">
+                                <div className="flex flex-wrap items-center gap-2 font-semibold tabular-nums">
+                                  <span className="text-base">{o.price.toLocaleString(numLocale)} TL</span>
+                                  <span className="font-normal text-foreground">
                                     {o.carrierCompany || o.carrierName}
                                   </span>
+                                  <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                                    {o.bidderRole === 'driver' ? (
+                                      <>
+                                        <User className="h-3 w-3" />
+                                        {t('Bireysel Sürücü', 'Individual Driver')}
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Building2 className="h-3 w-3" />
+                                        {t('Lojistik Şirketi', 'Logistics Company')}
+                                      </>
+                                    )}
+                                  </span>
+                                  {typeof o.bidderRating === 'number' && (
+                                    <span className="inline-flex items-center gap-0.5 text-xs font-medium text-amber-600 dark:text-amber-400 tabular-nums">
+                                      <Star className="h-3 w-3 fill-current" />
+                                      {o.bidderRating.toFixed(1)}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                                  {(o.vehiclePlate || o.vehicleBrandModel) && (
+                                    <span className="inline-flex items-center gap-1">
+                                      <Truck className="h-3 w-3" />
+                                      {[o.vehiclePlate, o.vehicleBrandModel].filter(Boolean).join(' · ')}
+                                    </span>
+                                  )}
+                                  {o.estimatedDelivery && (
+                                    <span className="inline-flex items-center gap-1">
+                                      <Clock className="h-3 w-3" />
+                                      {t('Tahmini Teslim', 'Est. Delivery')}: {o.estimatedDelivery}
+                                    </span>
+                                  )}
                                 </div>
                                 {o.counterPrice !== null && (
                                   <div className="text-xs font-medium text-primary tabular-nums">
@@ -973,16 +1355,17 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                                   <div className="text-xs text-muted-foreground">{o.message}</div>
                                 )}
                               </div>
-                              <div className="flex flex-wrap items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
                                 {canAccept && (
                                   <Button
                                     size="sm"
+                                    className="whitespace-nowrap"
                                     onClick={() => handleOfferDecision(o.id, 'accepted')}
                                   >
                                     <Check className="h-3.5 w-3.5" />
                                     {customerCountered
                                       ? t('Karşı Teklifi Onayla', 'Accept Counter-Offer')
-                                      : t('Kabul Et', 'Accept')}
+                                      : t('Teklifi Kabul Et', 'Accept Bid')}
                                   </Button>
                                 )}
                                 {o.status === 'pending' &&
@@ -991,6 +1374,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                                     <Button
                                       size="sm"
                                       variant="outline"
+                                      className="whitespace-nowrap"
                                       onClick={() => handleOfferDecision(o.id, 'rejected')}
                                     >
                                       <X className="h-3.5 w-3.5" /> {t('Reddet', 'Reject')}
@@ -1004,7 +1388,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                                 <Input
                                   type="number"
                                   min="1"
-                                  className="h-8 text-xs"
+                                  className="h-8 text-xs tabular-nums"
                                   value={counterOfferMap[o.id] ?? ''}
                                   onChange={(e) =>
                                     setCounterOfferMap((prev) => ({
@@ -1012,19 +1396,30 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                                       [o.id]: e.target.value,
                                     }))
                                   }
-                                  placeholder={t(
-                                    'Pazarlık / karşı teklif (TL)',
-                                    'Negotiate / counter-offer (TL)'
-                                  )}
+                                  placeholder={
+                                    o.carrierId === dbUser?.id
+                                      ? t('Yeni düşük teklif (TL)', 'New lower bid (TL)')
+                                      : t('Pazarlık / karşı teklif (TL)', 'Negotiate / counter-offer (TL)')
+                                  }
                                 />
                                 <Button
                                   type="button"
                                   size="sm"
                                   variant="outline"
+                                  className="whitespace-nowrap shrink-0"
                                   onClick={() => handleCounterOffer(o.id)}
                                 >
-                                  <Handshake className="h-3.5 w-3.5" />{' '}
-                                  {t('Pazarlık Yap', 'Counter')}
+                                  {o.carrierId === dbUser?.id ? (
+                                    <>
+                                      <TrendingDown className="h-3.5 w-3.5" />{' '}
+                                      {t('Teklif Yenile', 'Lower Bid')}
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Handshake className="h-3.5 w-3.5" />{' '}
+                                      {t('Pazarlık Yap', 'Counter')}
+                                    </>
+                                  )}
                                 </Button>
                               </div>
                             )}
@@ -1033,7 +1428,8 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                       })}
                     </div>
                   )}
-                </div>
+                  </div>
+                )}
 
                 <div className="space-y-3 border-t pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">

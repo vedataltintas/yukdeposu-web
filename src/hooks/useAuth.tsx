@@ -29,7 +29,7 @@ import {
 import { setPendingSignupProfile } from '@/lib/firestore-api';
 import { buildDemoSignupPayload } from '@/lib/demo-signup';
 
-export type AppRole = 'musteri' | 'tasiyici' | 'surucu' | 'admin';
+export type AppRole = 'musteri' | 'customer' | 'tasiyici' | 'company' | 'surucu' | 'driver' | 'admin';
 export type SelectableRole = 'musteri' | 'tasiyici' | 'surucu';
 export type AdminDepartment = string;
 
@@ -38,6 +38,8 @@ export interface DbUserProfile {
   uid: string;
   email: string;
   role: AppRole;
+  companyId?: string | null;
+  rating?: number | null;
   department: AdminDepartment | null;
   fullName: string | null;
   phone: string | null;
@@ -45,6 +47,10 @@ export interface DbUserProfile {
   taxNo: string | null;
   taxOffice: string | null;
   address: string | null;
+  driverCode?: string | null;
+  linkedDriverId?: string | null;
+  pairedDeviceId?: string | null;
+  fcmToken?: string | null;
 }
 
 interface AuthContextValue {

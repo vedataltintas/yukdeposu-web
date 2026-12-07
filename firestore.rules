@@ -37,6 +37,43 @@ service cloud.firestore {
              request.auth.token.email_verified == true;
     }
 
+    function hasVerifiedTokenPhone() {
+      return isSignedIn() &&
+             ('phone_number' in request.auth.token) &&
+             request.auth.token.phone_number is string &&
+             request.auth.token.phone_number.size() >= 8;
+    }
+
+    function isCompanyDriver() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['surucu', 'driver'] &&
+             (
+               ('companyId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.companyId is string &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.companyId.size() > 0) ||
+               ('linkedDriverId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.linkedDriverId is string &&
+                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.linkedDriverId.size() > 0)
+             );
+    }
+
+    function isNotDriver() {
+      return !isCompanyDriver();
+    }
+
+    function canBidOnLoads() {
+      return isAdmin() || (
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        (
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['tasiyici', 'company', 'admin'] ||
+          (
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['surucu', 'driver'] &&
+            !isCompanyDriver()
+          )
+        )
+      );
+    }
+
     function isValidTimestampField(ts) {
       return ts is timestamp && ts <= request.time;
     }
@@ -57,10 +94,19 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.userId is string && isValidId(data.userId) &&
+             isOptionalString(data, 'user_id', 128) &&
              data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
-             data.role in ['musteri', 'tasiyici', 'surucu', 'admin'] &&
+             data.role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver', 'admin'] &&
+             isOptionalString(data, 'companyId', 128) &&
+             (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
              data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+             isOptionalString(data, 'name', 100) &&
              isOptionalString(data, 'phone', 40) &&
+             isOptionalString(data, 'phoneNormalized', 40) &&
+             isOptionalString(data, 'fcm_token', 512) &&
+             isOptionalString(data, 'driverCode', 40) &&
+             isOptionalString(data, 'linkedDriverId', 128) &&
+             isOptionalString(data, 'pairedDeviceId', 128) &&
              isOptionalString(data, 'companyName', 140) &&
              isOptionalString(data, 'taxNo', 40) &&
              isOptionalString(data, 'taxOffice', 120) &&
@@ -73,8 +119,10 @@ service cloud.firestore {
     function isValidPublicProfile(data) {
       return data.userId is string && isValidId(data.userId) &&
              data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 100 &&
-             data.role in ['musteri', 'tasiyici', 'surucu', 'admin'] &&
+             data.role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver', 'admin'] &&
              isOptionalString(data, 'companyName', 140) &&
+             isOptionalString(data, 'companyId', 128) &&
+             (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
              isValidTimestampField(data.createdAt) &&
              isValidTimestampField(data.updatedAt);
     }
@@ -88,16 +136,24 @@ service cloud.firestore {
     function isValidLoadRequest(data) {
       return data.customerId is string && isValidId(data.customerId) &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+             isOptionalString(data, 'requestCode', 40) &&
+             isOptionalString(data, 'tripCode', 40) &&
              isOptionalString(data, 'assignedCarrierId', 128) &&
              isOptionalString(data, 'assignedCarrierName', 120) &&
              isOptionalString(data, 'assignedVehicleId', 128) &&
+             isOptionalString(data, 'assignedVehicleCode', 40) &&
              isOptionalString(data, 'assignedVehiclePlate', 30) &&
              isOptionalString(data, 'assignedVehicleBrandModel', 100) &&
              isOptionalString(data, 'assignedDriverId', 128) &&
+             isOptionalString(data, 'assignedDriverCode', 40) &&
              isOptionalString(data, 'assignedDriverUserId', 128) &&
              isOptionalString(data, 'assignedDriverEmail', 200) &&
+             isOptionalString(data, 'assignedDriverPhoneNormalized', 40) &&
              isOptionalString(data, 'assignedDriverName', 120) &&
              data.title is string && data.title.size() >= 3 && data.title.size() <= 200 &&
+             isOptionalString(data, 'cargoType', 80) &&
+             isOptionalString(data, 'targetDate', 40) &&
+             isOptionalString(data, 'acceptedBidId', 128) &&
              isOptionalString(data, 'description', 2000) &&
              data.weightKg is number && data.weightKg > 0 &&
              isOptionalPositiveNumber(data, 'lengthCm') &&
@@ -125,11 +181,24 @@ service cloud.firestore {
              data.customerId is string && isValidId(data.customerId) &&
              data.carrierId is string && isValidId(data.carrierId) &&
              data.carrierName is string && data.carrierName.size() >= 1 && data.carrierName.size() <= 120 &&
+             (!('bidderRole' in data) || data.bidderRole in ['driver', 'company', 'tasiyici', 'surucu', 'admin']) &&
+             (!('bidderRating' in data) || (data.bidderRating is number && data.bidderRating >= 0 && data.bidderRating <= 5)) &&
+             isOptionalString(data, 'estimatedDelivery', 80) &&
              isOptionalString(data, 'vehicleId', 128) &&
              isOptionalString(data, 'vehiclePlate', 30) &&
              isOptionalString(data, 'vehicleBrandModel', 100) &&
              data.price is number && data.price > 0 &&
              isOptionalString(data, 'message', 1000) &&
+             data.status in ['pending', 'accepted', 'rejected', 'withdrawn'] &&
+             isValidTimestampField(data.createdAt) &&
+             isValidTimestampField(data.updatedAt);
+    }
+
+    function isValidBidRank(data) {
+      return data.offerId is string && isValidId(data.offerId) &&
+             data.requestId is string && isValidId(data.requestId) &&
+             data.bidderId is string && isValidId(data.bidderId) &&
+             data.amount is number && data.amount > 0 &&
              data.status in ['pending', 'accepted', 'rejected', 'withdrawn'] &&
              isValidTimestampField(data.createdAt) &&
              isValidTimestampField(data.updatedAt);
@@ -151,8 +220,18 @@ service cloud.firestore {
 
     function isValidVehicle(data) {
       return data.carrierId is string && isValidId(data.carrierId) &&
+             isOptionalString(data, 'vehicle_id', 40) &&
+             isOptionalString(data, 'vehicleCode', 40) &&
              data.plate is string && data.plate.size() >= 2 && data.plate.size() <= 30 &&
+             isOptionalString(data, 'plate_number', 30) &&
+             isOptionalString(data, 'model', 100) &&
              isOptionalString(data, 'brandModel', 100) &&
+             isOptionalString(data, 'vehicle_type', 50) &&
+             isOptionalString(data, 'assigned_driver_id', 128) &&
+             (!('status' in data) || data.status in ['boşta', 'seferde']) &&
+             isOptionalString(data, 'activeAssignmentId', 128) &&
+             isOptionalString(data, 'chassisNo', 64) &&
+             isOptionalString(data, 'trackerDeviceNo', 64) &&
              isOptionalPositiveNumber(data, 'loadLengthCm') &&
              isOptionalPositiveNumber(data, 'loadWidthCm') &&
              isOptionalPositiveNumber(data, 'loadHeightCm') &&
@@ -163,11 +242,15 @@ service cloud.firestore {
 
     function isValidDriver(data) {
       return data.carrierId is string && isValidId(data.carrierId) &&
+             isOptionalString(data, 'driverCode', 40) &&
              isOptionalString(data, 'vehicleId', 128) &&
              isOptionalString(data, 'driverUserId', 128) &&
              isOptionalString(data, 'driverEmail', 200) &&
              data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
              isOptionalString(data, 'phone', 40) &&
+             isOptionalString(data, 'phoneNormalized', 40) &&
+             isOptionalString(data, 'pairedDeviceId', 128) &&
+             (!('pairedAt' in data) || isValidTimestampField(data.pairedAt)) &&
              isOptionalString(data, 'licenseNo', 50) &&
              isOptionalString(data, 'licenseImageUri', 1000) &&
              isValidTimestampField(data.createdAt) &&
@@ -175,18 +258,27 @@ service cloud.firestore {
     }
 
     function isValidAssignment(data) {
-      return data.requestId is string && isValidId(data.requestId) &&
+      return isOptionalString(data, 'requestId', 128) &&
              data.carrierId is string && isValidId(data.carrierId) &&
+             isOptionalString(data, 'assignment_id', 64) &&
+             isOptionalString(data, 'vehicle_id', 128) &&
+             isOptionalString(data, 'driver_id', 128) &&
+             (!('assigned_at' in data) || isValidTimestampField(data.assigned_at)) &&
+             isOptionalString(data, 'tripCode', 40) &&
+             isOptionalString(data, 'requestCode', 40) &&
              isOptionalString(data, 'carrierName', 120) &&
              isOptionalString(data, 'customerId', 128) &&
              isOptionalString(data, 'customerName', 120) &&
              isOptionalString(data, 'vehicleId', 128) &&
+             isOptionalString(data, 'vehicleCode', 40) &&
              isOptionalString(data, 'vehiclePlate', 30) &&
              isOptionalString(data, 'vehicleBrandModel', 100) &&
              isOptionalPositiveNumber(data, 'vehicleCapacityKg') &&
              isOptionalString(data, 'driverId', 128) &&
+             isOptionalString(data, 'driverCode', 40) &&
              isOptionalString(data, 'driverUserId', 128) &&
              isOptionalString(data, 'driverEmail', 200) &&
+             isOptionalString(data, 'driverPhoneNormalized', 40) &&
              isOptionalString(data, 'driverName', 120) &&
              isOptionalString(data, 'driverPhone', 40) &&
              isOptionalString(data, 'loadTitle', 200) &&
@@ -198,10 +290,30 @@ service cloud.firestore {
              isOptionalNumber(data, 'deliveryLng') &&
              isOptionalPositiveNumber(data, 'weightKg') &&
              isOptionalString(data, 'vehicleType', 50) &&
-             (!('status' in data) || data.status in ['auto_assigned', 'pending_driver', 'accepted', 'in_transit', 'completed', 'rejected']) &&
+             (!('status' in data) || data.status in ['bekliyor', 'aktif', 'tamamlandı', 'auto_assigned', 'pending_driver', 'accepted', 'in_transit', 'completed', 'rejected']) &&
              (!('autoAssigned' in data) || data.autoAssigned is bool) &&
              isOptionalString(data, 'notes', 500) &&
              (!('acceptedAt' in data) || isValidTimestampField(data.acceptedAt)) &&
+             isValidTimestampField(data.createdAt) &&
+             isValidTimestampField(data.updatedAt);
+    }
+
+    function isValidTrip(data) {
+      return data.trip_id is string && data.trip_id.size() >= 2 && data.trip_id.size() <= 40 &&
+             data.assignment_id is string && isValidId(data.assignment_id) &&
+             data.requestId is string && isValidId(data.requestId) &&
+             data.carrierId is string && isValidId(data.carrierId) &&
+             isOptionalString(data, 'requestCode', 40) &&
+             isOptionalString(data, 'customerId', 128) &&
+             isOptionalString(data, 'vehicle_id', 128) &&
+             isOptionalString(data, 'driver_id', 128) &&
+             isOptionalString(data, 'driverUserId', 128) &&
+             isOptionalString(data, 'driverEmail', 200) &&
+             isOptionalString(data, 'driverPhoneNormalized', 40) &&
+             data.origin is string && data.origin.size() >= 1 && data.origin.size() <= 300 &&
+             data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 300 &&
+             data.cargo_details is string && data.cargo_details.size() >= 1 && data.cargo_details.size() <= 2000 &&
+             (!('status' in data) || data.status in ['bekliyor', 'aktif', 'tamamlandı', 'iptal']) &&
              isValidTimestampField(data.createdAt) &&
              isValidTimestampField(data.updatedAt);
     }
@@ -279,7 +391,7 @@ service cloud.firestore {
       return data.userId is string && isValidId(data.userId) &&
              data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
              data.action is string && data.action.size() >= 1 && data.action.size() <= 40 &&
-             data.role in ['musteri', 'tasiyici', 'surucu', 'admin'] &&
+             data.role in ['musteri', 'tasiyici', 'surucu', 'driver', 'admin'] &&
              data.changedBy is string && isValidId(data.changedBy) &&
              isValidTimestampField(data.changedAt) &&
              isValidTimestampField(data.createdAt);
@@ -313,8 +425,8 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == userId &&
                        incoming().keys().hasAll(['userId', 'email', 'role', 'fullName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'email', 'role', 'fullName', 'phone', 'companyName', 'taxNo', 'taxOffice', 'address', 'department', 'createdAt', 'updatedAt']) &&
-                       (incoming().role in ['musteri', 'tasiyici', 'surucu'] || isAdmin()) &&
+                       incoming().keys().hasOnly(['userId', 'user_id', 'email', 'role', 'companyId', 'rating', 'name', 'fullName', 'phone', 'phoneNormalized', 'fcm_token', 'driverCode', 'linkedDriverId', 'pairedDeviceId', 'companyName', 'taxNo', 'taxOffice', 'address', 'department', 'createdAt', 'updatedAt']) &&
+                       (incoming().role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver'] || isAdmin()) &&
                        isValidUserProfile(incoming());
       allow update: if isSignedIn() &&
                        isValidId(userId) &&
@@ -326,8 +438,8 @@ service cloud.firestore {
                          (
                            request.auth.uid == userId &&
                            incoming().email == existing().email &&
-                           (incoming().role in ['musteri', 'tasiyici', 'surucu'] || incoming().role == existing().role) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'companyName', 'taxNo', 'taxOffice', 'address', 'role', 'updatedAt'])
+                           (incoming().role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver'] || incoming().role == existing().role) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['user_id', 'companyId', 'rating', 'name', 'fullName', 'phone', 'phoneNormalized', 'fcm_token', 'driverCode', 'linkedDriverId', 'pairedDeviceId', 'companyName', 'taxNo', 'taxOffice', 'address', 'role', 'updatedAt'])
                          )
                        );
       allow delete: if isAdmin();
@@ -362,14 +474,14 @@ service cloud.firestore {
 
     match /public_profiles/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
-      allow list: if isSignedIn() && resource.data.role in ['musteri', 'tasiyici', 'surucu', 'admin'];
+      allow list: if isSignedIn() && resource.data.role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver', 'admin'];
       allow create: if isSignedIn() &&
                        isValidId(userId) &&
                        request.auth.uid == userId &&
                        incoming().userId == userId &&
                        incoming().keys().hasAll(['userId', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'companyName', 'role', 'createdAt', 'updatedAt']) &&
-                       (incoming().role in ['musteri', 'tasiyici', 'surucu'] || isAdmin()) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'companyName', 'companyId', 'rating', 'role', 'createdAt', 'updatedAt']) &&
+                       (incoming().role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver'] || isAdmin()) &&
                        isValidPublicProfile(incoming());
       allow update: if isSignedIn() &&
                        isValidId(userId) &&
@@ -380,8 +492,8 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            request.auth.uid == userId &&
-                           (incoming().role in ['musteri', 'tasiyici', 'surucu'] || incoming().role == existing().role) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'companyName', 'role', 'updatedAt'])
+                           (incoming().role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver'] || incoming().role == existing().role) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'companyName', 'companyId', 'rating', 'role', 'updatedAt'])
                          )
                        );
       allow delete: if isAdmin();
@@ -394,6 +506,7 @@ service cloud.firestore {
         (('assignedCarrierId' in existing()) && existing().assignedCarrierId == request.auth.uid) ||
         (('assignedDriverUserId' in existing()) && existing().assignedDriverUserId == request.auth.uid) ||
         (hasVerifiedTokenEmail() && ('assignedDriverEmail' in existing()) && existing().assignedDriverEmail == request.auth.token.email) ||
+        (hasVerifiedTokenPhone() && ('assignedDriverPhoneNormalized' in existing()) && existing().assignedDriverPhoneNormalized == request.auth.token.phone_number) ||
         isAdmin()
       );
       allow list: if isSignedIn() && (
@@ -402,6 +515,7 @@ service cloud.firestore {
         resource.data.assignedCarrierId == request.auth.uid ||
         resource.data.assignedDriverUserId == request.auth.uid ||
         (hasVerifiedTokenEmail() && resource.data.assignedDriverEmail == request.auth.token.email) ||
+        (hasVerifiedTokenPhone() && resource.data.assignedDriverPhoneNormalized == request.auth.token.phone_number) ||
         isAdmin()
       );
       allow create: if isSignedIn() &&
@@ -410,7 +524,7 @@ service cloud.firestore {
                        incoming().status == 'open' &&
                        !('assignedCarrierId' in incoming()) &&
                        incoming().keys().hasAll(['customerId', 'customerName', 'title', 'weightKg', 'vehicleType', 'pickupAddress', 'deliveryAddress', 'status', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['customerId', 'customerName', 'title', 'description', 'weightKg', 'lengthCm', 'widthCm', 'heightCm', 'vehicleType', 'pickupAddress', 'deliveryAddress', 'pickupLat', 'pickupLng', 'deliveryLat', 'deliveryLng', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['requestCode', 'customerId', 'customerName', 'title', 'cargoType', 'targetDate', 'description', 'weightKg', 'lengthCm', 'widthCm', 'heightCm', 'vehicleType', 'pickupAddress', 'deliveryAddress', 'pickupLat', 'pickupLng', 'deliveryLat', 'deliveryLng', 'status', 'createdAt', 'updatedAt']) &&
                        isValidLoadRequest(incoming());
       allow update: if isSignedIn() &&
                        isValidId(requestId) &&
@@ -422,10 +536,10 @@ service cloud.firestore {
                          (
                            !(existing().status in ['completed', 'cancelled']) &&
                            (
-                             // Action 1: Customer assigns carrier (and single vehicle if attached) on offer acceptance or cancels
+                             // Action 1: Customer assigns carrier (and generates Trip_ID / acceptedBidId) on offer acceptance or cancels
                              (
                                request.auth.uid == existing().customerId &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedCarrierId', 'assignedCarrierName', 'assignedVehicleId', 'assignedVehiclePlate', 'assignedVehicleBrandModel', 'updatedAt'])
+                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedBidId', 'tripCode', 'assignedCarrierId', 'assignedCarrierName', 'assignedVehicleId', 'assignedVehicleCode', 'assignedVehiclePlate', 'assignedVehicleBrandModel', 'assignedDriverUserId', 'assignedDriverName', 'updatedAt'])
                              ) ||
                              // Action 2: Assigned carrier attaches vehicle/driver, updates transit, or completes delivery
                              (
@@ -433,13 +547,14 @@ service cloud.firestore {
                                request.auth.uid == existing().assignedCarrierId &&
                                incoming().assignedCarrierId == existing().assignedCarrierId &&
                                incoming().status in ['assigned', 'in_transit', 'completed'] &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedVehicleId', 'assignedVehiclePlate', 'assignedVehicleBrandModel', 'assignedDriverId', 'assignedDriverUserId', 'assignedDriverEmail', 'assignedDriverName', 'recipientName', 'recipientPhone', 'recipientRole', 'deliveredAt', 'updatedAt'])
+                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tripCode', 'assignedVehicleId', 'assignedVehicleCode', 'assignedVehiclePlate', 'assignedVehicleBrandModel', 'assignedDriverId', 'assignedDriverCode', 'assignedDriverUserId', 'assignedDriverEmail', 'assignedDriverPhoneNormalized', 'assignedDriverName', 'recipientName', 'recipientPhone', 'recipientRole', 'deliveredAt', 'updatedAt'])
                              ) ||
                              // Action 3: Assigned driver accepts job, starts live GPS transit, or completes delivery
                              (
                                (
                                  (('assignedDriverUserId' in existing()) && request.auth.uid == existing().assignedDriverUserId) ||
-                                 (hasVerifiedTokenEmail() && ('assignedDriverEmail' in existing()) && existing().assignedDriverEmail == request.auth.token.email)
+                                 (hasVerifiedTokenEmail() && ('assignedDriverEmail' in existing()) && existing().assignedDriverEmail == request.auth.token.email) ||
+                                 (hasVerifiedTokenPhone() && ('assignedDriverPhoneNormalized' in existing()) && existing().assignedDriverPhoneNormalized == request.auth.token.phone_number)
                                ) &&
                                ('assignedCarrierId' in existing()) &&
                                incoming().assignedCarrierId == existing().assignedCarrierId &&
@@ -484,6 +599,55 @@ service cloud.firestore {
                          );
         allow delete: if isAdmin();
       }
+
+      match /bid_ranks/{offerId} {
+        allow get: if isSignedIn() && isValidId(requestId) && isValidId(offerId) &&
+                      exists(/databases/$(database)/documents/load_requests/$(requestId));
+        allow list: if isSignedIn() &&
+                       resource.data.requestId == requestId &&
+                       exists(/databases/$(database)/documents/load_requests/$(requestId));
+        allow create: if isSignedIn() &&
+                         isValidId(requestId) &&
+                         isValidId(offerId) &&
+                         incoming().offerId == offerId &&
+                         incoming().requestId == requestId &&
+                         incoming().bidderId == request.auth.uid &&
+                         incoming().status == 'pending' &&
+                         incoming().keys().hasAll(['offerId', 'requestId', 'bidderId', 'amount', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['offerId', 'requestId', 'bidderId', 'amount', 'status', 'createdAt', 'updatedAt']) &&
+                         isValidBidRank(incoming()) &&
+                         canBidOnLoads() &&
+                         exists(/databases/$(database)/documents/load_requests/$(requestId)) &&
+                         get(/databases/$(database)/documents/load_requests/$(requestId)).data.status == 'open';
+        allow update: if isSignedIn() &&
+                         isValidId(requestId) &&
+                         isValidId(offerId) &&
+                         isValidBidRank(incoming()) &&
+                         incoming().offerId == existing().offerId &&
+                         incoming().requestId == existing().requestId &&
+                         incoming().bidderId == existing().bidderId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           isAdmin() ||
+                           (
+                             existing().status == 'pending' &&
+                             (
+                               (
+                                 request.auth.uid == existing().bidderId &&
+                                 canBidOnLoads() &&
+                                 incoming().status in ['pending', 'withdrawn'] &&
+                                 incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'status', 'updatedAt'])
+                               ) ||
+                               (
+                                 get(/databases/$(database)/documents/load_requests/$(requestId)).data.customerId == request.auth.uid &&
+                                 incoming().status in ['accepted', 'rejected'] &&
+                                 incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                               )
+                             )
+                           )
+                         );
+        allow delete: if isAdmin();
+      }
     }
 
     match /offers/{offerId} {
@@ -503,10 +667,9 @@ service cloud.firestore {
                        incoming().customerId != request.auth.uid &&
                        incoming().status == 'pending' &&
                        incoming().keys().hasAll(['requestId', 'customerId', 'carrierId', 'carrierName', 'price', 'status', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['requestId', 'customerId', 'carrierId', 'carrierName', 'vehicleId', 'vehiclePlate', 'vehicleBrandModel', 'price', 'message', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['requestId', 'customerId', 'carrierId', 'carrierName', 'bidderRole', 'bidderRating', 'estimatedDelivery', 'vehicleId', 'vehiclePlate', 'vehicleBrandModel', 'price', 'message', 'status', 'createdAt', 'updatedAt']) &&
                        isValidOffer(incoming()) &&
-                       exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-                       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['tasiyici', 'surucu', 'admin'] &&
+                       canBidOnLoads() &&
                        exists(/databases/$(database)/documents/load_requests/$(incoming().requestId)) &&
                        get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.customerId == incoming().customerId &&
                        get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.status == 'open';
@@ -521,12 +684,14 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            existing().status == 'pending' &&
+                           isNotDriver() &&
                            (
-                             // Carrier updates bid or withdraws
+                             // Bidder (Company or Independent Driver) lowers/updates bid or withdraws
                              (
                                request.auth.uid == existing().carrierId &&
+                               canBidOnLoads() &&
                                incoming().status in ['pending', 'withdrawn'] &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['price', 'message', 'vehicleId', 'vehiclePlate', 'vehicleBrandModel', 'status', 'updatedAt'])
+                               incoming().diff(existing()).affectedKeys().hasOnly(['price', 'estimatedDelivery', 'message', 'vehicleId', 'vehiclePlate', 'vehicleBrandModel', 'status', 'updatedAt'])
                              ) ||
                              // Customer accepts or rejects offer
                              (
@@ -542,17 +707,22 @@ service cloud.firestore {
 
     match /contracts/{contractId} {
       allow get: if isSignedIn() && isValidId(contractId) && (
-        existing().customerId == request.auth.uid ||
-        existing().carrierId == request.auth.uid ||
-        isAdmin()
+        isAdmin() ||
+        (
+          isNotDriver() &&
+          (existing().customerId == request.auth.uid || existing().carrierId == request.auth.uid)
+        )
       );
       allow list: if isSignedIn() && (
-        resource.data.customerId == request.auth.uid ||
-        resource.data.carrierId == request.auth.uid ||
-        isAdmin()
+        isAdmin() ||
+        (
+          isNotDriver() &&
+          (resource.data.customerId == request.auth.uid || resource.data.carrierId == request.auth.uid)
+        )
       );
       allow create: if isSignedIn() &&
                        isValidId(contractId) &&
+                       (isAdmin() || isNotDriver()) &&
                        incoming().customerId == request.auth.uid &&
                        incoming().keys().hasAll(['requestId', 'offerId', 'customerId', 'carrierId', 'price', 'content', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['requestId', 'offerId', 'customerId', 'carrierId', 'price', 'content', 'customerApprovedAt', 'carrierApprovedAt', 'fullySignedAt', 'createdAt', 'updatedAt']) &&
@@ -569,6 +739,7 @@ service cloud.firestore {
                        (
                          isAdmin() ||
                          (
+                           isNotDriver() &&
                            !('fullySignedAt' in existing()) &&
                            (
                              (
@@ -592,9 +763,9 @@ service cloud.firestore {
       allow list: if isSignedIn() && (resource.data.carrierId == request.auth.uid || isAdmin());
       allow create: if isSignedIn() &&
                        isValidId(vehicleId) &&
-                       incoming().carrierId == request.auth.uid &&
+                       (incoming().carrierId == request.auth.uid || isAdmin()) &&
                        incoming().keys().hasAll(['carrierId', 'plate', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['carrierId', 'plate', 'brandModel', 'loadLengthCm', 'loadWidthCm', 'loadHeightCm', 'loadCapacityKg', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['carrierId', 'vehicle_id', 'vehicleCode', 'plate', 'plate_number', 'model', 'brandModel', 'vehicle_type', 'assigned_driver_id', 'status', 'activeAssignmentId', 'chassisNo', 'trackerDeviceNo', 'loadLengthCm', 'loadWidthCm', 'loadHeightCm', 'loadCapacityKg', 'createdAt', 'updatedAt']) &&
                        isValidVehicle(incoming());
       allow update: if isSignedIn() &&
                        isValidId(vehicleId) &&
@@ -605,20 +776,47 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            request.auth.uid == existing().carrierId &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['plate', 'brandModel', 'loadLengthCm', 'loadWidthCm', 'loadHeightCm', 'loadCapacityKg', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['vehicle_id', 'vehicleCode', 'plate', 'plate_number', 'model', 'brandModel', 'vehicle_type', 'assigned_driver_id', 'status', 'activeAssignmentId', 'chassisNo', 'trackerDeviceNo', 'loadLengthCm', 'loadWidthCm', 'loadHeightCm', 'loadCapacityKg', 'updatedAt'])
+                         ) ||
+                         (
+                           ('activeAssignmentId' in incoming()) &&
+                           isValidId(incoming().activeAssignmentId) &&
+                           exists(/databases/$(database)/documents/assignments/$(incoming().activeAssignmentId)) &&
+                           get(/databases/$(database)/documents/assignments/$(incoming().activeAssignmentId)).data.vehicleId == vehicleId &&
+                           (
+                             (('driver_id' in get(/databases/$(database)/documents/assignments/$(incoming().activeAssignmentId)).data) && get(/databases/$(database)/documents/assignments/$(incoming().activeAssignmentId)).data.driver_id == request.auth.uid) ||
+                             (('driverUserId' in get(/databases/$(database)/documents/assignments/$(incoming().activeAssignmentId)).data) && get(/databases/$(database)/documents/assignments/$(incoming().activeAssignmentId)).data.driverUserId == request.auth.uid) ||
+                             (hasVerifiedTokenEmail() && ('driverEmail' in get(/databases/$(database)/documents/assignments/$(incoming().activeAssignmentId)).data) && get(/databases/$(database)/documents/assignments/$(incoming().activeAssignmentId)).data.driverEmail == request.auth.token.email) ||
+                             (hasVerifiedTokenPhone() && ('driverPhoneNormalized' in get(/databases/$(database)/documents/assignments/$(incoming().activeAssignmentId)).data) && get(/databases/$(database)/documents/assignments/$(incoming().activeAssignmentId)).data.driverPhoneNormalized == request.auth.token.phone_number)
+                           ) &&
+                           ('status' in incoming()) &&
+                           incoming().status in ['boşta', 'seferde'] &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeAssignmentId', 'updatedAt'])
                          )
                        );
       allow delete: if isSignedIn() && isValidId(vehicleId) && (existing().carrierId == request.auth.uid || isAdmin());
     }
 
     match /drivers/{driverId} {
-      allow get: if isSignedIn() && isValidId(driverId) && (existing().carrierId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (resource.data.carrierId == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(driverId) && (
+        existing().carrierId == request.auth.uid ||
+        (('driverUserId' in existing()) && existing().driverUserId == request.auth.uid) ||
+        (hasVerifiedTokenPhone() && ('phoneNormalized' in existing()) && existing().phoneNormalized == request.auth.token.phone_number) ||
+        (hasVerifiedTokenEmail() && ('driverEmail' in existing()) && existing().driverEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.carrierId == request.auth.uid ||
+        resource.data.driverUserId == request.auth.uid ||
+        (hasVerifiedTokenPhone() && resource.data.phoneNormalized == request.auth.token.phone_number) ||
+        (hasVerifiedTokenEmail() && resource.data.driverEmail == request.auth.token.email) ||
+        isAdmin()
+      );
       allow create: if isSignedIn() &&
                        isValidId(driverId) &&
                        incoming().carrierId == request.auth.uid &&
                        incoming().keys().hasAll(['carrierId', 'fullName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['carrierId', 'vehicleId', 'driverUserId', 'driverEmail', 'fullName', 'phone', 'licenseNo', 'licenseImageUri', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['carrierId', 'driverCode', 'vehicleId', 'driverUserId', 'driverEmail', 'fullName', 'phone', 'phoneNormalized', 'pairedDeviceId', 'pairedAt', 'licenseNo', 'licenseImageUri', 'createdAt', 'updatedAt']) &&
                        isValidDriver(incoming());
       allow update: if isSignedIn() &&
                        isValidId(driverId) &&
@@ -629,7 +827,16 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            request.auth.uid == existing().carrierId &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['vehicleId', 'driverUserId', 'driverEmail', 'fullName', 'phone', 'licenseNo', 'licenseImageUri', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['driverCode', 'vehicleId', 'driverUserId', 'driverEmail', 'fullName', 'phone', 'phoneNormalized', 'pairedDeviceId', 'pairedAt', 'licenseNo', 'licenseImageUri', 'updatedAt'])
+                         ) ||
+                         (
+                           (
+                             (('driverUserId' in existing()) && existing().driverUserId == request.auth.uid) ||
+                             (hasVerifiedTokenPhone() && ('phoneNormalized' in existing()) && existing().phoneNormalized == request.auth.token.phone_number) ||
+                             (hasVerifiedTokenEmail() && ('driverEmail' in existing()) && existing().driverEmail == request.auth.token.email)
+                           ) &&
+                           incoming().driverUserId == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['driverUserId', 'pairedDeviceId', 'pairedAt', 'updatedAt'])
                          )
                        );
       allow delete: if isSignedIn() && isValidId(driverId) && (existing().carrierId == request.auth.uid || isAdmin());
@@ -639,37 +846,101 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(assignmentId) && (
         existing().carrierId == request.auth.uid ||
         (('customerId' in existing()) && existing().customerId == request.auth.uid) ||
+        (('driver_id' in existing()) && existing().driver_id == request.auth.uid) ||
         (('driverUserId' in existing()) && existing().driverUserId == request.auth.uid) ||
         (hasVerifiedTokenEmail() && ('driverEmail' in existing()) && existing().driverEmail == request.auth.token.email) ||
+        (hasVerifiedTokenPhone() && ('driverPhoneNormalized' in existing()) && existing().driverPhoneNormalized == request.auth.token.phone_number) ||
         isAdmin()
       );
       allow list: if isSignedIn() && (
         resource.data.carrierId == request.auth.uid ||
         resource.data.customerId == request.auth.uid ||
+        resource.data.driver_id == request.auth.uid ||
         resource.data.driverUserId == request.auth.uid ||
         (hasVerifiedTokenEmail() && resource.data.driverEmail == request.auth.token.email) ||
+        (hasVerifiedTokenPhone() && resource.data.driverPhoneNormalized == request.auth.token.phone_number) ||
         isAdmin()
       );
       allow create: if isSignedIn() &&
                        isValidId(assignmentId) &&
-                       incoming().keys().hasAll(['requestId', 'carrierId', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['requestId', 'carrierId', 'carrierName', 'customerId', 'customerName', 'vehicleId', 'vehiclePlate', 'vehicleBrandModel', 'vehicleCapacityKg', 'driverId', 'driverUserId', 'driverEmail', 'driverName', 'driverPhone', 'loadTitle', 'pickupAddress', 'deliveryAddress', 'pickupLat', 'pickupLng', 'deliveryLat', 'deliveryLng', 'weightKg', 'vehicleType', 'status', 'autoAssigned', 'notes', 'acceptedAt', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasAll(['carrierId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['assignment_id', 'vehicle_id', 'driver_id', 'assigned_at', 'tripCode', 'requestCode', 'requestId', 'carrierId', 'carrierName', 'customerId', 'customerName', 'vehicleId', 'vehicleCode', 'vehiclePlate', 'vehicleBrandModel', 'vehicleCapacityKg', 'driverId', 'driverCode', 'driverUserId', 'driverEmail', 'driverPhoneNormalized', 'driverName', 'driverPhone', 'loadTitle', 'pickupAddress', 'deliveryAddress', 'pickupLat', 'pickupLng', 'deliveryLat', 'deliveryLng', 'weightKg', 'vehicleType', 'status', 'autoAssigned', 'notes', 'acceptedAt', 'createdAt', 'updatedAt']) &&
                        isValidAssignment(incoming()) &&
-                       exists(/databases/$(database)/documents/load_requests/$(incoming().requestId)) &&
+                       (!('requestId' in incoming()) || exists(/databases/$(database)/documents/load_requests/$(incoming().requestId))) &&
                        (
+                         isAdmin() ||
                          incoming().carrierId == request.auth.uid ||
                          (
+                           ('requestId' in incoming()) &&
                            ('customerId' in incoming()) &&
                            incoming().customerId == request.auth.uid &&
                            ('autoAssigned' in incoming()) &&
                            incoming().autoAssigned == true &&
                            ('status' in incoming()) &&
-                           incoming().status == 'auto_assigned'
+                           incoming().status in ['bekliyor', 'auto_assigned', 'pending_driver']
                          )
                        );
       allow update: if isSignedIn() &&
                        isValidId(assignmentId) &&
                        isValidAssignment(incoming()) &&
+                       ((!('requestId' in existing()) && !('requestId' in incoming())) || (('requestId' in existing()) && ('requestId' in incoming()) && incoming().requestId == existing().requestId)) &&
+                       incoming().carrierId == existing().carrierId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           request.auth.uid == existing().carrierId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['assignment_id', 'vehicle_id', 'driver_id', 'assigned_at', 'tripCode', 'requestCode', 'carrierName', 'customerId', 'customerName', 'vehicleId', 'vehicleCode', 'vehiclePlate', 'vehicleBrandModel', 'vehicleCapacityKg', 'driverId', 'driverCode', 'driverUserId', 'driverEmail', 'driverPhoneNormalized', 'driverName', 'driverPhone', 'loadTitle', 'pickupAddress', 'deliveryAddress', 'pickupLat', 'pickupLng', 'deliveryLat', 'deliveryLng', 'weightKg', 'vehicleType', 'status', 'autoAssigned', 'notes', 'updatedAt'])
+                         ) ||
+                         (
+                           (
+                             (('driver_id' in existing()) && request.auth.uid == existing().driver_id) ||
+                             (('driverUserId' in existing()) && request.auth.uid == existing().driverUserId) ||
+                             (hasVerifiedTokenEmail() && ('driverEmail' in existing()) && existing().driverEmail == request.auth.token.email) ||
+                             (hasVerifiedTokenPhone() && ('driverPhoneNormalized' in existing()) && existing().driverPhoneNormalized == request.auth.token.phone_number)
+                           ) &&
+                           (!('driverUserId' in incoming()) || incoming().driverUserId == request.auth.uid) &&
+                           (!('driver_id' in incoming()) || incoming().driver_id == request.auth.uid) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['driverUserId', 'driver_id', 'status', 'acceptedAt', 'updatedAt'])
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(assignmentId) && (existing().carrierId == request.auth.uid || isAdmin());
+    }
+
+    match /trips/{tripId} {
+      allow get: if isSignedIn() && isValidId(tripId) && (
+        existing().carrierId == request.auth.uid ||
+        (('customerId' in existing()) && existing().customerId == request.auth.uid) ||
+        (('driver_id' in existing()) && existing().driver_id == request.auth.uid) ||
+        (('driverUserId' in existing()) && existing().driverUserId == request.auth.uid) ||
+        (hasVerifiedTokenEmail() && ('driverEmail' in existing()) && existing().driverEmail == request.auth.token.email) ||
+        (hasVerifiedTokenPhone() && ('driverPhoneNormalized' in existing()) && existing().driverPhoneNormalized == request.auth.token.phone_number) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.carrierId == request.auth.uid ||
+        resource.data.customerId == request.auth.uid ||
+        resource.data.driver_id == request.auth.uid ||
+        resource.data.driverUserId == request.auth.uid ||
+        (hasVerifiedTokenEmail() && resource.data.driverEmail == request.auth.token.email) ||
+        (hasVerifiedTokenPhone() && resource.data.driverPhoneNormalized == request.auth.token.phone_number) ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() &&
+                       isValidId(tripId) &&
+                       incoming().keys().hasAll(['trip_id', 'assignment_id', 'requestId', 'carrierId', 'origin', 'destination', 'cargo_details', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['trip_id', 'assignment_id', 'requestId', 'requestCode', 'carrierId', 'customerId', 'vehicle_id', 'driver_id', 'driverUserId', 'driverEmail', 'driverPhoneNormalized', 'origin', 'destination', 'cargo_details', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidTrip(incoming()) &&
+                       exists(/databases/$(database)/documents/load_requests/$(incoming().requestId)) &&
+                       (
+                         isAdmin() ||
+                         incoming().carrierId == request.auth.uid ||
+                         (('customerId' in incoming()) && incoming().customerId == request.auth.uid)
+                       );
+      allow update: if isSignedIn() &&
+                       isValidId(tripId) &&
+                       isValidTrip(incoming()) &&
+                       incoming().trip_id == existing().trip_id &&
                        incoming().requestId == existing().requestId &&
                        incoming().carrierId == existing().carrierId &&
                        incoming().createdAt == existing().createdAt &&
@@ -677,17 +948,24 @@ service cloud.firestore {
                          isAdmin() ||
                          (
                            request.auth.uid == existing().carrierId &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['carrierName', 'customerId', 'customerName', 'vehicleId', 'vehiclePlate', 'vehicleBrandModel', 'vehicleCapacityKg', 'driverId', 'driverUserId', 'driverEmail', 'driverName', 'driverPhone', 'loadTitle', 'pickupAddress', 'deliveryAddress', 'pickupLat', 'pickupLng', 'deliveryLat', 'deliveryLng', 'weightKg', 'vehicleType', 'status', 'autoAssigned', 'notes', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['assignment_id', 'vehicle_id', 'driver_id', 'driverUserId', 'driverEmail', 'driverPhoneNormalized', 'origin', 'destination', 'cargo_details', 'status', 'updatedAt'])
+                         ) ||
+                         (
+                           ('customerId' in existing()) &&
+                           request.auth.uid == existing().customerId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
                          ) ||
                          (
                            (
+                             (('driver_id' in existing()) && request.auth.uid == existing().driver_id) ||
                              (('driverUserId' in existing()) && request.auth.uid == existing().driverUserId) ||
-                             (hasVerifiedTokenEmail() && ('driverEmail' in existing()) && existing().driverEmail == request.auth.token.email)
+                             (hasVerifiedTokenEmail() && ('driverEmail' in existing()) && existing().driverEmail == request.auth.token.email) ||
+                             (hasVerifiedTokenPhone() && ('driverPhoneNormalized' in existing()) && existing().driverPhoneNormalized == request.auth.token.phone_number)
                            ) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['driverUserId', 'status', 'acceptedAt', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['driverUserId', 'driver_id', 'status', 'updatedAt'])
                          )
                        );
-      allow delete: if isSignedIn() && isValidId(assignmentId) && (existing().carrierId == request.auth.uid || isAdmin());
+      allow delete: if isSignedIn() && isValidId(tripId) && (existing().carrierId == request.auth.uid || isAdmin());
     }
 
     match /live_locations/{locationId} {
@@ -728,14 +1006,18 @@ service cloud.firestore {
 
     match /invoices/{invoiceId} {
       allow get: if isSignedIn() && isValidId(invoiceId) && (
-        existing().customerId == request.auth.uid ||
-        existing().carrierId == request.auth.uid ||
-        isAdmin()
+        isAdmin() ||
+        (
+          isNotDriver() &&
+          (existing().customerId == request.auth.uid || existing().carrierId == request.auth.uid)
+        )
       );
       allow list: if isSignedIn() && (
-        resource.data.customerId == request.auth.uid ||
-        resource.data.carrierId == request.auth.uid ||
-        isAdmin()
+        isAdmin() ||
+        (
+          isNotDriver() &&
+          (resource.data.customerId == request.auth.uid || resource.data.carrierId == request.auth.uid)
+        )
       );
       allow create: if isSignedIn() &&
                        isValidId(invoiceId) &&
@@ -751,7 +1033,8 @@ service cloud.firestore {
                            (
                              (('carrierId' in incoming()) && incoming().carrierId == request.auth.uid) ||
                              (('assignedDriverUserId' in get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data) && get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedDriverUserId == request.auth.uid) ||
-                             (hasVerifiedTokenEmail() && ('assignedDriverEmail' in get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data) && get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedDriverEmail == request.auth.token.email)
+                             (hasVerifiedTokenEmail() && ('assignedDriverEmail' in get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data) && get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedDriverEmail == request.auth.token.email) ||
+                             (hasVerifiedTokenPhone() && ('assignedDriverPhoneNormalized' in get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data) && get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedDriverPhoneNormalized == request.auth.token.phone_number)
                            )
                          )
                        );
@@ -775,7 +1058,8 @@ service cloud.firestore {
                            (
                              (('carrierId' in incoming()) && incoming().carrierId == request.auth.uid) ||
                              (('assignedDriverUserId' in get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data) && get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedDriverUserId == request.auth.uid) ||
-                             (hasVerifiedTokenEmail() && ('assignedDriverEmail' in get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data) && get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedDriverEmail == request.auth.token.email)
+                             (hasVerifiedTokenEmail() && ('assignedDriverEmail' in get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data) && get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedDriverEmail == request.auth.token.email) ||
+                             (hasVerifiedTokenPhone() && ('assignedDriverPhoneNormalized' in get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data) && get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedDriverPhoneNormalized == request.auth.token.phone_number)
                            )
                          )
                        );
@@ -811,7 +1095,7 @@ service cloud.firestore {
                          (
                            incoming().userId == request.auth.uid &&
                            incoming().changedBy == request.auth.uid &&
-                           incoming().role in ['musteri', 'tasiyici', 'surucu']
+                           incoming().role in ['musteri', 'tasiyici', 'surucu', 'driver']
                          )
                        );
       allow update, delete: if isAdmin();

@@ -12,16 +12,25 @@ import {
   User,
   X,
   ChevronRight,
+  Gavel,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { MapTracker } from '@/components/MapTracker';
+import { RoleDispatchPanel } from '@/components/RoleDispatchPanel';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { apiFetch } from '@/lib/api';
 import { statusLabel, vehicleLabel } from '@/lib/constants';
+import {
+  isCompanyDriverProfile,
+  isCompanyRole,
+  isCustomerRole,
+  isDriverRole,
+  isIndependentDriverProfile,
+} from '@/lib/identifiers';
 import { toast } from 'sonner';
 
 const PROFILE_SAVED_KEY_PREFIX = 'yukdeposu_profile_saved_';
@@ -65,6 +74,8 @@ interface DashboardSummary {
   };
   activeShipments: Array<{
     id: string;
+    requestCode?: string;
+    tripCode?: string | null;
     title: string;
     vehicleType: string;
     pickupAddress: string;
@@ -111,8 +122,10 @@ export function DashboardPage() {
     setTaxNo(dbUser.taxNo ?? '');
     setTaxOffice(dbUser.taxOffice ?? '');
     setAddress(dbUser.address ?? '');
-    if (dbUser.role === 'musteri' || dbUser.role === 'tasiyici' || dbUser.role === 'surucu') {
+    if (dbUser.role === 'musteri' || dbUser.role === 'tasiyici') {
       setSelectedRole(dbUser.role);
+    } else if (isDriverRole(dbUser.role)) {
+      setSelectedRole('surucu');
     }
 
     if (initializedUserIdRef.current !== dbUser.id) {
@@ -203,8 +216,11 @@ export function DashboardPage() {
 
   const kpis = summary?.kpis;
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
+  const isDriver = isDriverRole(role);
+  const isCompanyDriver = isCompanyDriverProfile(dbUser);
+  const isIndependentDriver = isIndependentDriverProfile(dbUser);
   const roleCards =
-    role === 'tasiyici' || role === 'surucu'
+    isCompanyDriver
       ? [
           {
             label: t('Açık Yük İhalesi', 'Open Tenders'),
@@ -217,23 +233,60 @@ export function DashboardPage() {
             to: '/talepler?scope=active',
           },
           {
-            label:
-              role === 'surucu'
-                ? t('Sürücü Görevlerim', 'My Driver Jobs')
-                : t('Bekleyen Teklifim', 'My Pending Bids'),
-            value: role === 'surucu' ? kpis?.myLoads ?? 0 : kpis?.pendingOffers ?? 0,
-            to: role === 'surucu' ? '/tasiyici' : '/tekliflerim',
+            label: t('Sürücü Görevlerim', 'My Driver Jobs'),
+            value: kpis?.myLoads ?? 0,
+            to: '/tasiyici',
           },
           {
-            label:
-              role === 'surucu'
-                ? t('Canlı Konum', 'Live Location')
-                : t('Filo (Araç / Sürücü)', 'Fleet (Vehicles / Drivers)'),
-            value:
-              role === 'surucu'
-                ? t('Paylaş', 'Share')
-                : `${kpis?.vehicleCount ?? 0} / ${kpis?.driverCount ?? 0}`,
-            to: role === 'surucu' ? '/konum' : '/tasiyici',
+            label: t('Canlı Konum', 'Live Location'),
+            value: t('Paylaş', 'Share'),
+            to: '/konum',
+          },
+        ]
+      : isIndependentDriver
+      ? [
+          {
+            label: t('Açık Yük İhalesi', 'Open Tenders'),
+            value: kpis?.openLoads ?? 0,
+            to: '/talepler?scope=open',
+          },
+          {
+            label: t('Bekleyen Teklifim', 'My Pending Bids'),
+            value: kpis?.pendingOffers ?? 0,
+            to: '/tekliflerim',
+          },
+          {
+            label: t('Aktif Sevkiyatım', 'My Active Shipments'),
+            value: kpis?.activeShipments ?? 0,
+            to: '/talepler?scope=active',
+          },
+          {
+            label: t('Canlı Konum', 'Live Location'),
+            value: t('Paylaş', 'Share'),
+            to: '/konum',
+          },
+        ]
+      : isCompanyRole(role)
+      ? [
+          {
+            label: t('Açık Yük İhalesi', 'Open Tenders'),
+            value: kpis?.openLoads ?? 0,
+            to: '/talepler?scope=open',
+          },
+          {
+            label: t('Aktif Sevkiyatım', 'My Active Shipments'),
+            value: kpis?.activeShipments ?? 0,
+            to: '/talepler?scope=active',
+          },
+          {
+            label: t('Bekleyen Teklifim', 'My Pending Bids'),
+            value: kpis?.pendingOffers ?? 0,
+            to: '/tekliflerim',
+          },
+          {
+            label: t('Filo (Araç / Sürücü)', 'Fleet (Vehicles / Drivers)'),
+            value: `${kpis?.vehicleCount ?? 0} / ${kpis?.driverCount ?? 0}`,
+            to: '/tasiyici',
           },
           {
             label: t('Onay Bekleyen Sözleşme', 'Pending Contracts'),
@@ -294,21 +347,38 @@ export function DashboardPage() {
           <h1 className="text-2xl font-bold tracking-tight">
             {t('Kontrol Paneli', 'Dashboard')}
           </h1>
-          <p className="text-sm text-muted-foreground">
-            {dbUser?.email} · {t('Hesap Türü', 'Account Type')}:{' '}
-            <span className="font-semibold text-foreground">
-              {role === 'admin'
-                ? t('Sistem Yöneticisi', 'System Admin')
-                : role === 'tasiyici'
-                ? t('Taşıyıcı', 'Carrier')
-                : role === 'surucu'
-                ? t('Sürücü', 'Driver')
-                : t('Müşteri', 'Customer')}
+          <p className="text-sm text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+              {dbUser?.email || dbUser?.phone} · {t('Hesap Türü', 'Account Type')}:{' '}
+              <span className="font-semibold text-foreground">
+                {role === 'admin'
+                  ? t('Sistem Yöneticisi', 'System Admin')
+                  : role === 'tasiyici'
+                  ? t('Taşıyıcı', 'Carrier')
+                  : isDriver
+                  ? t('Sürücü', 'Driver')
+                  : t('Müşteri', 'Customer')}
+              </span>
             </span>
+            {dbUser?.driverCode && (
+              <span className="inline-flex items-center gap-1.5 rounded-md border bg-muted/50 px-2 py-0.5 font-mono text-xs text-foreground">
+                Driver_ID: {dbUser.driverCode}
+                {dbUser.pairedDeviceId && (
+                  <span className="font-sans text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    · {t('Cihaz Eşleşti', 'Device Paired')}
+                  </span>
+                )}
+              </span>
+            )}
           </p>
         </div>
 
         <div className="flex flex-wrap gap-2">
+          <Button variant="outline" asChild>
+            <Link to="/ihale">
+              <Gavel className="h-4 w-4" /> {t('Ters İhale Merkezi', 'Reverse Auction Hub')}
+            </Link>
+          </Button>
           {role === 'admin' && (
             <Button variant="hero" asChild>
               <Link to="/admin">
@@ -316,7 +386,7 @@ export function DashboardPage() {
               </Link>
             </Button>
           )}
-          {(role === 'musteri' || role === 'admin') && (
+          {(isCustomerRole(role) || role === 'admin') && (
             <Button variant="outline" asChild>
               <Link to="/yeni-ilan">
                 <Package className="h-4 w-4" /> {t('Yeni Yük İlanı', 'New Load Request')}
@@ -326,22 +396,24 @@ export function DashboardPage() {
           <Button variant="outline" asChild>
             <Link to="/talepler">
               <Truck className="h-4 w-4" />{' '}
-              {role === 'musteri' ? t('Taleplerim', 'My Loads') : t('Tüm Talepler', 'All Loads')}
+              {isCustomerRole(role) ? t('Taleplerim', 'My Loads') : t('Tüm Talepler', 'All Loads')}
             </Link>
           </Button>
-          {(role === 'tasiyici' || role === 'surucu' || role === 'admin') && (
+          {(isCompanyRole(role) || isDriver || role === 'admin') && (
             <Button variant="outline" asChild>
               <Link to="/tasiyici">
                 <Truck className="h-4 w-4" />{' '}
-                {role === 'surucu' ? t('Sürücü Görevlerim', 'My Driver Jobs') : t('Filo & Görevler', 'Fleet & Jobs')}
+                {isDriver ? t('Sürücü Görevlerim', 'My Driver Jobs') : t('Filo & Görevler', 'Fleet & Jobs')}
               </Link>
             </Button>
           )}
-          <Button variant="outline" asChild>
-            <Link to="/sozlesmeler">
-              <FileSignature className="h-4 w-4" /> {t('Sözleşmeler', 'Contracts')}
-            </Link>
-          </Button>
+          {!isCompanyDriver && (
+            <Button variant="outline" asChild>
+              <Link to="/sozlesmeler">
+                <FileSignature className="h-4 w-4" /> {t('Sözleşmeler', 'Contracts')}
+              </Link>
+            </Button>
+          )}
           <Button
             type="button"
             variant={showProfileCard ? 'default' : 'outline'}
@@ -352,7 +424,13 @@ export function DashboardPage() {
         </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+      {(role === 'admin' || isDriver) && <RoleDispatchPanel />}
+
+      <div
+        className={`grid gap-4 sm:grid-cols-2 lg:grid-cols-3 ${
+          isDriver ? 'xl:grid-cols-4' : 'xl:grid-cols-6'
+        }`}
+      >
         {roleCards.map((c) => (
           <Link
             key={c.label}
@@ -419,8 +497,20 @@ export function DashboardPage() {
                       to={`/talepler?scope=active&load=${encodeURIComponent(s.id)}`}
                       className="block p-3 text-xs space-y-1 transition-colors hover:bg-muted/50"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-sm text-foreground">{s.title}</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-sm text-foreground">{s.title}</span>
+                          {s.requestCode && (
+                            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground">
+                              {t('Talep', 'Req')}: {s.requestCode}
+                            </span>
+                          )}
+                          {s.tripCode && (
+                            <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
+                              Trip_ID: {s.tripCode}
+                            </span>
+                          )}
+                        </div>
                         <span className="font-medium text-primary">
                           {statusLabel(s.status, lang)}
                         </span>
@@ -467,6 +557,25 @@ export function DashboardPage() {
               </CardHeader>
               <CardContent>
               <form onSubmit={handleSave} className="space-y-4">
+                {(isDriver || dbUser?.driverCode) && (
+                  <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-xs space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-foreground">
+                        {t('Sürücü Kimliği (Driver_ID)', 'Driver Identity (Driver_ID)')}
+                      </span>
+                      <span className="font-mono font-semibold text-primary">
+                        {dbUser?.driverCode || t('Oluşturuluyor', 'Pending')}
+                      </span>
+                    </div>
+                    <div className="text-muted-foreground">
+                      {t('Eşleşen Cihaz', 'Paired Device')}:{' '}
+                      <span className="font-mono text-foreground">
+                        {dbUser?.pairedDeviceId || t('Telefon girişi ile eşleşir', 'Pairs on phone sign-in')}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 {role !== 'admin' && (
                   <div className="space-y-1.5">
                     <Label>{t('Hesap Rolü', 'Account Role')}</Label>

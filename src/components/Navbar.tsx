@@ -16,6 +16,7 @@ import {
   FileSignature,
   Bell,
   User,
+  Gavel,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Logo } from '@/components/Logo';
@@ -23,6 +24,13 @@ import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { apiFetch } from '@/lib/api';
 import { ensureFirebaseReady, getFirestoreDb } from '@/lib/firebase';
+import {
+  isCompanyDriverProfile,
+  isCompanyRole,
+  isCustomerRole,
+  isDriverRole,
+  isIndependentDriverProfile,
+} from '@/lib/identifiers';
 import { isNewLoadBroadcastNotification } from '@/lib/notifications';
 
 interface NotificationResponse {
@@ -38,7 +46,9 @@ interface NotificationResponse {
 }
 
 export function Navbar() {
-  const { user, role, fullName, signOut } = useAuth();
+  const { user, dbUser, role, fullName, signOut } = useAuth();
+  const isCompanyDriver = isCompanyDriverProfile(dbUser);
+  const isIndependentDriver = isIndependentDriverProfile(dbUser);
   const { lang, setLang, t } = useLanguage();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -112,7 +122,7 @@ export function Navbar() {
             hasRelevantChange = true;
 
             // Only carriers & drivers get live new-load listing alerts; other personal alerts show normally
-            if (!isNewLoadAlert || role === 'tasiyici' || role === 'surucu') {
+            if (!isNewLoadAlert || role === 'tasiyici' || isDriverRole(role)) {
               const titleText = String(data.title ?? t('Yeni Bildirim', 'New Notification'));
               const bodyText = typeof data.body === 'string' ? data.body : undefined;
               toast.info(titleText, { description: bodyText });
@@ -174,6 +184,11 @@ export function Navbar() {
         </Link>
 
         <nav className="hidden items-center gap-1 md:flex overflow-x-auto">
+          <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+            <Link to="/ihale">
+              <Gavel className="h-4 w-4" /> {t('Ters İhale', 'Auction')}
+            </Link>
+          </Button>
           {user && (
             <>
               <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
@@ -186,7 +201,7 @@ export function Navbar() {
                   <Package className="h-4 w-4" /> {t('Talepler', 'Loads')}
                 </Link>
               </Button>
-              {(role === 'musteri' || role === 'admin') && (
+              {(isCustomerRole(role) || role === 'admin') && (
                 <>
                   <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
                     <Link to="/yeni-ilan">
@@ -200,7 +215,7 @@ export function Navbar() {
                   </Button>
                 </>
               )}
-              {(role === 'tasiyici' || role === 'admin') && (
+              {(isCompanyRole(role) || role === 'admin') && (
                 <>
                   <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
                     <Link to="/tasiyici">
@@ -219,8 +234,15 @@ export function Navbar() {
                   </Button>
                 </>
               )}
-              {role === 'surucu' && (
+              {isDriverRole(role) && (
                 <>
+                  {isIndependentDriver && (
+                    <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                      <Link to="/tekliflerim">
+                        <FileBox className="h-4 w-4" /> {t('Tekliflerim', 'My Offers')}
+                      </Link>
+                    </Button>
+                  )}
                   <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
                     <Link to="/tasiyici">
                       <Truck className="h-4 w-4" /> {t('Görevlerim', 'My Jobs')}
@@ -233,11 +255,13 @@ export function Navbar() {
                   </Button>
                 </>
               )}
-              <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
-                <Link to="/sozlesmeler">
-                  <FileSignature className="h-4 w-4" /> {t('Sözleşmeler', 'Contracts')}
-                </Link>
-              </Button>
+              {!isCompanyDriver && (
+                <Button variant="ghost" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                  <Link to="/sozlesmeler">
+                    <FileSignature className="h-4 w-4" /> {t('Sözleşmeler', 'Contracts')}
+                  </Link>
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="ghost"
@@ -357,7 +381,7 @@ export function Navbar() {
                       ? t('Müşteri', 'Customer')
                       : role === 'tasiyici'
                       ? t('Taşıyıcı', 'Carrier')
-                      : role === 'surucu'
+                      : isDriverRole(role)
                       ? t('Sürücü', 'Driver')
                       : t('Yönetici', 'Admin')}
                   </span>

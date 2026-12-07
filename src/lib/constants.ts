@@ -40,6 +40,12 @@ export const STATUS_LABEL: Record<string, string> = {
   auto_assigned: 'Otomatik Atandı',
   accepted: 'Kabul Edildi',
   rejected: 'Reddedildi',
+  bekliyor: 'Bekliyor',
+  aktif: 'Aktif',
+  tamamlandı: 'Tamamlandı',
+  iptal: 'İptal',
+  boşta: 'Boşta',
+  seferde: 'Seferde',
 };
 
 export const STATUS_LABEL_EN: Record<string, string> = {
@@ -52,6 +58,12 @@ export const STATUS_LABEL_EN: Record<string, string> = {
   auto_assigned: 'Auto-Assigned',
   accepted: 'Accepted',
   rejected: 'Rejected',
+  bekliyor: 'Pending',
+  aktif: 'Active',
+  tamamlandı: 'Completed',
+  iptal: 'Cancelled',
+  boşta: 'Idle',
+  seferde: 'On Trip',
 };
 
 export const statusLabel = (value: string, lang: AppLanguage = 'tr') =>

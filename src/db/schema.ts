@@ -11,12 +11,19 @@ import {
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
-  uid: text('uid').notNull().unique(),
+  uid: text('user_id').notNull().unique(),
   email: text('email').notNull(),
-  role: text('role').notNull().default('musteri'), // 'musteri' | 'tasiyici' | 'surucu' | 'admin'
+  role: text('role').notNull().default('musteri'), // 'admin' | 'customer' | 'company' | 'driver' | 'surucu' | 'tasiyici' | 'musteri'
+  companyId: text('company_id'),
+  rating: doublePrecision('rating').default(4.8),
   department: text('department'), // 'mudur' | 'muhasebe' | 'yazilim' | 'pazarlama' | 'satis' | custom
-  fullName: text('full_name'),
+  fullName: text('name'),
   phone: text('phone'),
+  phoneNormalized: text('phone_normalized'),
+  fcmToken: text('fcm_token'),
+  driverCode: text('driver_code'),
+  linkedDriverId: uuid('linked_driver_id'),
+  pairedDeviceId: text('paired_device_id'),
   companyName: text('company_name'),
   taxNo: text('tax_no'),
   taxOffice: text('tax_office'),
@@ -27,6 +34,8 @@ export const users = pgTable('users', {
 
 export const loadRequests = pgTable('load_requests', {
   id: uuid('id').defaultRandom().primaryKey(),
+  requestCode: text('request_code'),
+  tripCode: text('trip_code'),
   customerId: integer('customer_id')
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
@@ -34,13 +43,19 @@ export const loadRequests = pgTable('load_requests', {
     onDelete: 'set null',
   }),
   assignedVehicleId: uuid('assigned_vehicle_id'),
+  assignedVehicleCode: text('assigned_vehicle_code'),
   assignedVehiclePlate: text('assigned_vehicle_plate'),
   assignedVehicleBrandModel: text('assigned_vehicle_brand_model'),
   assignedDriverId: uuid('assigned_driver_id'),
+  assignedDriverCode: text('assigned_driver_code'),
   assignedDriverUserId: integer('assigned_driver_user_id'),
   assignedDriverEmail: text('assigned_driver_email'),
+  assignedDriverPhoneNormalized: text('assigned_driver_phone_normalized'),
   assignedDriverName: text('assigned_driver_name'),
   title: text('title').notNull(),
+  cargoType: text('cargo_type'),
+  targetDate: text('target_date'),
+  acceptedBidId: uuid('accepted_bid_id'),
   description: text('description'),
   vehicleType: text('vehicle_type').notNull(),
   pickupAddress: text('pickup_address').notNull(),
@@ -74,6 +89,9 @@ export const offers = pgTable('offers', {
   vehicleId: uuid('vehicle_id'),
   vehiclePlate: text('vehicle_plate'),
   vehicleBrandModel: text('vehicle_brand_model'),
+  bidderRole: text('bidder_role'), // 'company' | 'driver'
+  bidderRating: doublePrecision('bidder_rating'),
+  estimatedDelivery: text('estimated_delivery'),
   price: doublePrecision('price').notNull(),
   counterPrice: doublePrecision('counter_price'),
   counterBy: integer('counter_by').references(() => users.id, { onDelete: 'set null' }),
@@ -112,8 +130,14 @@ export const vehicles = pgTable('vehicles', {
   carrierId: integer('carrier_id')
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
-  plate: text('plate').notNull(),
-  brandModel: text('brand_model'),
+  vehicleCode: text('vehicle_id'),
+  plate: text('plate_number').notNull(),
+  brandModel: text('model'),
+  vehicleType: text('vehicle_type'),
+  assignedDriverId: uuid('assigned_driver_id'),
+  status: text('status').notNull().default('boşta'), // 'boşta' | 'seferde'
+  chassisNo: text('chassis_no'),
+  trackerDeviceNo: text('tracker_device_no'),
   loadCapacityKg: doublePrecision('load_capacity_kg'),
   loadLengthCm: doublePrecision('load_length_cm'),
   loadWidthCm: doublePrecision('load_width_cm'),
@@ -127,6 +151,7 @@ export const drivers = pgTable('drivers', {
   carrierId: integer('carrier_id')
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
+  driverCode: text('driver_id'),
   vehicleId: uuid('vehicle_id').references(() => vehicles.id, {
     onDelete: 'set null',
   }),
@@ -134,6 +159,9 @@ export const drivers = pgTable('drivers', {
   driverEmail: text('driver_email'),
   fullName: text('full_name').notNull(),
   phone: text('phone'),
+  phoneNormalized: text('phone_normalized'),
+  pairedDeviceId: text('paired_device_id'),
+  pairedAt: timestamp('paired_at'),
   licenseNo: text('license_no'),
   licensePhotoUrl: text('license_photo_url'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -141,10 +169,12 @@ export const drivers = pgTable('drivers', {
 });
 
 export const assignments = pgTable('assignments', {
-  id: uuid('id').defaultRandom().primaryKey(),
+  id: uuid('assignment_id').defaultRandom().primaryKey(),
+  assignmentCode: text('assignment_code'),
+  tripCode: text('trip_code'),
+  requestCode: text('request_code'),
   requestId: uuid('request_id')
     .references(() => loadRequests.id, { onDelete: 'cascade' })
-    .notNull()
     .unique(),
   carrierId: integer('carrier_id')
     .references(() => users.id, { onDelete: 'cascade' })
@@ -152,15 +182,41 @@ export const assignments = pgTable('assignments', {
   vehicleId: uuid('vehicle_id').references(() => vehicles.id, {
     onDelete: 'set null',
   }),
+  vehicleCode: text('vehicle_code'),
   driverId: uuid('driver_id').references(() => drivers.id, {
     onDelete: 'set null',
   }),
+  driverCode: text('driver_code'),
   driverUserId: integer('driver_user_id'),
   driverEmail: text('driver_email'),
-  status: text('status').notNull().default('pending_driver'), // 'auto_assigned' | 'pending_driver' | 'accepted' | 'in_transit' | 'completed' | 'rejected'
+  driverPhoneNormalized: text('driver_phone_normalized'),
+  status: text('status').notNull().default('bekliyor'), // 'bekliyor' | 'aktif' | 'tamamlandı'
+  assignedAt: timestamp('assigned_at').defaultNow().notNull(),
   autoAssigned: integer('auto_assigned').notNull().default(0),
   acceptedAt: timestamp('accepted_at'),
   notes: text('notes'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const trips = pgTable('trips', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tripId: text('trip_id').notNull().unique(),
+  assignmentId: uuid('assignment_id')
+    .references(() => assignments.id, { onDelete: 'cascade' })
+    .notNull(),
+  requestId: uuid('request_id')
+    .references(() => loadRequests.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  requestCode: text('request_code'),
+  carrierId: integer('carrier_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  origin: text('origin').notNull(),
+  destination: text('destination').notNull(),
+  cargoDetails: text('cargo_details').notNull(),
+  status: text('status').notNull().default('bekliyor'), // 'bekliyor' | 'aktif' | 'tamamlandı' | 'iptal'
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -318,7 +374,7 @@ export const vehiclesRelations = relations(vehicles, ({ one, many }) => ({
   drivers: many(drivers),
 }));
 
-export const driversRelations = relations(drivers, ({ one }) => ({
+export const driversRelations = relations(drivers, ({ one, many }) => ({
   carrier: one(users, {
     fields: [drivers.carrierId],
     references: [users.id],
@@ -326,5 +382,41 @@ export const driversRelations = relations(drivers, ({ one }) => ({
   vehicle: one(vehicles, {
     fields: [drivers.vehicleId],
     references: [vehicles.id],
+  }),
+  assignments: many(assignments),
+}));
+
+export const assignmentsRelations = relations(assignments, ({ one, many }) => ({
+  request: one(loadRequests, {
+    fields: [assignments.requestId],
+    references: [loadRequests.id],
+  }),
+  carrier: one(users, {
+    fields: [assignments.carrierId],
+    references: [users.id],
+  }),
+  vehicle: one(vehicles, {
+    fields: [assignments.vehicleId],
+    references: [vehicles.id],
+  }),
+  driver: one(drivers, {
+    fields: [assignments.driverId],
+    references: [drivers.id],
+  }),
+  trips: many(trips),
+}));
+
+export const tripsRelations = relations(trips, ({ one }) => ({
+  assignment: one(assignments, {
+    fields: [trips.assignmentId],
+    references: [assignments.id],
+  }),
+  request: one(loadRequests, {
+    fields: [trips.requestId],
+    references: [loadRequests.id],
+  }),
+  carrier: one(users, {
+    fields: [trips.carrierId],
+    references: [users.id],
   }),
 }));

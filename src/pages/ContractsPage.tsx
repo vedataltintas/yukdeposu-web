@@ -1,9 +1,11 @@
+import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileSignature, CheckCircle2, Download } from 'lucide-react';
+import { FileSignature, CheckCircle2, Download, ShieldAlert } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { apiFetch } from '@/lib/api';
+import { isDriverRole } from '@/lib/identifiers';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { toast } from 'sonner';
@@ -11,11 +13,15 @@ import { toast } from 'sonner';
 interface ContractItem {
   id: string;
   requestId: string;
+  requestCode?: string;
+  tripCode?: string | null;
   loadTitle: string;
   customerId: string;
   carrierId: string;
   price: number;
   content: string;
+  driverName?: string | null;
+  vehiclePlate?: string | null;
   customerApprovedAt: string | null;
   carrierApprovedAt: string | null;
   fullySignedAt: string | null;
@@ -38,15 +44,48 @@ const asciiTr = (text: string) =>
     .replace(/Ç/g, 'C');
 
 export function ContractsPage() {
-  const { dbUser } = useAuth();
+  const { dbUser, role } = useAuth();
   const { lang, t } = useLanguage();
   const qc = useQueryClient();
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
+  const isDriver = isDriverRole(role);
 
   const { data: contracts = [], isLoading } = useQuery({
     queryKey: ['contracts'],
     queryFn: () => apiFetch<ContractItem[]>('/api/contracts'),
+    enabled: !isDriver,
   });
+
+  if (isDriver) {
+    return (
+      <div className="container mx-auto max-w-2xl px-4 py-12">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <ShieldAlert className="h-5 w-5 text-primary" />
+              {t('Erişim Kısıtlı', 'Access Restricted')}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4 text-sm text-muted-foreground">
+            <p>
+              {t(
+                'Taşıyıcı lojistik firmasına bağlı sürücü hesapları onay bekleyen sözleşmeleri ve taşıma hacmi bilgilerini görüntüleyemez.',
+                'Driver accounts linked to a logistics carrier cannot view pending contracts or freight volume.'
+              )}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" asChild>
+                <Link to="/panel">{t('Kontrol Paneline Dön', 'Back to Dashboard')}</Link>
+              </Button>
+              <Button size="sm" variant="outline" asChild>
+                <Link to="/talepler">{t('Yük Taleplerini Gör', 'View Load Requests')}</Link>
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   const handleSign = async (id: string) => {
     try {
@@ -72,17 +111,30 @@ export function ContractsPage() {
 
       doc.setFontSize(10);
       doc.text(`${lang === 'en' ? 'Contract ID' : 'Sozlesme No'}: ${c.id}`, 40, 75);
-      doc.text(`${lang === 'en' ? 'Load' : 'Ilan'}: ${asciiTr(c.loadTitle)}`, 40, 92);
+      const idLine = [
+        c.requestCode ? `${lang === 'en' ? 'Request ID' : 'Talep ID'}: ${c.requestCode}` : null,
+        c.tripCode ? `Trip_ID: ${c.tripCode}` : null,
+      ]
+        .filter(Boolean)
+        .join('   |   ');
+      let nextY = 92;
+      if (idLine) {
+        doc.text(idLine, 40, nextY);
+        nextY += 17;
+      }
+      doc.text(`${lang === 'en' ? 'Load' : 'Ilan'}: ${asciiTr(c.loadTitle)}`, 40, nextY);
+      nextY += 17;
       doc.text(
         `${lang === 'en' ? 'Agreed Price' : 'Tutar'}: ${c.price.toLocaleString(numLocale)} TL`,
         40,
-        109
+        nextY
       );
 
+      const contentStartY = nextY + 30;
       const lines = doc.splitTextToSize(asciiTr(c.content), 510);
-      doc.text(lines, 40, 140);
+      doc.text(lines, 40, contentStartY);
 
-      const yEnd = 160 + lines.length * 14;
+      const yEnd = contentStartY + 20 + lines.length * 14;
       doc.text(
         `${lang === 'en' ? 'Customer Approval' : 'Musteri Onayi'}: ${
           c.customerApprovedAt
@@ -158,6 +210,39 @@ export function ContractsPage() {
                     </span>
                   </div>
                   <CardTitle className="text-base">{c.loadTitle}</CardTitle>
+                  {(c.requestCode || c.tripCode) && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                      {c.requestCode && (
+                        <span className="rounded bg-muted px-1.5 py-0.5 font-mono font-medium text-foreground">
+                          {t('Talep ID', 'Request ID')}: {c.requestCode}
+                        </span>
+                      )}
+                      {c.tripCode && (
+                        <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono font-semibold text-primary">
+                          Trip_ID: {c.tripCode}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {(c.driverName || c.vehiclePlate) && (
+                    <div className="text-xs text-muted-foreground">
+                      {c.driverName && (
+                        <span>
+                          {t('Sürücü', 'Driver')}:{' '}
+                          <span className="font-medium text-foreground">{c.driverName}</span>
+                        </span>
+                      )}
+                      {c.driverName && c.vehiclePlate ? ' · ' : ''}
+                      {c.vehiclePlate && (
+                        <span>
+                          {t('Plaka', 'Plate')}:{' '}
+                          <span className="font-mono font-medium text-foreground">
+                            {c.vehiclePlate}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <pre className="whitespace-pre-wrap rounded-lg border bg-muted/30 p-3 text-xs font-sans">

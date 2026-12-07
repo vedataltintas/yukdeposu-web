@@ -20,6 +20,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { MapTracker } from '@/components/MapTracker';
+import { RoleDispatchPanel } from '@/components/RoleDispatchPanel';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { apiFetch } from '@/lib/api';
@@ -29,6 +30,7 @@ import { toast } from 'sonner';
 
 type AdminSectionKey =
   | 'overview'
+  | 'dispatch'
   | 'livemap'
   | 'users'
   | 'carriers'
@@ -90,7 +92,7 @@ export function AdminPanelPage() {
           id: string;
           email: string;
           fullName: string | null;
-          role: 'musteri' | 'tasiyici' | 'surucu' | 'admin';
+          role: 'musteri' | 'tasiyici' | 'surucu' | 'driver' | 'admin';
           department: string | null;
           phone: string | null;
           createdAt: string;
@@ -277,7 +279,7 @@ export function AdminPanelPage() {
 
   const handleRoleUpdate = async (
     userId: string,
-    nextRole: 'musteri' | 'tasiyici' | 'surucu' | 'admin',
+    nextRole: 'musteri' | 'tasiyici' | 'surucu' | 'driver' | 'admin',
     nextDept?: string | null
   ) => {
     try {
@@ -362,6 +364,7 @@ export function AdminPanelPage() {
     icon: typeof LayoutDashboard;
   }> = [
     { key: 'overview', label: t('Genel Bakış', 'Overview'), icon: LayoutDashboard },
+    { key: 'dispatch', label: t('Araç & Sürücü Atama', 'Vehicle & Driver Dispatch'), icon: Truck },
     { key: 'livemap', label: t('Canlı Harita', 'Live Map'), icon: Radio },
     { key: 'users', label: t('Kullanıcı & Roller', 'Users & Roles'), icon: UserCog },
     { key: 'carriers', label: t('Taşıyıcılar', 'Carriers'), icon: Truck },
@@ -407,6 +410,8 @@ export function AdminPanelPage() {
       </aside>
 
       <main className="min-w-0 space-y-6">
+        {section === 'dispatch' && <RoleDispatchPanel />}
+
         {section === 'overview' && (
           <div className="space-y-6">
             <div>
@@ -502,7 +507,7 @@ export function AdminPanelPage() {
                       </td>
                       <td className="py-3 pr-4">
                         <div className="flex flex-wrap gap-1.5">
-                          {(['musteri', 'tasiyici', 'surucu', 'admin'] as const).map((r) => (
+                          {(['musteri', 'tasiyici', 'surucu', 'driver', 'admin'] as const).map((r) => (
                             <Button
                               key={r}
                               size="sm"

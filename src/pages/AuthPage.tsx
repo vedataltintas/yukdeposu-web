@@ -735,6 +735,16 @@ export function AuthPage() {
                     </button>
                   </div>
 
+                  <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2.5 text-xs text-muted-foreground">
+                    <span className="font-semibold text-foreground">
+                      {t('Sürücü Profili (Driver_ID):', 'Driver Profile (Driver_ID):')}
+                    </span>{' '}
+                    {t(
+                      'Sürücüler kendi telefon numaraları ile giriş yaptığında cihazları sistemdeki Driver_ID (Sürücü Kimliği) ile otomatik eşleştirilir.',
+                      'When drivers sign in with their mobile number, their device is automatically paired with their system Driver_ID.'
+                    )}
+                  </div>
+
                   <form onSubmit={handleSendSmsCode} className="space-y-3.5">
                     {phoneMode === 'register' && (
                       <>

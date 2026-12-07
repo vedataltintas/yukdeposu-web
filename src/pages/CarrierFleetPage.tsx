@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   MapPin,
@@ -16,6 +17,12 @@ import {
   IdCard,
   Route,
   Gauge,
+  FileSignature,
+  Wallet,
+  BarChart3,
+  Smartphone,
+  Pencil,
+  Save,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -29,49 +36,93 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { MapTracker } from '@/components/MapTracker';
+import { RoleDispatchPanel } from '@/components/RoleDispatchPanel';
 import { apiFetch } from '@/lib/api';
 import { statusLabel, vehicleLabel } from '@/lib/constants';
+import { isDriverRole } from '@/lib/identifiers';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { toast } from 'sonner';
 
 interface FleetVehicle {
   id: string;
+  vehicleCode?: string;
   plate: string;
   brandModel: string | null;
+  status?: 'boşta' | 'seferde';
   loadCapacityKg: number | null;
+  chassisNo?: string | null;
+  trackerDeviceNo?: string | null;
 }
 
 interface FleetDriver {
   id: string;
+  driverCode?: string;
   fullName: string;
   phone: string | null;
+  phoneNormalized?: string | null;
   licenseNo: string | null;
   driverEmail: string | null;
   driverUserId?: string | null;
+  pairedDeviceId?: string | null;
+  pairedAt?: string | null;
   licensePhotoUrl: string | null;
   vehicleId: string | null;
 }
 
 interface FleetJob {
   id: string;
+  requestCode?: string;
+  tripCode?: string | null;
   title: string;
   pickupAddress: string;
   deliveryAddress: string;
+  weightKg?: number | null;
   status: string;
+  assignedDriverId?: string | null;
+  assignedDriverUserId?: string | null;
+  assignedDriverEmail?: string | null;
+  assignedDriverName?: string | null;
 }
 
 interface FleetAssignment {
   id: string;
+  assignmentCode?: string | null;
   requestId: string;
+  requestCode?: string;
+  tripCode?: string | null;
   vehicleId: string | null;
+  vehicleCode?: string | null;
   vehiclePlate?: string | null;
   vehicleBrandModel?: string | null;
   driverId: string | null;
+  driverCode?: string | null;
   driverUserId?: string | null;
+  driverEmail?: string | null;
   driverName?: string | null;
+  pickupAddress?: string | null;
+  deliveryAddress?: string | null;
+  weightKg?: number | null;
   status: string | null;
+  bridgeStatus?: 'bekliyor' | 'aktif' | 'tamamlandı';
+  assignedAt?: string | null;
   notes: string | null;
+}
+
+interface FleetTrip {
+  id: string;
+  tripId: string;
+  assignmentId: string;
+  requestId: string;
+  requestCode?: string | null;
+  vehicleId?: string | null;
+  driverId?: string | null;
+  origin: string;
+  destination: string;
+  cargoDetails: string;
+  status: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 interface FleetLiveLocation {
@@ -86,26 +137,55 @@ interface FleetLiveLocation {
   updatedAt: string;
 }
 
+interface FleetContract {
+  id: string;
+  requestId: string;
+  loadTitle: string;
+  price: number;
+  customerApprovedAt: string | null;
+  carrierApprovedAt: string | null;
+  fullySignedAt: string | null;
+  createdAt: string;
+}
+
+interface FleetInvoice {
+  id: string;
+  requestId: string | null;
+  amount: number;
+  issuedAt: string;
+}
+
 interface FleetResponse {
   vehicles: FleetVehicle[];
   drivers: FleetDriver[];
   jobs: FleetJob[];
   assignments: FleetAssignment[];
+  trips?: FleetTrip[];
   liveLocations?: FleetLiveLocation[];
+  contracts?: FleetContract[];
+  invoices?: FleetInvoice[];
 }
 
 interface DriverAssignmentItem {
   id: string;
+  assignmentCode?: string | null;
   requestId: string;
+  requestCode?: string;
+  tripCode?: string | null;
   status: string;
+  bridgeStatus?: 'bekliyor' | 'aktif' | 'tamamlandı';
+  assignedAt?: string | null;
   loadTitle: string | null;
   pickupAddress: string | null;
   deliveryAddress: string | null;
+  cargoDetails?: string | null;
   weightKg: number | null;
   vehicleType: string | null;
   loadStatus: string | null;
+  vehicleCode?: string | null;
   vehiclePlate: string | null;
   vehicleBrandModel: string | null;
+  driverCode?: string | null;
 }
 
 async function compressImageToDataUrl(file: File): Promise<string> {
@@ -133,13 +213,20 @@ async function compressImageToDataUrl(file: File): Promise<string> {
 }
 
 export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'location' }) {
-  const { role } = useAuth();
+  const { role, dbUser } = useAuth();
   const { lang, t } = useLanguage();
   const qc = useQueryClient();
 
   const [plate, setPlate] = useState('');
   const [brandModel, setBrandModel] = useState('');
   const [capacityKg, setCapacityKg] = useState('');
+  const [chassisNo, setChassisNo] = useState('');
+  const [trackerDeviceNo, setTrackerDeviceNo] = useState('');
+
+  const [editingVehicleSpecs, setEditingVehicleSpecs] = useState(false);
+  const [editChassisNo, setEditChassisNo] = useState('');
+  const [editTrackerDeviceNo, setEditTrackerDeviceNo] = useState('');
+  const [savingVehicleSpecs, setSavingVehicleSpecs] = useState(false);
 
   const [driverName, setDriverName] = useState('');
   const [driverPhone, setDriverPhone] = useState('');
@@ -162,37 +249,96 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
   const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(null);
   const [selectedDriverId, setSelectedDriverId] = useState<string | null>(null);
 
+  const isDriver = isDriverRole(role);
+
   const { data, isLoading } = useQuery({
     queryKey: ['carrier-fleet'],
     queryFn: () => apiFetch<FleetResponse>('/api/carrier/fleet'),
-    enabled: mode === 'fleet' && role !== 'surucu',
+    enabled: mode === 'fleet' && !isDriver,
   });
 
   const { data: driverTasks = [], isLoading: driverTasksLoading } = useQuery({
     queryKey: ['driver-assignments'],
     queryFn: () => apiFetch<DriverAssignmentItem[]>('/api/driver/assignments'),
-    enabled: mode === 'fleet' && role === 'surucu',
+    enabled: mode === 'fleet' && isDriver,
   });
 
   const handleAddVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiFetch('/api/carrier/vehicles', {
-        method: 'POST',
-        body: JSON.stringify({
-          plate,
-          brandModel,
-          loadCapacityKg: capacityKg ? Number(capacityKg) : null,
-        }),
-      });
+      const created = await apiFetch<{ id: string; vehicleCode?: string }>(
+        '/api/carrier/vehicles',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            plate,
+            brandModel,
+            loadCapacityKg: capacityKg ? Number(capacityKg) : null,
+            chassisNo: chassisNo.trim() || null,
+            trackerDeviceNo: trackerDeviceNo.trim() || null,
+          }),
+        }
+      );
       setPlate('');
       setBrandModel('');
       setCapacityKg('');
-      toast.success(t('Araç filoya eklendi.', 'Vehicle added to fleet.'));
+      setChassisNo('');
+      setTrackerDeviceNo('');
+      toast.success(
+        created?.vehicleCode
+          ? t(
+              `Araç filoya kaydedildi (Vehicle_ID: ${created.vehicleCode}).`,
+              `Vehicle registered to fleet (Vehicle_ID: ${created.vehicleCode}).`
+            )
+          : t('Araç filoya eklendi.', 'Vehicle added to fleet.')
+      );
       qc.invalidateQueries({ queryKey: ['carrier-fleet'] });
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : t('Araç eklenemedi.', 'Could not add vehicle.')
+      );
+    }
+  };
+
+  const handleSaveVehicleSpecs = async (vehicleId: string) => {
+    setSavingVehicleSpecs(true);
+    try {
+      await apiFetch(`/api/carrier/vehicles/${vehicleId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          chassisNo: editChassisNo.trim() || null,
+          trackerDeviceNo: editTrackerDeviceNo.trim() || null,
+        }),
+      });
+      toast.success(
+        t('Şasi ve takip cihazı bilgileri güncellendi.', 'Chassis and tracker device updated.')
+      );
+      setEditingVehicleSpecs(false);
+      qc.invalidateQueries({ queryKey: ['carrier-fleet'] });
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t('Araç güncellenemedi.', 'Could not update vehicle.')
+      );
+    } finally {
+      setSavingVehicleSpecs(false);
+    }
+  };
+
+  const handleUpdateVehicleStatus = async (vehicleId: string, nextStatus: 'boşta' | 'seferde') => {
+    try {
+      await apiFetch(`/api/carrier/vehicles/${vehicleId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      toast.success(
+        nextStatus === 'seferde'
+          ? t('Araç durumu "Seferde" olarak güncellendi.', 'Vehicle status updated to "On Trip".')
+          : t('Araç durumu "Boşta" olarak güncellendi.', 'Vehicle status updated to "Idle".')
+      );
+      qc.invalidateQueries({ queryKey: ['carrier-fleet'] });
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t('Araç durumu güncellenemedi.', 'Could not update vehicle status.')
       );
     }
   };
@@ -225,7 +371,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
   const handleAddDriver = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiFetch('/api/carrier/drivers', {
+      const created = await apiFetch<{ id: string; driverCode?: string }>('/api/carrier/drivers', {
         method: 'POST',
         body: JSON.stringify({
           fullName: driverName,
@@ -240,7 +386,14 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
       setDriverLicense('');
       setDriverEmail('');
       setDriverLicensePhoto(null);
-      toast.success(t('Sürücü eklendi.', 'Driver added.'));
+      toast.success(
+        created?.driverCode
+          ? t(
+              `Sürücü kaydedildi (Driver_ID: ${created.driverCode}).`,
+              `Driver registered (Driver_ID: ${created.driverCode}).`
+            )
+          : t('Sürücü eklendi.', 'Driver added.')
+      );
       qc.invalidateQueries({ queryKey: ['carrier-fleet'] });
     } catch (err) {
       toast.error(
@@ -510,7 +663,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
     );
   }
 
-  if (role === 'surucu') {
+  if (isDriver) {
     return (
       <div className="container mx-auto px-4 py-8 space-y-6">
         <div>
@@ -524,6 +677,42 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
             )}
           </p>
         </div>
+
+        <RoleDispatchPanel />
+
+        <Card className="border-primary/25 bg-primary/5">
+          <CardContent className="flex flex-wrap items-center justify-between gap-4 p-4 text-xs">
+            <div className="flex items-start gap-3">
+              <Smartphone className="h-5 w-5 text-primary shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="text-sm font-semibold text-foreground">
+                  {t('Sürücü Profili & Cihaz Eşleştirmesi', 'Driver Profile & Device Pairing')}
+                </div>
+                <div className="text-muted-foreground">
+                  {t('Telefon', 'Phone')}:{' '}
+                  <span className="font-medium text-foreground">
+                    {dbUser?.phone || t('Tanımlı değil', 'Not set')}
+                  </span>
+                  {' · '}
+                  {t('Cihaz', 'Device')}:{' '}
+                  <span className="font-mono text-foreground">
+                    {dbUser?.pairedDeviceId || t('Eşleştirme bekleniyor', 'Pending pairing')}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-md border bg-background px-2.5 py-1 font-mono text-xs font-semibold text-primary">
+                Driver_ID: {dbUser?.driverCode || 'DRV-PENDING'}
+              </span>
+              {dbUser?.pairedDeviceId && (
+                <span className="rounded-md bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  {t('Cihaz Eşleşti', 'Device Paired')}
+                </span>
+              )}
+            </div>
+          </CardContent>
+        </Card>
 
         {driverTasksLoading ? (
           <div className="text-sm text-muted-foreground">{t('Yükleniyor...', 'Loading...')}</div>
@@ -539,7 +728,29 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
               <Card key={task.id}>
                 <CardContent className="p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {task.tripCode && (
+                          <span className="rounded bg-primary/10 px-2 py-0.5 font-mono text-[11px] font-semibold text-primary">
+                            Trip_ID: {task.tripCode}
+                          </span>
+                        )}
+                        {task.assignmentCode && (
+                          <span className="rounded border bg-background px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                            Atama: {task.assignmentCode}
+                          </span>
+                        )}
+                        {task.requestCode && (
+                          <span className="rounded bg-muted px-2 py-0.5 font-mono text-[11px] font-medium text-foreground">
+                            {t('Talep ID', 'Request ID')}: {task.requestCode}
+                          </span>
+                        )}
+                        {task.vehicleCode && (
+                          <span className="rounded border bg-background px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
+                            Vehicle_ID: {task.vehicleCode}
+                          </span>
+                        )}
+                      </div>
                       <div className="font-semibold text-base">
                         {task.loadTitle || t('Taşıma Görevi', 'Transport Job')}
                       </div>
@@ -548,14 +759,21 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                         {task.vehicleType ? ` · ${vehicleLabel(task.vehicleType, lang)}` : ''}
                         {task.vehiclePlate ? ` · ${task.vehiclePlate}` : ''}
                       </div>
+                      {task.cargoDetails && (
+                        <div className="text-[11px] text-muted-foreground">
+                          {task.cargoDetails}
+                        </div>
+                      )}
                     </div>
                     <span className="text-xs font-semibold text-primary">
-                      {statusLabel(task.loadStatus || task.status, lang)}
+                      {statusLabel(task.bridgeStatus || task.loadStatus || task.status, lang)}
                     </span>
                   </div>
 
                   <div className="flex flex-wrap gap-2">
-                    {(task.status === 'pending_driver' || task.status === 'auto_assigned') && (
+                    {(task.status === 'bekliyor' ||
+                      task.status === 'pending_driver' ||
+                      task.status === 'auto_assigned') && (
                       <>
                         <Button size="sm" onClick={() => handleDriverRespond(task.id, true)}>
                           {t('Kabul Et & Yola Çık', 'Accept & Start Transit')}
@@ -569,7 +787,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                         </Button>
                       </>
                     )}
-                    {task.loadStatus === 'in_transit' && (
+                    {(task.loadStatus === 'in_transit' || task.bridgeStatus === 'aktif') && (
                       <Button size="sm" onClick={() => setCompletingJobId(task.requestId)}>
                         <CheckCircle2 className="h-4 w-4" />{' '}
                         {t('Teslimatı Tamamla', 'Complete Delivery')}
@@ -624,12 +842,30 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
     );
   }
 
+  const handleSignContract = async (contractId: string) => {
+    try {
+      await apiFetch(`/api/contracts/${contractId}/sign`, { method: 'POST' });
+      toast.success(t('Sözleşme dijital olarak onaylandı.', 'Contract digitally signed.'));
+      qc.invalidateQueries({ queryKey: ['carrier-fleet'] });
+      qc.invalidateQueries({ queryKey: ['contracts'] });
+      qc.invalidateQueries({ queryKey: ['dashboard-summary'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('Onaylanamadı.', 'Approval failed.'));
+    }
+  };
+
+  const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
   const vehicles = data?.vehicles ?? [];
   const drivers = data?.drivers ?? [];
   const jobs = data?.jobs ?? [];
   const assignments = data?.assignments ?? [];
+  const tripsList = data?.trips ?? [];
   const liveLocations = data?.liveLocations ?? [];
+  const fleetContracts = data?.contracts ?? [];
+  const fleetInvoices = data?.invoices ?? [];
   const jobById = new Map(jobs.map((j) => [j.id, j]));
+  const tripByRequestId = new Map(tripsList.map((tr) => [tr.requestId, tr]));
+  const contractByRequestId = new Map(fleetContracts.map((c) => [c.requestId, c]));
 
   const formatUpdatedAt = (iso?: string | null) => {
     if (!iso) return null;
@@ -650,14 +886,19 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
         const j = jobById.get(a.requestId);
         return j && (j.status === 'in_transit' || j.status === 'assigned');
       }) ??
-      matchingAssignments.find((a) => a.status === 'in_transit' || a.status === 'accepted') ??
+      matchingAssignments.find(
+        (a) => a.status === 'aktif' || a.status === 'in_transit' || a.status === 'accepted'
+      ) ??
       null;
     const activeJob = activeAssignment ? jobById.get(activeAssignment.requestId) ?? null : null;
     const isOnRoad =
+      vehicle.status === 'seferde' ||
       Boolean(activeJob) ||
       Boolean(
         activeAssignment &&
-          (activeAssignment.status === 'in_transit' || activeAssignment.status === 'accepted')
+          (activeAssignment.status === 'aktif' ||
+            activeAssignment.status === 'in_transit' ||
+            activeAssignment.status === 'accepted')
       );
 
     const linkedDriver =
@@ -705,22 +946,41 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
   };
 
   const getDriverCardInfo = (driver: FleetDriver) => {
+    const cleanDriverEmail = driver.driverEmail?.trim().toLowerCase() ?? null;
     const matchingAssignments = assignments.filter(
-      (a) => a.driverId === driver.id || (driver.driverUserId && a.driverUserId === driver.driverUserId)
+      (a) =>
+        a.driverId === driver.id ||
+        (driver.driverUserId && a.driverUserId === driver.driverUserId) ||
+        (cleanDriverEmail && a.driverEmail?.trim().toLowerCase() === cleanDriverEmail)
     );
+    const matchingJobs = jobs.filter(
+      (j) =>
+        j.assignedDriverId === driver.id ||
+        (driver.driverUserId && j.assignedDriverUserId === driver.driverUserId) ||
+        (cleanDriverEmail && j.assignedDriverEmail?.trim().toLowerCase() === cleanDriverEmail) ||
+        matchingAssignments.some((a) => a.requestId === j.id)
+    );
+
     const activeAssignment =
       matchingAssignments.find((a) => {
         const j = jobById.get(a.requestId);
         return j && (j.status === 'in_transit' || j.status === 'assigned');
       }) ??
-      matchingAssignments.find((a) => a.status === 'in_transit' || a.status === 'accepted') ??
+      matchingAssignments.find(
+        (a) => a.status === 'aktif' || a.status === 'in_transit' || a.status === 'accepted'
+      ) ??
       null;
-    const activeJob = activeAssignment ? jobById.get(activeAssignment.requestId) ?? null : null;
+    const activeJob =
+      (activeAssignment ? jobById.get(activeAssignment.requestId) ?? null : null) ??
+      matchingJobs.find((j) => j.status === 'in_transit' || j.status === 'assigned') ??
+      null;
     const isOnRoad =
       Boolean(activeJob) ||
       Boolean(
         activeAssignment &&
-          (activeAssignment.status === 'in_transit' || activeAssignment.status === 'accepted')
+          (activeAssignment.status === 'aktif' ||
+            activeAssignment.status === 'in_transit' ||
+            activeAssignment.status === 'accepted')
       );
 
     const linkedVehicle =
@@ -761,6 +1021,48 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
         ? `${activeJob.pickupAddress} → ${activeJob.deliveryAddress}`
         : null;
 
+    const driverRequestIds = new Set<string>([
+      ...matchingAssignments.map((a) => a.requestId),
+      ...matchingJobs.map((j) => j.id),
+    ]);
+    const nonCancelledJobs = matchingJobs.filter((j) => j.status !== 'cancelled');
+    const completedJobsCount = nonCancelledJobs.filter((j) => j.status === 'completed').length;
+    const driverContracts = fleetContracts.filter((c) => driverRequestIds.has(c.requestId));
+    const pendingContracts = driverContracts.filter((c) => !c.fullySignedAt);
+
+    let freightVolumeKg = 0;
+    for (const reqId of driverRequestIds) {
+      const job = jobById.get(reqId);
+      if (job?.status === 'cancelled') continue;
+      const assign = matchingAssignments.find((a) => a.requestId === reqId);
+      const w = job?.weightKg ?? assign?.weightKg ?? 0;
+      if (typeof w === 'number' && Number.isFinite(w) && w > 0) {
+        freightVolumeKg += w;
+      }
+    }
+
+    const freightVolumeTl = driverContracts.reduce(
+      (sum, c) => sum + (Number.isFinite(c.price) ? c.price : 0),
+      0
+    );
+
+    let revenueTl = 0;
+    for (const reqId of driverRequestIds) {
+      const reqInvoices = fleetInvoices.filter((inv) => inv.requestId === reqId);
+      if (reqInvoices.length > 0) {
+        revenueTl += reqInvoices.reduce(
+          (s, inv) => s + (Number.isFinite(inv.amount) ? inv.amount : 0),
+          0
+        );
+      } else {
+        const job = jobById.get(reqId);
+        const contract = contractByRequestId.get(reqId);
+        if (contract && (job?.status === 'completed' || Boolean(contract.fullySignedAt))) {
+          revenueTl += Number.isFinite(contract.price) ? contract.price : 0;
+        }
+      }
+    }
+
     return {
       isOnRoad,
       activeJob,
@@ -769,8 +1071,34 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
       vehicleBrandModel,
       liveLocation,
       locationText,
+      totalJobsCount: nonCancelledJobs.length,
+      completedJobsCount,
+      freightVolumeKg,
+      freightVolumeTl,
+      revenueTl,
+      driverContracts,
+      pendingContracts,
     };
   };
+
+  const driverStatsRows = drivers.map((driver) => ({
+    driver,
+    info: getDriverCardInfo(driver),
+  }));
+  const allPendingContracts = fleetContracts.filter((c) => !c.fullySignedAt);
+  const totalDriverRevenueTl = driverStatsRows.reduce((s, r) => s + r.info.revenueTl, 0);
+  const totalDriverVolumeTl = driverStatsRows.reduce((s, r) => s + r.info.freightVolumeTl, 0);
+  const totalDriverVolumeKg = driverStatsRows.reduce((s, r) => s + r.info.freightVolumeKg, 0);
+  const fleetInvoiceRevenueTl = fleetInvoices.reduce(
+    (s, inv) => s + (Number.isFinite(inv.amount) ? inv.amount : 0),
+    0
+  );
+  const fleetContractVolumeTl = fleetContracts.reduce(
+    (s, c) => s + (Number.isFinite(c.price) ? c.price : 0),
+    0
+  );
+  const displayTotalRevenueTl = Math.max(totalDriverRevenueTl, fleetInvoiceRevenueTl);
+  const displayTotalVolumeTl = Math.max(totalDriverVolumeTl, fleetContractVolumeTl);
 
   const selectedVehicle = selectedVehicleId
     ? vehicles.find((v) => v.id === selectedVehicleId) ?? null
@@ -796,6 +1124,8 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
         </p>
       </div>
 
+      <RoleDispatchPanel allowCarrier />
+
       {isLoading ? (
         <div className="text-sm text-muted-foreground">{t('Yükleniyor...', 'Loading...')}</div>
       ) : (
@@ -815,27 +1145,41 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <form onSubmit={handleAddVehicle} className="grid gap-2 sm:grid-cols-3">
-                  <Input
-                    required
-                    value={plate}
-                    onChange={(e) => setPlate(e.target.value)}
-                    placeholder={t('Plaka (34 ABC 12)', 'Plate (34 ABC 12)')}
-                  />
-                  <Input
-                    value={brandModel}
-                    onChange={(e) => setBrandModel(e.target.value)}
-                    placeholder={t('Marka / Model', 'Make / Model')}
-                  />
-                  <div className="flex gap-2">
+                <form onSubmit={handleAddVehicle} className="space-y-2">
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <Input
+                      required
+                      value={plate}
+                      onChange={(e) => setPlate(e.target.value)}
+                      placeholder={t('Plaka (34 ABC 12)', 'Plate (34 ABC 12)')}
+                    />
+                    <Input
+                      value={brandModel}
+                      onChange={(e) => setBrandModel(e.target.value)}
+                      placeholder={t('Marka / Model', 'Make / Model')}
+                    />
                     <Input
                       type="number"
                       value={capacityKg}
                       onChange={(e) => setCapacityKg(e.target.value)}
                       placeholder={t('Kapasite (kg)', 'Capacity (kg)')}
                     />
-                    <Button type="submit" size="icon">
-                      <Plus className="h-4 w-4" />
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-12">
+                    <Input
+                      className="sm:col-span-5 font-mono text-xs"
+                      value={chassisNo}
+                      onChange={(e) => setChassisNo(e.target.value)}
+                      placeholder={t('Şasi Numarası (VIN)', 'Chassis Number (VIN)')}
+                    />
+                    <Input
+                      className="sm:col-span-5 font-mono text-xs"
+                      value={trackerDeviceNo}
+                      onChange={(e) => setTrackerDeviceNo(e.target.value)}
+                      placeholder={t('Takip Cihazı Numarası', 'Tracker Device No')}
+                    />
+                    <Button type="submit" size="sm" className="sm:col-span-2 w-full">
+                      <Plus className="h-4 w-4" /> {t('Ekle', 'Add')}
                     </Button>
                   </div>
                 </form>
@@ -853,10 +1197,14 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                           key={v.id}
                           role="button"
                           tabIndex={0}
-                          onClick={() => setSelectedVehicleId(v.id)}
+                          onClick={() => {
+                            setEditingVehicleSpecs(false);
+                            setSelectedVehicleId(v.id);
+                          }}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
+                              setEditingVehicleSpecs(false);
                               setSelectedVehicleId(v.id);
                             }
                           }}
@@ -867,6 +1215,11 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                               <span className="font-mono font-semibold text-foreground">
                                 {v.plate}
                               </span>
+                              {v.vehicleCode && (
+                                <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
+                                  {v.vehicleCode}
+                                </span>
+                              )}
                               <span
                                 className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                                   vInfo.isOnRoad
@@ -874,7 +1227,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                                     : 'bg-muted text-muted-foreground'
                                 }`}
                               >
-                                {vInfo.isOnRoad ? t('Yolda', 'On the Road') : t('Boşta', 'Idle')}
+                                {vInfo.isOnRoad ? t('Seferde (Yolda)', 'On Trip') : t('Boşta', 'Idle')}
                               </span>
                               {v.brandModel && (
                                 <span className="text-muted-foreground">· {v.brandModel}</span>
@@ -885,6 +1238,20 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                                 </span>
                               )}
                             </div>
+                            {(v.chassisNo || v.trackerDeviceNo) && (
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
+                                {v.chassisNo && (
+                                  <span>
+                                    {t('Şasi', 'VIN')}: {v.chassisNo}
+                                  </span>
+                                )}
+                                {v.trackerDeviceNo && (
+                                  <span>
+                                    {t('Takip Cihazı', 'Tracker')}: {v.trackerDeviceNo}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                               <span>
                                 {t('Sürücü', 'Driver')}:{' '}
@@ -952,7 +1319,10 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                     <Input
                       value={driverPhone}
                       onChange={(e) => setDriverPhone(e.target.value)}
-                      placeholder={t('Telefon', 'Phone')}
+                      placeholder={t(
+                        'Telefon (+90 5XX... · Mobil eşleştirme)',
+                        'Phone (+90 5XX... · Mobile pairing)'
+                      )}
                     />
                     <Input
                       value={driverLicense}
@@ -1014,6 +1384,11 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                             <div className="min-w-0 flex-1 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-semibold truncate">{d.fullName}</span>
+                                {d.driverCode && (
+                                  <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
+                                    {d.driverCode}
+                                  </span>
+                                )}
                                 <span
                                   className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                                     dInfo.isOnRoad
@@ -1022,6 +1397,18 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                                   }`}
                                 >
                                   {dInfo.isOnRoad ? t('Yolda', 'On the Road') : t('Boşta', 'Idle')}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[10px] font-medium ${
+                                    d.pairedDeviceId
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-muted-foreground'
+                                  }`}
+                                >
+                                  <Smartphone className="h-3 w-3" />
+                                  {d.pairedDeviceId
+                                    ? t('Cihaz Eşleşti', 'Paired')
+                                    : t('Eşleşme Bekliyor', 'Unpaired')}
                                 </span>
                               </div>
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
@@ -1039,6 +1426,33 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                                     {dInfo.locationText}
                                   </span>
                                 )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
+                                <span>
+                                  {t('Ciro', 'Revenue')}:{' '}
+                                  <span className="font-semibold text-foreground">
+                                    {dInfo.revenueTl.toLocaleString(numLocale)} TL
+                                  </span>
+                                </span>
+                                <span>
+                                  {t('Taşıma Hacmi', 'Volume')}:{' '}
+                                  <span className="font-semibold text-foreground">
+                                    {dInfo.freightVolumeTl.toLocaleString(numLocale)} TL
+                                  </span>
+                                  {dInfo.freightVolumeKg > 0
+                                    ? ` (${dInfo.freightVolumeKg.toLocaleString(numLocale)} kg)`
+                                    : ''}
+                                </span>
+                                <span
+                                  className={
+                                    dInfo.pendingContracts.length > 0
+                                      ? 'font-semibold text-amber-700 dark:text-amber-400'
+                                      : ''
+                                  }
+                                >
+                                  {t('Onay Bekleyen Sözleşme', 'Pending Contracts')}:{' '}
+                                  {dInfo.pendingContracts.length}
+                                </span>
                               </div>
                             </div>
                           </div>
@@ -1065,6 +1479,207 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
           </div>
 
           <Card>
+            <CardHeader className="flex flex-wrap flex-row items-start justify-between gap-3 space-y-0">
+              <div className="space-y-1">
+                <CardTitle className="flex items-center gap-2">
+                  <BarChart3 className="h-5 w-5 text-primary" />{' '}
+                  {t(
+                    'Sürücü Taşıma Hacmi, Ciro & Onay Bekleyen Sözleşmeler',
+                    'Driver Freight Volume, Revenue & Pending Contracts'
+                  )}
+                </CardTitle>
+                <CardDescription>
+                  {t(
+                    'Lojistik firması sahibi olarak sürücülerinizin yaptığı ciroyu, taşıma hacmini ve onay bekleyen sözleşmeleri tek ekrandan izleyin.',
+                    'As the logistics company owner, monitor your drivers’ revenue, freight volume, and pending contracts in one place.'
+                  )}
+                </CardDescription>
+              </div>
+              <Button variant="outline" size="sm" asChild>
+                <Link to="/sozlesmeler">
+                  <FileSignature className="h-4 w-4" />{' '}
+                  {t('Tüm Sözleşmeler', 'All Contracts')}
+                </Link>
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="rounded-lg border bg-muted/20 p-3.5 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <Wallet className="h-3.5 w-3.5 text-primary" />
+                    {t('Toplam Ciro', 'Total Revenue')}
+                  </div>
+                  <div className="text-xl font-bold tabular-nums text-foreground">
+                    {displayTotalRevenueTl.toLocaleString(numLocale)} TL
+                  </div>
+                </div>
+                <div className="rounded-lg border bg-muted/20 p-3.5 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <Truck className="h-3.5 w-3.5 text-primary" />
+                    {t('Toplam Taşıma Hacmi', 'Total Freight Volume')}
+                  </div>
+                  <div className="text-xl font-bold tabular-nums text-foreground">
+                    {displayTotalVolumeTl.toLocaleString(numLocale)} TL
+                  </div>
+                  {totalDriverVolumeKg > 0 && (
+                    <div className="text-xs text-muted-foreground tabular-nums">
+                      {totalDriverVolumeKg.toLocaleString(numLocale)} kg
+                    </div>
+                  )}
+                </div>
+                <div className="rounded-lg border bg-muted/20 p-3.5 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <FileSignature className="h-3.5 w-3.5 text-primary" />
+                    {t('Onay Bekleyen Sözleşme', 'Pending Contracts')}
+                  </div>
+                  <div className="text-xl font-bold tabular-nums text-foreground">
+                    {allPendingContracts.length}
+                  </div>
+                </div>
+              </div>
+
+              {driverStatsRows.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    {t('Sürücü Bazlı Özet', 'Per-Driver Breakdown')}
+                  </div>
+                  <div className="divide-y rounded-lg border">
+                    {driverStatsRows.map(({ driver, info }) => (
+                      <div
+                        key={driver.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedDriverId(driver.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedDriverId(driver.id);
+                          }
+                        }}
+                        className="grid gap-3 p-3 text-sm sm:grid-cols-12 sm:items-center cursor-pointer transition-colors hover:bg-muted/50"
+                      >
+                        <div className="sm:col-span-4 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold truncate">{driver.fullName}</span>
+                            <span
+                              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                info.isOnRoad
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                  : 'bg-muted text-muted-foreground'
+                              }`}
+                            >
+                              {info.isOnRoad ? t('Yolda', 'On Road') : t('Boşta', 'Idle')}
+                            </span>
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            {info.vehiclePlate ? `${info.vehiclePlate} · ` : ''}
+                            {info.totalJobsCount} {t('sevkiyat', 'shipments')} ({info.completedJobsCount}{' '}
+                            {t('tamamlandı', 'completed')})
+                          </div>
+                        </div>
+                        <div className="sm:col-span-3 text-xs tabular-nums">
+                          <div className="text-muted-foreground">{t('Taşıma Hacmi', 'Freight Volume')}</div>
+                          <div className="font-semibold text-foreground">
+                            {info.freightVolumeTl.toLocaleString(numLocale)} TL
+                            {info.freightVolumeKg > 0
+                              ? ` · ${info.freightVolumeKg.toLocaleString(numLocale)} kg`
+                              : ''}
+                          </div>
+                        </div>
+                        <div className="sm:col-span-2 text-xs tabular-nums">
+                          <div className="text-muted-foreground">{t('Yaptığı Ciro', 'Revenue')}</div>
+                          <div className="font-semibold text-emerald-700 dark:text-emerald-400">
+                            {info.revenueTl.toLocaleString(numLocale)} TL
+                          </div>
+                        </div>
+                        <div className="sm:col-span-3 flex items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="text-muted-foreground">
+                              {t('Onay Bekleyen Sözleşme', 'Pending Contracts')}
+                            </div>
+                            <div
+                              className={`font-semibold tabular-nums ${
+                                info.pendingContracts.length > 0
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-foreground'
+                              }`}
+                            >
+                              {info.pendingContracts.length} {t('adet', 'pending')}
+                            </div>
+                          </div>
+                          <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  {t('Onay Bekleyen Sözleşmeler', 'Pending Contracts')} ({allPendingContracts.length})
+                </div>
+                {allPendingContracts.length === 0 ? (
+                  <p className="rounded-lg border border-dashed p-4 text-xs text-muted-foreground">
+                    {t(
+                      'Şu anda onay bekleyen taşıma sözleşmesi bulunmuyor.',
+                      'There are currently no pending freight contracts.'
+                    )}
+                  </p>
+                ) : (
+                  <div className="divide-y rounded-lg border">
+                    {allPendingContracts.map((c) => {
+                      const assign = assignments.find((a) => a.requestId === c.requestId);
+                      const job = jobById.get(c.requestId);
+                      const assignedDriverName =
+                        assign?.driverName || job?.assignedDriverName || null;
+                      return (
+                        <div
+                          key={c.id}
+                          className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs"
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="font-semibold text-sm text-foreground">
+                              {c.loadTitle}
+                            </div>
+                            <div className="text-muted-foreground">
+                              {t('Sürücü', 'Driver')}:{' '}
+                              <span className="font-medium text-foreground">
+                                {assignedDriverName || t('Henüz atanmadı', 'Not assigned yet')}
+                              </span>
+                              {' · '}
+                              {t('Müşteri', 'Customer')}:{' '}
+                              {c.customerApprovedAt ? t('Onaylı', 'Approved') : t('Bekliyor', 'Pending')}
+                              {' · '}
+                              {t('Taşıyıcı', 'Carrier')}:{' '}
+                              {c.carrierApprovedAt ? t('Onaylı', 'Approved') : t('Bekliyor', 'Pending')}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-semibold text-sm tabular-nums text-foreground">
+                              {c.price.toLocaleString(numLocale)} TL
+                            </span>
+                            {!c.carrierApprovedAt && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={() => handleSignContract(c.id)}
+                              >
+                                <FileSignature className="h-3.5 w-3.5" />{' '}
+                                {t('Onayla', 'Approve')}
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <ClipboardCheck className="h-5 w-5 text-primary" />{' '}
@@ -1086,20 +1701,56 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                 <div className="divide-y rounded-lg border">
                   {data?.jobs.map((job) => {
                     const currentAssign = data.assignments.find((a) => a.requestId === job.id);
+                    const currentTrip = tripByRequestId.get(job.id);
                     const selectedVeh = assignVehicle[job.id] ?? currentAssign?.vehicleId ?? '';
                     const selectedDrv = assignDriver[job.id] ?? currentAssign?.driverId ?? '';
 
                     return (
                       <div key={job.id} className="p-4 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(currentTrip?.tripId || currentAssign?.tripCode || job.tripCode) && (
+                                <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
+                                  Trip_ID: {currentTrip?.tripId || currentAssign?.tripCode || job.tripCode}
+                                </span>
+                              )}
+                              {currentAssign?.assignmentCode && (
+                                <span className="rounded border bg-background px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                  Atama: {currentAssign.assignmentCode}
+                                </span>
+                              )}
+                              {(job.requestCode || currentAssign?.requestCode) && (
+                                <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground">
+                                  {t('Talep ID', 'Request ID')}:{' '}
+                                  {job.requestCode || currentAssign?.requestCode}
+                                </span>
+                              )}
+                              {currentAssign?.bridgeStatus && (
+                                <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                                  {statusLabel(currentAssign.bridgeStatus, lang)}
+                                </span>
+                              )}
+                            </div>
                             <div className="font-semibold">{job.title}</div>
                             <div className="text-xs text-muted-foreground">
-                              {job.pickupAddress} → {job.deliveryAddress} ·{' '}
+                              {currentTrip?.origin || job.pickupAddress} →{' '}
+                              {currentTrip?.destination || job.deliveryAddress} ·{' '}
                               <span className="font-medium text-foreground">
                                 {statusLabel(job.status, lang)}
                               </span>
+                              {currentAssign?.assignedAt && formatUpdatedAt(currentAssign.assignedAt) && (
+                                <>
+                                  {' · '}
+                                  {t('Atama', 'Assigned')}: {formatUpdatedAt(currentAssign.assignedAt)}
+                                </>
+                              )}
                             </div>
+                            {currentTrip?.cargoDetails && (
+                              <div className="text-[11px] text-muted-foreground">
+                                {currentTrip.cargoDetails}
+                              </div>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
@@ -1136,6 +1787,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                               <option value="">{t('Araç Seçin...', 'Select Vehicle...')}</option>
                               {data.vehicles.map((v) => (
                                 <option key={v.id} value={v.id}>
+                                  {v.vehicleCode ? `[${v.vehicleCode}] ` : ''}
                                   {v.plate} {v.brandModel ? `(${v.brandModel})` : ''}
                                 </option>
                               ))}
@@ -1154,6 +1806,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                               <option value="">{t('Sürücü Seçin...', 'Select Driver...')}</option>
                               {data.drivers.map((d) => (
                                 <option key={d.id} value={d.id}>
+                                  {d.driverCode ? `[${d.driverCode}] ` : ''}
                                   {d.fullName}
                                 </option>
                               ))}
@@ -1227,19 +1880,27 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
       <Dialog
         open={Boolean(selectedVehicle)}
         onOpenChange={(open) => {
-          if (!open) setSelectedVehicleId(null);
+          if (!open) {
+            setSelectedVehicleId(null);
+            setEditingVehicleSpecs(false);
+          }
         }}
       >
         <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
           {selectedVehicle && selectedVehicleInfo && (
             <>
               <DialogHeader>
-                <DialogTitle className="flex items-center gap-2">
+                <DialogTitle className="flex flex-wrap items-center gap-2">
                   <Truck className="h-5 w-5 text-primary" />
                   <span className="font-mono">{selectedVehicle.plate}</span>
+                  {selectedVehicle.vehicleCode && (
+                    <span className="rounded bg-primary/10 px-2 py-0.5 font-mono text-xs font-semibold text-primary">
+                      {selectedVehicle.vehicleCode}
+                    </span>
+                  )}
                 </DialogTitle>
                 <DialogDescription>
-                  {t('Araç Kartı', 'Vehicle Card')}
+                  {t('Araç Kartı (Vehicle_ID)', 'Vehicle Card (Vehicle_ID)')}
                   {selectedVehicle.brandModel ? ` · ${selectedVehicle.brandModel}` : ''}
                 </DialogDescription>
               </DialogHeader>
@@ -1250,11 +1911,13 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                     {t('Araç Durumu', 'Vehicle Status')}
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    <div
-                      className={`flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold ${
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateVehicleStatus(selectedVehicle.id, 'seferde')}
+                      className={`flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold transition-colors ${
                         selectedVehicleInfo.isOnRoad
                           ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                          : 'border-border bg-muted/30 text-muted-foreground opacity-60'
+                          : 'border-border bg-muted/30 text-muted-foreground opacity-75 hover:opacity-100'
                       }`}
                     >
                       <span
@@ -1262,13 +1925,15 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                           selectedVehicleInfo.isOnRoad ? 'bg-emerald-500' : 'bg-muted-foreground/40'
                         }`}
                       />
-                      {t('Yolda', 'On the Road')}
-                    </div>
-                    <div
-                      className={`flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold ${
+                      {t('Seferde (Yolda)', 'On Trip')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateVehicleStatus(selectedVehicle.id, 'boşta')}
+                      className={`flex items-center justify-center gap-2 rounded-md border px-3 py-2 text-sm font-semibold transition-colors ${
                         !selectedVehicleInfo.isOnRoad
                           ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400'
-                          : 'border-border bg-muted/30 text-muted-foreground opacity-60'
+                          : 'border-border bg-muted/30 text-muted-foreground opacity-75 hover:opacity-100'
                       }`}
                     >
                       <span
@@ -1277,12 +1942,24 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                         }`}
                       />
                       {t('Boşta', 'Idle')}
-                    </div>
+                    </button>
                   </div>
                   {selectedVehicleInfo.activeJob && (
                     <div className="flex items-start gap-2 rounded-md bg-muted/40 px-2.5 py-2 text-xs">
                       <Route className="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" />
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {selectedVehicleInfo.activeJob.tripCode && (
+                            <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
+                              Trip_ID: {selectedVehicleInfo.activeJob.tripCode}
+                            </span>
+                          )}
+                          {selectedVehicleInfo.activeJob.requestCode && (
+                            <span className="rounded bg-background border px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                              {t('Talep ID', 'Req ID')}: {selectedVehicleInfo.activeJob.requestCode}
+                            </span>
+                          )}
+                        </div>
                         <div className="font-medium text-foreground">
                           {selectedVehicleInfo.activeJob.title}
                         </div>
@@ -1297,10 +1974,87 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
 
                 <div className="divide-y rounded-lg border text-sm">
                   <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground">
+                      {t('Araç Kimliği (Vehicle_ID)', 'Vehicle ID (Vehicle_ID)')}
+                    </span>
+                    <span className="font-mono font-semibold text-primary">
+                      {selectedVehicle.vehicleCode || selectedVehicle.id.slice(0, 10).toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
                     <span className="text-muted-foreground">{t('Araç Plakası', 'Vehicle Plate')}</span>
                     <span className="font-mono font-semibold text-foreground">
                       {selectedVehicle.plate}
                     </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground">{t('Şasi Numarası', 'Chassis Number')}</span>
+                    <span className="font-mono font-medium text-foreground">
+                      {selectedVehicle.chassisNo || t('Belirtilmedi', 'Not specified')}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground">
+                      {t('Takip Cihazı Numarası', 'Tracker Device No')}
+                    </span>
+                    <span className="font-mono font-medium text-foreground">
+                      {selectedVehicle.trackerDeviceNo || t('Belirtilmedi', 'Not specified')}
+                    </span>
+                  </div>
+                  <div className="px-3 py-2.5 bg-muted/20">
+                    {!editingVehicleSpecs ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => {
+                          setEditChassisNo(selectedVehicle.chassisNo ?? '');
+                          setEditTrackerDeviceNo(selectedVehicle.trackerDeviceNo ?? '');
+                          setEditingVehicleSpecs(true);
+                        }}
+                      >
+                        <Pencil className="h-3 w-3" />{' '}
+                        {t('Şasi / Takip Cihazı Düzenle', 'Edit Chassis / Tracker No')}
+                      </Button>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <Input
+                            className="h-8 font-mono text-xs"
+                            value={editChassisNo}
+                            onChange={(e) => setEditChassisNo(e.target.value)}
+                            placeholder={t('Şasi Numarası', 'Chassis Number')}
+                          />
+                          <Input
+                            className="h-8 font-mono text-xs"
+                            value={editTrackerDeviceNo}
+                            onChange={(e) => setEditTrackerDeviceNo(e.target.value)}
+                            placeholder={t('Takip Cihazı No', 'Tracker Device No')}
+                          />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="h-7 text-xs"
+                            disabled={savingVehicleSpecs}
+                            onClick={() => handleSaveVehicleSpecs(selectedVehicle.id)}
+                          >
+                            <Save className="h-3 w-3" /> {t('Kaydet', 'Save')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 text-xs"
+                            onClick={() => setEditingVehicleSpecs(false)}
+                          >
+                            {t('Vazgeç', 'Cancel')}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center justify-between gap-3 px-3 py-2.5">
                     <span className="text-muted-foreground">{t('Marka / Model', 'Make / Model')}</span>
@@ -1402,12 +2156,17 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
           {selectedDriver && selectedDriverInfo && (
             <>
               <DialogHeader>
-                <DialogTitle className="flex items-center gap-2">
+                <DialogTitle className="flex flex-wrap items-center gap-2">
                   <UserCheck className="h-5 w-5 text-primary" />
                   <span>{selectedDriver.fullName}</span>
+                  {selectedDriver.driverCode && (
+                    <span className="rounded bg-primary/10 px-2 py-0.5 font-mono text-xs font-semibold text-primary">
+                      {selectedDriver.driverCode}
+                    </span>
+                  )}
                 </DialogTitle>
                 <DialogDescription>
-                  {t('Sürücü Kartı', 'Driver Card')}
+                  {t('Sürücü Kartı (Driver_ID)', 'Driver Card (Driver_ID)')}
                   {selectedDriverInfo.vehiclePlate ? ` · ${selectedDriverInfo.vehiclePlate}` : ''}
                 </DialogDescription>
               </DialogHeader>
@@ -1460,7 +2219,19 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                   {selectedDriverInfo.activeJob && (
                     <div className="flex items-start gap-2 rounded-md bg-muted/40 px-2.5 py-2 text-xs">
                       <Route className="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" />
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {selectedDriverInfo.activeJob.tripCode && (
+                            <span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
+                              Trip_ID: {selectedDriverInfo.activeJob.tripCode}
+                            </span>
+                          )}
+                          {selectedDriverInfo.activeJob.requestCode && (
+                            <span className="rounded bg-background border px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                              {t('Talep ID', 'Req ID')}: {selectedDriverInfo.activeJob.requestCode}
+                            </span>
+                          )}
+                        </div>
                         <div className="font-medium text-foreground">
                           {selectedDriverInfo.activeJob.title}
                         </div>
@@ -1474,6 +2245,42 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                 </div>
 
                 <div className="divide-y rounded-lg border text-sm">
+                  <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                    <span className="text-muted-foreground">
+                      {t('Sürücü Kimliği (Driver_ID)', 'Driver ID (Driver_ID)')}
+                    </span>
+                    <span className="font-mono font-semibold text-primary">
+                      {selectedDriver.driverCode || selectedDriver.id.slice(0, 10).toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                    <span className="inline-flex items-center gap-1.5 text-muted-foreground shrink-0">
+                      <Smartphone className="h-3.5 w-3.5" />
+                      {t('Cihaz Eşleştirmesi', 'Device Pairing')}
+                    </span>
+                    <div className="text-right space-y-0.5">
+                      {selectedDriver.pairedDeviceId ? (
+                        <>
+                          <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                            {t('Eşleşti', 'Paired')} ·{' '}
+                            <span className="font-mono">{selectedDriver.pairedDeviceId}</span>
+                          </div>
+                          {formatUpdatedAt(selectedDriver.pairedAt) && (
+                            <div className="text-[11px] text-muted-foreground">
+                              {formatUpdatedAt(selectedDriver.pairedAt)}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          {t(
+                            'Telefon numarası ile giriş bekleniyor',
+                            'Awaiting mobile phone sign-in'
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                   <div className="flex items-center justify-between gap-3 px-3 py-2.5">
                     <span className="text-muted-foreground">{t('Sürücü İsmi', 'Driver Name')}</span>
                     <span className="font-semibold text-foreground">{selectedDriver.fullName}</span>
@@ -1576,6 +2383,110 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                         </div>
                       )}
                     </div>
+                  </div>
+                </div>
+
+                <div className="space-y-3 rounded-lg border p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">
+                      {t('Sürücü Taşıma Hacmi & Ciro Özeti', 'Driver Freight Volume & Revenue')}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                      {selectedDriverInfo.totalJobsCount} {t('sevkiyat', 'shipments')} ·{' '}
+                      {selectedDriverInfo.completedJobsCount} {t('tamamlandı', 'completed')}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-md bg-muted/40 p-2">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t('Yaptığı Ciro', 'Revenue')}
+                      </div>
+                      <div className="mt-0.5 text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {selectedDriverInfo.revenueTl.toLocaleString(numLocale)} TL
+                      </div>
+                    </div>
+                    <div className="rounded-md bg-muted/40 p-2">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t('Taşıma Hacmi', 'Freight Volume')}
+                      </div>
+                      <div className="mt-0.5 text-sm font-bold tabular-nums text-foreground">
+                        {selectedDriverInfo.freightVolumeTl.toLocaleString(numLocale)} TL
+                      </div>
+                      {selectedDriverInfo.freightVolumeKg > 0 && (
+                        <div className="text-[10px] text-muted-foreground tabular-nums">
+                          {selectedDriverInfo.freightVolumeKg.toLocaleString(numLocale)} kg
+                        </div>
+                      )}
+                    </div>
+                    <div className="rounded-md bg-muted/40 p-2">
+                      <div className="text-[11px] text-muted-foreground">
+                        {t('Onay Bekleyen', 'Pending')}
+                      </div>
+                      <div
+                        className={`mt-0.5 text-sm font-bold tabular-nums ${
+                          selectedDriverInfo.pendingContracts.length > 0
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-foreground'
+                        }`}
+                      >
+                        {selectedDriverInfo.pendingContracts.length}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 border-t pt-2.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-foreground">
+                        {t('Sürücünün Onay Bekleyen Sözleşmeleri', 'Driver’s Pending Contracts')} (
+                        {selectedDriverInfo.pendingContracts.length})
+                      </span>
+                      <Link
+                        to="/sozlesmeler"
+                        onClick={() => setSelectedDriverId(null)}
+                        className="text-primary hover:underline font-medium"
+                      >
+                        {t('Sözleşmelere Git', 'Open Contracts')}
+                      </Link>
+                    </div>
+                    {selectedDriverInfo.pendingContracts.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        {t(
+                          'Bu sürücüye ait onay bekleyen sözleşme bulunmuyor.',
+                          'No pending contracts for this driver.'
+                        )}
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {selectedDriverInfo.pendingContracts.map((c) => (
+                          <div
+                            key={c.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background px-2.5 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-foreground truncate">
+                                {c.loadTitle}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground tabular-nums">
+                                {c.price.toLocaleString(numLocale)} TL ·{' '}
+                                {c.carrierApprovedAt
+                                  ? t('Taşıyıcı onaylı', 'Carrier approved')
+                                  : t('Taşıyıcı onayı bekliyor', 'Awaiting carrier approval')}
+                              </div>
+                            </div>
+                            {!c.carrierApprovedAt && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="h-7 px-2.5 text-xs"
+                                onClick={() => handleSignContract(c.id)}
+                              >
+                                <FileSignature className="h-3 w-3" /> {t('Onayla', 'Approve')}
+                              </Button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 
