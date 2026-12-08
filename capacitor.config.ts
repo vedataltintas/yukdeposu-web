@@ -1,8 +1,9 @@
 import type { CapacitorConfig } from "@capacitor/cli";
+import { KeyboardResize } from "@capacitor/keyboard";
 
-// iOS (and Android) shell for the Vite SPA in this repo.
-// The WebView loads the published site. CAPACITOR_SERVER_URL overrides the
-// address for a preview or local tunnel without editing this file.
+// Web, iOS and Android unified Capacitor configuration for the Vite SPA.
+// The WebView loads the published site; CAPACITOR_SERVER_URL overrides it for
+// local development or preview tunnels without editing this file.
 const remoteUrl = process.env.CAPACITOR_SERVER_URL || "https://yukdeposu.com";
 
 const config: CapacitorConfig = {
@@ -28,6 +29,9 @@ const config: CapacitorConfig = {
   },
   android: {
     allowMixedContent: false,
+    backgroundColor: "#f4f7fb",
+    captureInput: true,
+    webContentsDebuggingEnabled: false,
   },
   plugins: {
     SplashScreen: {
@@ -35,6 +39,9 @@ const config: CapacitorConfig = {
       launchShowDuration: 1200,
       backgroundColor: "#0B1F3A",
       showSpinner: false,
+      androidScaleType: "CENTER_CROP",
+      splashFullScreen: true,
+      splashImmersive: true,
     },
     StatusBar: {
       overlaysWebView: true,
@@ -42,8 +49,15 @@ const config: CapacitorConfig = {
       backgroundColor: "#f4f7fb",
     },
     Keyboard: {
-      resize: "body",
+      resize: KeyboardResize.Body,
       resizeOnFullScreen: true,
+    },
+    PushNotifications: {
+      presentationOptions: ["badge", "sound", "alert"],
+    },
+    LocalNotifications: {
+      smallIcon: "ic_launcher_foreground",
+      iconColor: "#0B1F3A",
     },
   },
 };

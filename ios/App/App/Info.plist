@@ -51,8 +51,22 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Sevkiyat takibi ve konum paylaşımı için bulunduğunuz konuma ihtiyaç duyulur.</string>
+	<string>Sevkiyat takibi, canlı rota paylaşımı ve yükleme/teslimat konumu doğrulaması için konum bilginize ihtiyaç duyulur.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Aktif bir taşıma sırasında konumunuz paylaşılmaya devam edebilsin diye konum izni gerekir.</string>
+	<string>Aktif bir taşıma sırasında uygulama arka plandayken canlı konum takibinin kesintisiz devam edebilmesi için konum izni gerekir.</string>
+	<key>NSLocationAlwaysUsageDescription</key>
+	<string>Aktif seferlerde arka planda canlı GPS konum paylaşımı yapabilmek için konum izni gerekir.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>İrsaliye, teslimat fotoğrafı, araç/ehliyet belgesi ve QR kod doğrulaması çekebilmek için kamera izni gerekir.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>İrsaliye, dekont ve teslimat belgelerini galerinizden yükleyebilmek için fotoğraf arşivi izni gerekir.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Dijital teslimat tutanaklarını ve belgeleri cihazınıza kaydedebilmek için fotoğraf arşivi ekleme izni gerekir.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+		<string>fetch</string>
+		<string>remote-notification</string>
+	</array>
 </dict>
 </plist>

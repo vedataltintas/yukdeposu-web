@@ -5,6 +5,7 @@ import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from '@/hooks/useAuth';
 import { LanguageProvider, useLanguage } from '@/hooks/useLanguage';
 import { Navbar } from '@/components/Navbar';
+import { MobileBottomNav } from '@/components/MobileBottomNav';
 import { WhatsAppButton } from '@/components/WhatsAppButton';
 import { LandingPage } from '@/pages/LandingPage';
 import { AuthPage } from '@/pages/AuthPage';
@@ -15,7 +16,11 @@ import { ContractsPage } from '@/pages/ContractsPage';
 import { CarrierFleetPage } from '@/pages/CarrierFleetPage';
 import { AdminPanelPage } from '@/pages/AdminPanelPage';
 import { ReverseAuctionPage } from '@/pages/ReverseAuctionPage';
-import { initNativeShell } from '@/lib/native-shell';
+import {
+  getNetworkStatus,
+  initNativeShell,
+  subscribeNetworkStatus,
+} from '@/lib/native-shell';
 
 const queryClient = new QueryClient();
 
@@ -37,6 +42,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+  const [isOffline, setIsOffline] = useState(false);
 
   useEffect(() => {
     const onQuotaExceeded = () => setGmpQuotaExceeded(true);
@@ -45,7 +51,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let cleanupNetwork: (() => Promise<void>) | null = null;
     void initNativeShell();
+    void getNetworkStatus()
+      .then((st) => setIsOffline(!st.connected))
+      .catch(() => {});
+    void subscribeNetworkStatus((st) => setIsOffline(!st.connected))
+      .then((unsub) => {
+        cleanupNetwork = unsub;
+      })
+      .catch(() => {});
+    return () => {
+      if (cleanupNetwork) void cleanupNetwork();
+    };
   }, []);
 
   return (
@@ -53,11 +71,19 @@ export default function App() {
       <LanguageProvider>
         <AuthProvider>
           <BrowserRouter>
-            <div className="min-h-screen flex flex-col bg-background text-foreground">
+            <div className="min-h-dvh flex flex-col bg-background text-foreground">
+              {isOffline && (
+                <div
+                  role="alert"
+                  className="sticky top-0 z-50 border-b border-rose-300 bg-rose-50 px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top,0px))] text-center text-xs font-medium text-rose-900"
+                >
+                  İnternet bağlantısı kesildi. Bağlantı yeniden kurulduğunda veriler otomatik olarak güncellenecektir.
+                </div>
+              )}
               {gmpQuotaExceeded && (
                 <div
                   role="alert"
-                  className="sticky top-0 z-50 border-b border-amber-300 bg-amber-50 px-4 py-2.5 text-center text-xs text-amber-950"
+                  className="sticky top-0 z-50 border-b border-amber-300 bg-amber-50 px-4 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top,0px))] text-center text-xs text-amber-950"
                 >
                   Daily free Google Maps quota reached. Wait until the daily quota resets, or switch to your own Google Cloud billing project for higher limits.{' '}
                   <a
@@ -160,6 +186,7 @@ export default function App() {
                 </Routes>
               </main>
               <WhatsAppButton />
+              <MobileBottomNav />
             </div>
             <Toaster richColors position="top-right" />
           </BrowserRouter>

@@ -440,7 +440,7 @@ service cloud.firestore {
       return data.userId is string && isValidId(data.userId) &&
              data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
              data.action is string && data.action.size() >= 1 && data.action.size() <= 40 &&
-             data.role in ['musteri', 'tasiyici', 'surucu', 'driver', 'admin'] &&
+             data.role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver', 'admin'] &&
              data.changedBy is string && isValidId(data.changedBy) &&
              isValidTimestampField(data.changedAt) &&
              isValidTimestampField(data.createdAt);
@@ -1238,7 +1238,7 @@ service cloud.firestore {
                          (
                            incoming().userId == request.auth.uid &&
                            incoming().changedBy == request.auth.uid &&
-                           incoming().role in ['musteri', 'tasiyici', 'surucu', 'driver']
+                           incoming().role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver']
                          )
                        );
       allow update, delete: if isAdmin();

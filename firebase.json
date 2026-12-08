@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-ykdeposu-f8545bca-2c96-4f73-a259-36f9e29e0b31",
+      "database": "ai-studio-repobalat-371995b5-f252-45c0-822c-c85b882050cb",
       "rules": "firestore.rules"
     }
   ],

@@ -23,6 +23,7 @@ import {
 import type { AuthRequest } from '../middleware/auth.ts';
 import { requireAdmin, requireAuth } from '../middleware/auth.ts';
 import { adminAuth } from '../lib/firebase-admin.ts';
+import firebaseAppletConfig from '../../firebase-applet-config.json' with { type: 'json' };
 import { isNewLoadBroadcastNotification } from '../lib/notifications.ts';
 import {
   buildCargoDetails,
@@ -57,19 +58,16 @@ apiRouter.get('/health', (_req, res) => {
 });
 
 apiRouter.get('/public/firebase-config', (_req, res) => {
-  const apiKey =
-    process.env.FIREBASE_API_KEY?.trim() ||
-    process.env.VITE_FIREBASE_API_KEY?.trim() ||
-    '';
+  const apiKey = firebaseAppletConfig.apiKey?.trim() || '';
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     apiKey,
-    authDomain: 'gen-lang-client-0309774494.firebaseapp.com',
-    projectId: 'gen-lang-client-0309774494',
-    storageBucket: 'gen-lang-client-0309774494.firebasestorage.app',
-    messagingSenderId: '171186845993',
-    appId: '1:171186845993:web:34196fb59aee53abc05f38',
-    firestoreDatabaseId: 'ai-studio-android-ykdeposu-f8545bca-2c96-4f73-a259-36f9e29e0b31',
+    authDomain: firebaseAppletConfig.authDomain,
+    projectId: firebaseAppletConfig.projectId,
+    storageBucket: firebaseAppletConfig.storageBucket,
+    messagingSenderId: firebaseAppletConfig.messagingSenderId,
+    appId: firebaseAppletConfig.appId,
+    firestoreDatabaseId: firebaseAppletConfig.firestoreDatabaseId,
     configured: Boolean(apiKey),
   });
 });

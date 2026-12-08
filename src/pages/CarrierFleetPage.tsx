@@ -41,6 +41,7 @@ import { CarrierFinanceProfileCard } from '@/components/CarrierFinanceProfileCar
 import { apiFetch } from '@/lib/api';
 import { statusLabel, vehicleLabel } from '@/lib/constants';
 import { isDriverRole } from '@/lib/identifiers';
+import { getCurrentGpsPosition } from '@/lib/native-shell';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { toast } from 'sonner';
@@ -526,44 +527,36 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
     }
   };
 
-  const handleUseBrowserGps = () => {
-    if (!navigator.geolocation) {
+  const handleUseBrowserGps = async () => {
+    try {
+      const point = await getCurrentGpsPosition();
+      const nextLat = point.latitude.toFixed(6);
+      const nextLng = point.longitude.toFixed(6);
+      setLat(nextLat);
+      setLng(nextLng);
+      setGpsStatusNote(null);
+      await apiFetch('/api/carrier/location', {
+        method: 'POST',
+        body: JSON.stringify({
+          latitude: point.latitude,
+          longitude: point.longitude,
+          speedKmh: point.speedKmh,
+        }),
+      });
+      toast.success(t('GPS konumu güncellendi.', 'GPS location updated.'));
+    } catch (err) {
       setGpsStatusNote(
         t(
-          'Tarayıcı konum desteği yok; manuel veya simülasyon koordinatı kullanabilirsiniz.',
-          'Geolocation unsupported; you may use manual or simulated coordinates.'
+          'Konum izni alınamadı; test için simülasyon veya manuel koordinat gönderebilirsiniz.',
+          'Location permission denied; use simulation or manual coordinates.'
         )
       );
-      toast.error(t('Tarayıcı konum servisi desteklenmiyor.', 'Geolocation not supported.'));
-      return;
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : t('Konum izni alınamadı.', 'Location permission denied.')
+      );
     }
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const nextLat = pos.coords.latitude.toFixed(6);
-        const nextLng = pos.coords.longitude.toFixed(6);
-        setLat(nextLat);
-        setLng(nextLng);
-        setGpsStatusNote(null);
-        await apiFetch('/api/carrier/location', {
-          method: 'POST',
-          body: JSON.stringify({
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-            speedKmh: pos.coords.speed ? pos.coords.speed * 3.6 : null,
-          }),
-        });
-        toast.success(t('GPS konumu güncellendi.', 'GPS location updated.'));
-      },
-      () => {
-        setGpsStatusNote(
-          t(
-            'Konum izni alınamadı; test için simülasyon veya manuel koordinat gönderebilirsiniz.',
-            'Location permission denied; use simulation or manual coordinates.'
-          )
-        );
-        toast.error(t('Konum izni alınamadı.', 'Location permission denied.'));
-      }
-    );
   };
 
   const handleSimulateRouteStep = async () => {
