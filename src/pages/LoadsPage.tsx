@@ -37,6 +37,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { AddressAutocompleteInput } from '@/components/AddressAutocompleteInput';
 import { DeliveryGoogleMap } from '@/components/DeliveryGoogleMap';
 import type { ResolvedDeliveryLocation } from '@/components/DeliveryGoogleMap';
 import { MapTracker } from '@/components/MapTracker';
@@ -230,6 +231,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
   const [vehicleType, setVehicleType] = useState<string>(LOAD_VEHICLE_TYPES[0].value);
   const [loadModes, setLoadModes] = useState<Array<'komple' | 'parsiyel'>>([]);
   const [pickupAddress, setPickupAddress] = useState('');
+  const [pickupLocation, setPickupLocation] = useState<ResolvedDeliveryLocation | null>(null);
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [deliveryLocation, setDeliveryLocation] = useState<ResolvedDeliveryLocation | null>(null);
   const [weightKg, setWeightKg] = useState('');
@@ -245,6 +247,20 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
       prev.includes(modeKey) ? prev.filter((m) => m !== modeKey) : [...prev, modeKey]
     );
   };
+
+  const handlePickupAddressChange = useCallback((nextValue: string) => {
+    setPickupAddress(nextValue);
+    setPickupLocation(null);
+  }, []);
+
+  const handleDeliveryAddressChange = useCallback((nextValue: string) => {
+    setDeliveryAddress(nextValue);
+    setDeliveryLocation(null);
+  }, []);
+
+  const handlePickupLocationChange = useCallback((loc: ResolvedDeliveryLocation | null) => {
+    setPickupLocation(loc);
+  }, []);
 
   const handleDeliveryLocationChange = useCallback((loc: ResolvedDeliveryLocation | null) => {
     setDeliveryLocation(loc);
@@ -660,22 +676,28 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="load-pickup">{t('Alım Adresi *', 'Pickup Address *')}</Label>
-                  <Input
+                  <AddressAutocompleteInput
                     id="load-pickup"
                     required
                     value={pickupAddress}
-                    onChange={(e) => setPickupAddress(e.target.value)}
-                    placeholder={t('İl / İlçe / Depo', 'City / District / Warehouse')}
+                    onChange={handlePickupAddressChange}
+                    onSelectLocation={handlePickupLocationChange}
+                    pinVariant="pickup"
+                    isPinned={Boolean(pickupLocation)}
+                    placeholder={t('İl / İlçe / Mahalle / Depo yazın...', 'Type city / district / warehouse...')}
                   />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="load-delivery">{t('Teslimat Adresi *', 'Delivery Address *')}</Label>
-                  <Input
+                  <AddressAutocompleteInput
                     id="load-delivery"
                     required
                     value={deliveryAddress}
-                    onChange={(e) => setDeliveryAddress(e.target.value)}
-                    placeholder={t('İl / İlçe / Adres', 'City / District / Address')}
+                    onChange={handleDeliveryAddressChange}
+                    onSelectLocation={handleDeliveryLocationChange}
+                    pinVariant="delivery"
+                    isPinned={Boolean(deliveryLocation)}
+                    placeholder={t('İl / İlçe / Mahalle / Adres yazın...', 'Type city / district / address...')}
                   />
                 </div>
               </div>
@@ -755,10 +777,15 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                 <Label>{t('Teslimat Adresi Haritası (Google Maps)', 'Delivery Address Map (Google Maps)')}</Label>
                 <DeliveryGoogleMap
                   address={deliveryAddress}
+                  pickupAddress={pickupAddress}
+                  pickupLocation={pickupLocation}
+                  deliveryLocation={deliveryLocation}
                   interactive
-                  heightClass="h-[280px]"
+                  heightClass="h-[320px]"
                   title={t('Teslimat Adresi', 'Delivery Address')}
                   onLocationChange={handleDeliveryLocationChange}
+                  onPickupLocationChange={handlePickupLocationChange}
+                  onAddressSelect={setDeliveryAddress}
                 />
               </div>
 
@@ -1753,6 +1780,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
             <DeliveryGoogleMap
               key={mapModalLoad.id}
               address={mapModalLoad.deliveryAddress}
+              pickupAddress={mapModalLoad.pickupAddress}
               initialLat={mapModalLoad.deliveryLat}
               initialLng={mapModalLoad.deliveryLng}
               title={mapModalLoad.title}

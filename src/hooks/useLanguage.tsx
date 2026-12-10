@@ -3,17 +3,24 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from 'react';
+import {
+  TRANSLATIONS,
+  type AppLanguage,
+  type TranslationDictionary,
+} from '@/lib/i18n';
 
-export type AppLanguage = 'tr' | 'en';
+export type { AppLanguage };
 
 interface LanguageContextValue {
   lang: AppLanguage;
   setLang: (lang: AppLanguage) => void;
   toggleLang: () => void;
   t: (tr: string, en: string) => string;
+  dict: TranslationDictionary;
 }
 
 const STORAGE_KEY = 'yukdeposu_lang';
@@ -27,13 +34,12 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     return saved === 'en' ? 'en' : 'tr';
   });
 
+  const dict = useMemo(() => TRANSLATIONS[lang], [lang]);
+
   useEffect(() => {
     document.documentElement.lang = lang;
-    document.title =
-      lang === 'en'
-        ? "Yükdeposu-web — Turkey's Trusted Logistics Platform"
-        : "Yükdeposu-web — Türkiye'nin Güvenilir Lojistik Platformu";
-  }, [lang]);
+    document.title = dict.brand.pageTitle;
+  }, [lang, dict.brand.pageTitle]);
 
   const setLang = useCallback((next: AppLanguage) => {
     setLangState(next);
@@ -52,7 +58,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   );
 
   return (
-    <LanguageContext.Provider value={{ lang, setLang, toggleLang, t }}>
+    <LanguageContext.Provider value={{ lang, setLang, toggleLang, t, dict }}>
       {children}
     </LanguageContext.Provider>
   );

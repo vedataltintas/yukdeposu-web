@@ -114,7 +114,7 @@ async function requireSignedIn() {
   const db = getFirestoreDb();
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Devam etmek için Google ile giriş yapmalısınız.');
+    throw new Error('Devam etmek için oturum açmalısınız.');
   }
   return { auth, db, user };
 }
@@ -676,13 +676,16 @@ export async function firestoreApiFetch<T>(
       batch.set(
         doc(db, 'users', uid),
         omitUndefined({
+          uid,
           userId: uid,
           user_id: uid,
           email,
           role,
+          displayName: fullName,
           name: fullName,
           fullName,
           phone: cleanPhone,
+          phoneNumber: phoneNormalized ?? cleanPhone,
           phoneNormalized,
           driverCode,
           linkedDriverId: pairing.linkedDriverId ?? undefined,
@@ -757,19 +760,25 @@ export async function firestoreApiFetch<T>(
       (nextDriverCode !== (existing.driverCode ?? null) ||
         nextLinkedDriverId !== (existing.linkedDriverId ?? null) ||
         nextPairedDeviceId !== (existing.pairedDeviceId ?? null) ||
+        !existing.uid ||
         !existing.user_id ||
         !existing.name ||
-        (nextPhoneNormalized && nextPhoneNormalized !== (existing.phoneNormalized ?? null)))
+        !existing.displayName ||
+        (nextPhoneNormalized && nextPhoneNormalized !== (existing.phoneNormalized ?? null)) ||
+        (nextPhoneNormalized && !existing.phoneNumber))
     ) {
       try {
         await updateDoc(
           doc(db, 'users', uid),
           omitUndefined({
+            uid,
             user_id: uid,
+            displayName: resolvedFullName ?? undefined,
             name: resolvedFullName ?? undefined,
             driverCode: nextDriverCode ?? undefined,
             linkedDriverId: nextLinkedDriverId ?? undefined,
             pairedDeviceId: nextPairedDeviceId ?? undefined,
+            phoneNumber: nextPhoneNormalized ?? (existing.phone as string | undefined) ?? undefined,
             phoneNormalized: nextPhoneNormalized ?? undefined,
             updatedAt: serverTimestamp(),
           })

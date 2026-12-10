@@ -61,13 +61,14 @@ interface AuthContextValue {
   fullName: string | null;
   loading: boolean;
   firebaseConfigured: boolean;
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: (lang?: 'tr' | 'en') => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (params: {
     email: string;
     password: string;
     fullName: string;
     role: SelectableRole;
+    lang?: 'tr' | 'en';
   }) => Promise<void>;
   sendPasswordReset: (email: string, lang?: 'tr' | 'en') => Promise<void>;
   sendPhoneOtp: (
@@ -152,8 +153,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return getFirebaseAuth();
   };
 
-  const signInWithGoogle = async () => {
+  const signInWithGoogle = async (lang: 'tr' | 'en' = 'tr') => {
     const auth = await requireAuthInstance();
+    auth.languageCode = lang;
     await signInWithPopup(auth, googleAuthProvider);
   };
 
@@ -167,8 +169,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     password: string;
     fullName: string;
     role: SelectableRole;
+    lang?: 'tr' | 'en';
   }) => {
     const auth = await requireAuthInstance();
+    if (params.lang) auth.languageCode = params.lang;
     const cleanName = params.fullName.trim();
     setPendingSignupProfile({
       fullName: cleanName,

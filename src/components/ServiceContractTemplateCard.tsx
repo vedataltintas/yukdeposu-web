@@ -27,6 +27,7 @@ import {
   sanitizeContractHtml,
   type ContractTemplateRecord,
 } from '@/lib/service-contract';
+import { useLanguage } from '@/hooks/useLanguage';
 
 interface ServiceContractTemplateCardProps {
   template: ContractTemplateRecord;
@@ -41,6 +42,7 @@ export function ServiceContractTemplateCard({
   saving = false,
   onSaveTemplate,
 }: ServiceContractTemplateCardProps) {
+  const { t } = useLanguage();
   const [editing, setEditing] = useState(false);
   const [showFullPreview, setShowFullPreview] = useState(false);
   const [editorMode, setEditorMode] = useState<'rich' | 'preview'>('rich');
@@ -83,17 +85,22 @@ export function ServiceContractTemplateCard({
       editorRef.current.innerHTML += ` ${token}`;
     }
     syncFromEditor();
-    toast.success(`${token} değişkeni metne eklendi.`);
+    toast.success(t(`${token} değişkeni metne eklendi.`, `Inserted variable ${token}.`));
   };
 
   const handleResetDefault = () => {
     const clean = sanitizeContractHtml(DEFAULT_SERVICE_CONTRACT_HTML);
-    setDraftTitle('Lojistik ve Taşıma Hizmet Sözleşmesi');
+    setDraftTitle(t('Lojistik ve Taşıma Hizmet Sözleşmesi', 'Logistics & Freight Service Contract'));
     setDraftHtml(clean);
     if (editorRef.current) {
       editorRef.current.innerHTML = clean;
     }
-    toast.info('Orijinal 12 maddelik PDF sözleşme şablonu yüklendi. Kaydetmek için "Şablonu Kaydet" butonuna basın.');
+    toast.info(
+      t(
+        'Orijinal 12 maddelik PDF sözleşme şablonu yüklendi. Kaydetmek için "Şablonu Kaydet" butonuna basın.',
+        'Default 12-clause PDF contract template loaded. Click "Save Template" to apply.'
+      )
+    );
   };
 
   const handleSave = async () => {
@@ -101,7 +108,12 @@ export function ServiceContractTemplateCard({
       ? sanitizeContractHtml(editorRef.current.innerHTML)
       : sanitizeContractHtml(draftHtml);
     if (!currentHtml || currentHtml.length < 40) {
-      toast.error('Sözleşme şablonu çok kısa. Lütfen geçerli sözleşme hükümleri girin.');
+      toast.error(
+        t(
+          'Sözleşme şablonu çok kısa. Lütfen geçerli sözleşme hükümleri girin.',
+          'Contract template is too short. Please enter valid contract terms.'
+        )
+      );
       return;
     }
     await onSaveTemplate({
@@ -119,15 +131,20 @@ export function ServiceContractTemplateCard({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <div className="text-xs text-muted-foreground">
-              Ana Sözleşme Şablonu · Sürüm v{template.version} · Son güncelleme:{' '}
+              {t('Ana Sözleşme Şablonu', 'Master Contract Template')} ·{' '}
+              {t('Sürüm', 'Version')} v{template.version} ·{' '}
+              {t('Son güncelleme:', 'Last updated:')}{' '}
               <span className="tabular-nums">{formatTurkishDateTime(template.updatedAt)}</span>
             </div>
             <CardTitle className="flex items-center gap-2 text-lg">
               <FileText className="h-5 w-5 text-primary shrink-0" />
-              Hizmet Sözleşmesi
+              {t('Hizmet Sözleşmesi ve Kurallar', 'Service Contract & Rules')}
             </CardTitle>
             <CardDescription>
-              Kabul edilen her ihalede müşteri, taşıyıcı, araç plakası ve yük detayları bu ana şablona otomatik olarak yerleştirilir.
+              {t(
+                'Kabul edilen her ihalede müşteri, taşıyıcı, araç plakası ve yük detayları bu ana şablona otomatik olarak yerleştirilir.',
+                'Customer, carrier, vehicle plate, and cargo details are automatically populated into this master template for every accepted offer.'
+              )}
             </CardDescription>
           </div>
 
@@ -140,7 +157,9 @@ export function ServiceContractTemplateCard({
               onClick={() => setShowFullPreview((prev) => !prev)}
             >
               <Eye className="h-4 w-4" />
-              {showFullPreview ? 'Önizlemeyi Daralt' : 'Tam Metni Gör'}
+              {showFullPreview
+                ? t('Önizlemeyi Daralt', 'Collapse Preview')
+                : t('Tam Metni Gör', 'View Full Text')}
             </Button>
             {canEdit && !editing && (
               <Button
@@ -154,7 +173,7 @@ export function ServiceContractTemplateCard({
                 }}
               >
                 <Pencil className="h-4 w-4" />
-                Sözleşme Hükümlerini Düzenle
+                {t('Sözleşme Hükümlerini Düzenle', 'Edit Contract Terms')}
               </Button>
             )}
             {canEdit && editing && (
@@ -170,7 +189,7 @@ export function ServiceContractTemplateCard({
                 }}
               >
                 <X className="h-4 w-4" />
-                Vazgeç
+                {t('Vazgeç', 'Cancel')}
               </Button>
             )}
           </div>
@@ -182,8 +201,9 @@ export function ServiceContractTemplateCard({
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>
-                Aktif Şablon Başlığı: <strong className="text-foreground">{template.title}</strong> · Güncelleyen:{' '}
-                {template.updatedByName}
+                {t('Aktif Şablon Başlığı:', 'Active Template Title:')}{' '}
+                <strong className="text-foreground">{template.title}</strong> ·{' '}
+                {t('Güncelleyen:', 'Updated by:')} {template.updatedByName}
               </span>
               <a
                 href="/assets/aistudio/LOJ_ST_K_VE_TA_IMA_H_ZMET_S_ZLE_MES__818c5b60.pdf"
@@ -191,7 +211,7 @@ export function ServiceContractTemplateCard({
                 rel="noopener noreferrer"
                 className="font-medium text-primary hover:underline whitespace-nowrap"
               >
-                Kaynak PDF Şablonunu Aç
+                {t('Kaynak PDF Şablonunu Aç', 'Open Source PDF Template')}
               </a>
             </div>
             <div
@@ -206,12 +226,17 @@ export function ServiceContractTemplateCard({
           <div className="space-y-4">
             <div className="grid gap-3 md:grid-cols-12 items-end">
               <div className="space-y-1.5 md:col-span-8">
-                <Label htmlFor="contract-template-title">Sözleşme Şablon Başlığı</Label>
+                <Label htmlFor="contract-template-title">
+                  {t('Sözleşme Şablon Başlığı', 'Contract Template Title')}
+                </Label>
                 <Input
                   id="contract-template-title"
                   value={draftTitle}
                   onChange={(e) => setDraftTitle(e.target.value)}
-                  placeholder="Lojistik ve Taşıma Hizmet Sözleşmesi"
+                  placeholder={t(
+                    'Lojistik ve Taşıma Hizmet Sözleşmesi',
+                    'Logistics & Freight Service Contract'
+                  )}
                 />
               </div>
               <div className="md:col-span-4 flex items-center justify-end gap-1 rounded-lg bg-muted p-1 text-xs">
@@ -224,7 +249,7 @@ export function ServiceContractTemplateCard({
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  Zengin Metin Editörü
+                  {t('Zengin Metin Editörü', 'Rich Text Editor')}
                 </button>
                 <button
                   type="button"
@@ -238,7 +263,7 @@ export function ServiceContractTemplateCard({
                       : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  Canlı Önizleme
+                  {t('Canlı Önizleme', 'Live Preview')}
                 </button>
               </div>
             </div>
@@ -365,7 +390,7 @@ export function ServiceContractTemplateCard({
                 onClick={handleResetDefault}
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Varsayılan PDF Metnine Sıfırla
+                {t('Varsayılan PDF Metnine Sıfırla', 'Reset to Default Template')}
               </Button>
               <Button
                 type="button"
@@ -376,7 +401,12 @@ export function ServiceContractTemplateCard({
                 onClick={handleSave}
               >
                 <Save className="h-4 w-4" />
-                {saving ? 'Kaydediliyor...' : 'Şablonu Kaydet (Yeni İhalelerde Geçerli Olsun)'}
+                {saving
+                  ? t('Kaydediliyor...', 'Saving...')
+                  : t(
+                      'Şablonu Kaydet (Yeni İhalelerde Geçerli Olsun)',
+                      'Save Template (Apply to New Tenders)'
+                    )}
               </Button>
             </div>
           </div>

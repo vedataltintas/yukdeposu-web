@@ -40,15 +40,20 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-export default function App() {
-  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
-  const [isOffline, setIsOffline] = useState(false);
+function OfflineAlertBanner() {
+  const { dict } = useLanguage();
+  return (
+    <div
+      role="alert"
+      className="sticky top-0 z-50 border-b border-rose-300 bg-rose-50 px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top,0px))] text-center text-xs font-medium text-rose-900"
+    >
+      {dict.brand.offlineBanner}
+    </div>
+  );
+}
 
-  useEffect(() => {
-    const onQuotaExceeded = () => setGmpQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
-  }, []);
+export default function App() {
+  const [isOffline, setIsOffline] = useState(false);
 
   useEffect(() => {
     let cleanupNetwork: (() => Promise<void>) | null = null;
@@ -72,30 +77,7 @@ export default function App() {
         <AuthProvider>
           <BrowserRouter>
             <div className="min-h-dvh flex flex-col bg-background text-foreground">
-              {isOffline && (
-                <div
-                  role="alert"
-                  className="sticky top-0 z-50 border-b border-rose-300 bg-rose-50 px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top,0px))] text-center text-xs font-medium text-rose-900"
-                >
-                  İnternet bağlantısı kesildi. Bağlantı yeniden kurulduğunda veriler otomatik olarak güncellenecektir.
-                </div>
-              )}
-              {gmpQuotaExceeded && (
-                <div
-                  role="alert"
-                  className="sticky top-0 z-50 border-b border-amber-300 bg-amber-50 px-4 pb-2.5 pt-[max(0.625rem,env(safe-area-inset-top,0px))] text-center text-xs text-amber-950"
-                >
-                  Daily free Google Maps quota reached. Wait until the daily quota resets, or switch to your own Google Cloud billing project for higher limits.{' '}
-                  <a
-                    href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-semibold underline hover:text-amber-800"
-                  >
-                    Learn more
-                  </a>
-                </div>
-              )}
+              {isOffline && <OfflineAlertBanner />}
               <Navbar />
               <main className="flex-1">
                 <Routes>

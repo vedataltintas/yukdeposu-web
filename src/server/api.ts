@@ -72,11 +72,16 @@ apiRouter.get('/public/firebase-config', (_req, res) => {
   });
 });
 
-apiRouter.get('/public/maps-config', (_req, res) => {
-  const apiKey =
+function resolveServerMapsApiKey(): string {
+  return (
     process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ||
     process.env.GOOGLE_MAPS_API_KEY?.trim() ||
-    '';
+    ''
+  );
+}
+
+apiRouter.get('/public/maps-config', (_req, res) => {
+  const apiKey = resolveServerMapsApiKey();
   res.setHeader('Cache-Control', 'no-store');
   res.json({ apiKey, configured: Boolean(apiKey) });
 });
@@ -211,6 +216,64 @@ apiRouter.post('/finance/gateway-config', async (req, res) => {
   return res.json(getSafeGatewayConfigResponse());
 });
 
+interface NominatimResultItem {
+  place_id?: number;
+  lat?: string;
+  lon?: string;
+  display_name?: string;
+  name?: string;
+  address?: Record<string, string | undefined>;
+}
+
+async function searchNominatimTurkey(
+  query: string,
+  lang: 'tr' | 'en',
+  limit = 5
+): Promise<
+  Array<{
+    id: string;
+    mainText: string;
+    secondaryText: string;
+    fullText: string;
+    lat: number;
+    lng: number;
+  }>
+> {
+  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=tr&limit=${limit}&accept-language=${lang}&q=${encodeURIComponent(
+    query
+  )}`;
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'YukDeposu/1.0 (https://yukdeposu.com; destek@yukdeposu.com)',
+      Accept: 'application/json',
+    },
+  });
+  if (!res.ok) return [];
+  const items = (await res.json()) as NominatimResultItem[];
+  if (!Array.isArray(items)) return [];
+
+  return items
+    .map((item, idx) => {
+      const lat = Number(item.lat);
+      const lng = Number(item.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+      const fullText = (item.display_name || '').trim();
+      if (!fullText) return null;
+      const parts = fullText.split(',').map((p) => p.trim()).filter(Boolean);
+      const mainText = (item.name || parts[0] || fullText).trim();
+      const secondaryText = parts.slice(1, 4).join(', ');
+      return {
+        id: `osm-${item.place_id ?? idx}`,
+        mainText,
+        secondaryText,
+        fullText,
+        lat,
+        lng,
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+}
+
 apiRouter.get('/public/geocode', async (req, res) => {
   const rawAddress = typeof req.query.address === 'string' ? req.query.address.trim() : '';
   const lang = req.query.lang === 'en' ? 'en' : 'tr';
@@ -218,112 +281,118 @@ apiRouter.get('/public/geocode', async (req, res) => {
     return res.status(400).json({ error: 'Geçerli bir teslimat adresi girin.' });
   }
 
-  const apiKey =
-    process.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ||
-    process.env.GOOGLE_MAPS_API_KEY?.trim() ||
-    '';
-  if (!apiKey) {
-    return res.status(503).json({ error: 'Google Maps API anahtarı yapılandırılmamış.' });
-  }
-
-  const headers = {
-    'X-Goog-Api-Key': apiKey,
-    'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
-  };
+  const apiKey = resolveServerMapsApiKey();
+  const clientReferer = req.get('referer') || req.get('origin') || '';
 
   try {
-    // 1. Primary: Modern Geocoding API v4 with Field Mask
-    const v4Url = `https://geocode.googleapis.com/v4/geocode/address/${encodeURIComponent(
-      rawAddress
-    )}?regionCode=TR&languageCode=${lang}`;
-    const v4Res = await fetch(v4Url, {
-      method: 'GET',
-      headers: {
-        ...headers,
-        'X-Goog-FieldMask': 'results.placeId,results.location,results.formattedAddress',
-      },
-    });
-
-    if (v4Res.status === 429) {
-      return res.status(429).json({ error: 'RESOURCE_EXHAUSTED', quotaExceeded: true });
-    }
-
-    if (v4Res.ok) {
-      const data = (await v4Res.json()) as {
-        results?: Array<{
-          placeId?: string;
-          formattedAddress?: string;
-          location?: { latitude?: number; longitude?: number };
-        }>;
+    if (apiKey) {
+      const headers: Record<string, string> = {
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
       };
-      const first = data.results?.[0];
-      if (
-        first?.location &&
-        typeof first.location.latitude === 'number' &&
-        typeof first.location.longitude === 'number'
-      ) {
-        return res.json({
-          lat: first.location.latitude,
-          lng: first.location.longitude,
-          formattedAddress: first.formattedAddress || rawAddress,
-          placeId: first.placeId || null,
-        });
+      if (clientReferer) {
+        headers.Referer = clientReferer;
       }
-    } else {
-      const errText = await v4Res.text().catch(() => '');
-      if (errText.includes('RESOURCE_EXHAUSTED') || errText.includes('OVER_QUERY_LIMIT')) {
-        return res.status(429).json({ error: 'RESOURCE_EXHAUSTED', quotaExceeded: true });
+
+      // 1. Primary: Modern Geocoding API v4 with Field Mask
+      try {
+        const v4Url = `https://geocode.googleapis.com/v4/geocode/address/${encodeURIComponent(
+          rawAddress
+        )}?regionCode=TR&languageCode=${lang}`;
+        const v4Res = await fetch(v4Url, {
+          method: 'GET',
+          headers: {
+            ...headers,
+            'X-Goog-FieldMask': 'results.placeId,results.location,results.formattedAddress',
+          },
+        });
+
+        if (v4Res.ok) {
+          const data = (await v4Res.json()) as {
+            results?: Array<{
+              placeId?: string;
+              formattedAddress?: string;
+              location?: { latitude?: number; longitude?: number };
+            }>;
+          };
+          const first = data.results?.[0];
+          if (
+            first?.location &&
+            typeof first.location.latitude === 'number' &&
+            typeof first.location.longitude === 'number'
+          ) {
+            return res.json({
+              lat: first.location.latitude,
+              lng: first.location.longitude,
+              formattedAddress: first.formattedAddress || rawAddress,
+              placeId: first.placeId || null,
+              provider: 'google',
+            });
+          }
+        }
+      } catch {
+        // Continue to Places API (New) / Nominatim fallback
+      }
+
+      // 2. Secondary: Places API (New) Text Search with Field Mask
+      try {
+        const placesRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
+          method: 'POST',
+          headers: {
+            ...headers,
+            'Content-Type': 'application/json',
+            'X-Goog-FieldMask':
+              'places.id,places.location,places.formattedAddress,places.displayName',
+          },
+          body: JSON.stringify({
+            textQuery: rawAddress,
+            regionCode: 'TR',
+            languageCode: lang,
+            maxResultCount: 1,
+          }),
+        });
+
+        if (placesRes.ok) {
+          const pData = (await placesRes.json()) as {
+            places?: Array<{
+              id?: string;
+              formattedAddress?: string;
+              displayName?: { text?: string };
+              location?: { latitude?: number; longitude?: number };
+            }>;
+          };
+          const firstPlace = pData.places?.[0];
+          if (
+            firstPlace?.location &&
+            typeof firstPlace.location.latitude === 'number' &&
+            typeof firstPlace.location.longitude === 'number'
+          ) {
+            return res.json({
+              lat: firstPlace.location.latitude,
+              lng: firstPlace.location.longitude,
+              formattedAddress:
+                firstPlace.formattedAddress || firstPlace.displayName?.text || rawAddress,
+              placeId: firstPlace.id || null,
+              provider: 'google',
+            });
+          }
+        }
+      } catch {
+        // Continue to OpenStreetMap Nominatim Türkiye fallback
       }
     }
 
-    // 2. Fallback: Places API (New) Text Search with Field Mask
-    const placesRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
-      method: 'POST',
-      headers: {
-        ...headers,
-        'Content-Type': 'application/json',
-        'X-Goog-FieldMask': 'places.id,places.location,places.formattedAddress,places.displayName',
-      },
-      body: JSON.stringify({
-        textQuery: rawAddress,
-        regionCode: 'TR',
-        languageCode: lang,
-        maxResultCount: 1,
-      }),
-    });
-
-    if (placesRes.status === 429) {
-      return res.status(429).json({ error: 'RESOURCE_EXHAUSTED', quotaExceeded: true });
-    }
-
-    if (placesRes.ok) {
-      const pData = (await placesRes.json()) as {
-        places?: Array<{
-          id?: string;
-          formattedAddress?: string;
-          displayName?: { text?: string };
-          location?: { latitude?: number; longitude?: number };
-        }>;
-      };
-      const firstPlace = pData.places?.[0];
-      if (
-        firstPlace?.location &&
-        typeof firstPlace.location.latitude === 'number' &&
-        typeof firstPlace.location.longitude === 'number'
-      ) {
-        return res.json({
-          lat: firstPlace.location.latitude,
-          lng: firstPlace.location.longitude,
-          formattedAddress:
-            firstPlace.formattedAddress || firstPlace.displayName?.text || rawAddress,
-          placeId: firstPlace.id || null,
-        });
-      }
-    } else {
-      const pErrText = await placesRes.text().catch(() => '');
-      if (pErrText.includes('RESOURCE_EXHAUSTED') || pErrText.includes('OVER_QUERY_LIMIT')) {
-        return res.status(429).json({ error: 'RESOURCE_EXHAUSTED', quotaExceeded: true });
-      }
+    // 3. Resilient Fallback: OpenStreetMap Nominatim Türkiye
+    const osmMatches = await searchNominatimTurkey(rawAddress, lang, 1);
+    const firstOsm = osmMatches[0];
+    if (firstOsm) {
+      return res.json({
+        lat: firstOsm.lat,
+        lng: firstOsm.lng,
+        formattedAddress: firstOsm.fullText,
+        placeId: firstOsm.id,
+        provider: 'nominatim',
+      });
     }
 
     return res.status(404).json({ error: 'Adres haritada bulunamadı.' });
@@ -331,6 +400,319 @@ apiRouter.get('/public/geocode', async (req, res) => {
     console.error('Geocode proxy failed:', err);
     return res.status(502).json({ error: 'Adres sorgulanırken bir hata oluştu.' });
   }
+});
+
+apiRouter.get('/public/autocomplete', async (req, res) => {
+  const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const lang = req.query.lang === 'en' ? 'en' : 'tr';
+  if (rawQuery.length < 3 || rawQuery.length > 200) {
+    return res.json({ suggestions: [], provider: 'none' });
+  }
+
+  const apiKey = resolveServerMapsApiKey();
+  const clientReferer = req.get('referer') || req.get('origin') || '';
+
+  if (apiKey) {
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+      };
+      if (clientReferer) {
+        headers.Referer = clientReferer;
+      }
+
+      const gRes = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          input: rawQuery,
+          includedRegionCodes: ['tr'],
+          languageCode: lang,
+        }),
+      });
+
+      if (gRes.ok) {
+        const gData = (await gRes.json()) as {
+          suggestions?: Array<{
+            placePrediction?: {
+              placeId?: string;
+              text?: { text?: string };
+              structuredFormat?: {
+                mainText?: { text?: string };
+                secondaryText?: { text?: string };
+              };
+            };
+          }>;
+        };
+        const googleSuggestions = (gData.suggestions ?? [])
+          .filter((s) => Boolean(s.placePrediction))
+          .slice(0, 6)
+          .map((s, idx) => {
+            const p = s.placePrediction!;
+            const fullText = p.text?.text || p.structuredFormat?.mainText?.text || '';
+            return {
+              id: p.placeId || `g-${idx}`,
+              placeId: p.placeId || undefined,
+              mainText: p.structuredFormat?.mainText?.text || fullText,
+              secondaryText: p.structuredFormat?.secondaryText?.text || '',
+              fullText,
+            };
+          })
+          .filter((item) => item.fullText.length > 0);
+
+        if (googleSuggestions.length > 0) {
+          return res.json({ suggestions: googleSuggestions, provider: 'google' });
+        }
+      }
+    } catch {
+      // Fall through to OpenStreetMap Nominatim Türkiye
+    }
+  }
+
+  try {
+    const osmSuggestions = await searchNominatimTurkey(rawQuery, lang, 6);
+    return res.json({ suggestions: osmSuggestions, provider: 'nominatim' });
+  } catch {
+    return res.json({ suggestions: [], provider: 'none' });
+  }
+});
+
+apiRouter.get('/public/place-details', async (req, res) => {
+  const placeId = typeof req.query.placeId === 'string' ? req.query.placeId.trim() : '';
+  const lang = req.query.lang === 'en' ? 'en' : 'tr';
+  if (!placeId || placeId.length > 200 || !/^[A-Za-z0-9_-]+$/.test(placeId)) {
+    return res.status(400).json({ error: 'Geçersiz placeId.' });
+  }
+
+  const apiKey = resolveServerMapsApiKey();
+  if (!apiKey) {
+    return res.status(503).json({ error: 'Google Maps API anahtarı yapılandırılmamış.' });
+  }
+
+  const clientReferer = req.get('referer') || req.get('origin') || '';
+  const headers: Record<string, string> = {
+    'X-Goog-Api-Key': apiKey,
+    'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+    'X-Goog-FieldMask': 'id,location,formattedAddress,displayName',
+  };
+  if (clientReferer) {
+    headers.Referer = clientReferer;
+  }
+
+  try {
+    const detailRes = await fetch(
+      `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=${lang}`,
+      { method: 'GET', headers }
+    );
+    if (!detailRes.ok) {
+      return res.status(detailRes.status).json({ error: 'Yer detayı alınamadı.' });
+    }
+    const data = (await detailRes.json()) as {
+      id?: string;
+      formattedAddress?: string;
+      displayName?: { text?: string };
+      location?: { latitude?: number; longitude?: number };
+    };
+    if (
+      typeof data.location?.latitude === 'number' &&
+      typeof data.location?.longitude === 'number'
+    ) {
+      return res.json({
+        lat: data.location.latitude,
+        lng: data.location.longitude,
+        formattedAddress: data.formattedAddress || data.displayName?.text || '',
+        placeId: data.id || placeId,
+        provider: 'google',
+      });
+    }
+    return res.status(404).json({ error: 'Konum bilgisi bulunamadı.' });
+  } catch {
+    return res.status(502).json({ error: 'Yer detayı servisi yanıt vermiyor.' });
+  }
+});
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function downsamplePath(
+  coords: Array<{ lat: number; lng: number }>,
+  maxPoints = 600
+): Array<{ lat: number; lng: number }> {
+  if (coords.length <= maxPoints) return coords;
+  const step = (coords.length - 1) / (maxPoints - 1);
+  const out: Array<{ lat: number; lng: number }> = [];
+  for (let i = 0; i < maxPoints - 1; i++) {
+    out.push(coords[Math.round(i * step)]);
+  }
+  out.push(coords[coords.length - 1]);
+  return out;
+}
+
+apiRouter.post('/public/route', async (req, res) => {
+  const { origin, destination } = (req.body ?? {}) as {
+    origin?: { lat?: number; lng?: number };
+    destination?: { lat?: number; lng?: number };
+  };
+  if (
+    typeof origin?.lat !== 'number' ||
+    typeof origin?.lng !== 'number' ||
+    typeof destination?.lat !== 'number' ||
+    typeof destination?.lng !== 'number' ||
+    !Number.isFinite(origin.lat) ||
+    !Number.isFinite(origin.lng) ||
+    !Number.isFinite(destination.lat) ||
+    !Number.isFinite(destination.lng)
+  ) {
+    return res.status(400).json({ error: 'Geçerli başlangıç ve varış koordinatları gereklidir.' });
+  }
+
+  const apiKey = resolveServerMapsApiKey();
+  const clientReferer = req.get('referer') || req.get('origin') || '';
+
+  // 1. Primary: Google Routes API (computeRoutes) with strict 3-second timeout
+  if (apiKey) {
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+        'X-Goog-FieldMask': 'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline',
+      };
+      if (clientReferer) {
+        headers.Referer = clientReferer;
+      }
+
+      const routeRes = await fetchWithTimeout(
+        'https://routes.googleapis.com/directions/v2:computeRoutes',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            origin: {
+              location: { latLng: { latitude: origin.lat, longitude: origin.lng } },
+            },
+            destination: {
+              location: { latLng: { latitude: destination.lat, longitude: destination.lng } },
+            },
+            travelMode: 'DRIVE',
+            routingPreference: 'TRAFFIC_AWARE',
+          }),
+        },
+        3000
+      );
+
+      if (routeRes.ok) {
+        const data = (await routeRes.json()) as {
+          routes?: Array<{
+            distanceMeters?: number;
+            duration?: string;
+            polyline?: { encodedPolyline?: string };
+          }>;
+        };
+        const firstRoute = data.routes?.[0];
+        if (typeof firstRoute?.distanceMeters === 'number') {
+          return res.json({
+            distanceMeters: firstRoute.distanceMeters,
+            duration: firstRoute.duration ?? null,
+            encodedPolyline: firstRoute.polyline?.encodedPolyline ?? null,
+            path: null,
+            provider: 'google',
+          });
+        }
+      }
+    } catch {
+      // Timed out (>3s) or errored — immediately continue to OSRM fallback
+    }
+  }
+
+  // 2. Fallback: Free OSRM Highway Routing API (GeoJSON road geometry + km + duration)
+  try {
+    const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=geojson`;
+    const osrmRes = await fetchWithTimeout(
+      osrmUrl,
+      {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'YukDeposu-Web/1.0 (https://yukdeposu.com)',
+        },
+      },
+      4000
+    );
+
+    if (osrmRes.ok) {
+      const osrmData = (await osrmRes.json()) as {
+        code?: string;
+        routes?: Array<{
+          distance?: number;
+          duration?: number;
+          geometry?: {
+            type?: string;
+            coordinates?: Array<[number, number]>;
+          };
+        }>;
+      };
+      const firstOsrm = osrmData.routes?.[0];
+      if (typeof firstOsrm?.distance === 'number' && Number.isFinite(firstOsrm.distance)) {
+        const rawCoords = Array.isArray(firstOsrm.geometry?.coordinates)
+          ? firstOsrm.geometry.coordinates
+              .filter(
+                (pt): pt is [number, number] =>
+                  Array.isArray(pt) &&
+                  pt.length >= 2 &&
+                  typeof pt[0] === 'number' &&
+                  typeof pt[1] === 'number'
+              )
+              .map(([lng, lat]) => ({ lat, lng }))
+          : [];
+        const path = rawCoords.length >= 2 ? downsamplePath(rawCoords) : [origin, destination];
+        const durationSecs =
+          typeof firstOsrm.duration === 'number' && Number.isFinite(firstOsrm.duration)
+            ? Math.max(60, Math.round(firstOsrm.duration))
+            : Math.max(60, Math.round((firstOsrm.distance / 1000 / 70) * 3600));
+
+        return res.json({
+          distanceMeters: Math.round(firstOsrm.distance),
+          duration: `${durationSecs}s`,
+          encodedPolyline: null,
+          path,
+          provider: 'osrm',
+        });
+      }
+    }
+  } catch {
+    // OSRM unavailable or timed out — fall through to instant Haversine x 1.25 estimate
+  }
+
+  // 3. Final Instant Fallback: Haversine great-circle distance × 1.25
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(destination.lat - origin.lat);
+  const dLng = toRad(destination.lng - origin.lng);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(origin.lat)) * Math.cos(toRad(destination.lat)) * Math.sin(dLng / 2) ** 2;
+  const straightMeters = 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const roadMeters = Math.round(straightMeters * 1.25);
+  const estSeconds = Math.max(60, Math.round((roadMeters / 1000 / 70) * 3600));
+  return res.json({
+    distanceMeters: roadMeters,
+    duration: `${estSeconds}s`,
+    encodedPolyline: null,
+    path: [origin, destination],
+    provider: 'estimate',
+  });
 });
 
 apiRouter.get('/public/loads', async (_req, res) => {

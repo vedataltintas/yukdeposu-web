@@ -22,6 +22,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Logo } from '@/components/Logo';
+import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { apiFetch } from '@/lib/api';
@@ -51,7 +52,7 @@ export function Navbar() {
   const { user, dbUser, role, fullName, signOut } = useAuth();
   const isCompanyDriver = isCompanyDriverProfile(dbUser);
   const isIndependentDriver = isIndependentDriverProfile(dbUser);
-  const { lang, setLang, t } = useLanguage();
+  const { t } = useLanguage();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [notifOpen, setNotifOpen] = useState(false);
@@ -258,7 +259,7 @@ export function Navbar() {
             {!isCompanyDriver && (
               <Button variant="ghost" size="sm" className={itemClass} asChild>
                 <Link to="/sozlesmeler" onClick={closeMenu}>
-                  <FileSignature className="h-4 w-4" /> Hizmet Sözleşmesi
+                  <FileSignature className="h-4 w-4" /> {t('Tarife & Sözleşme', 'Rates & Contract')}
                 </Link>
               </Button>
             )}
@@ -322,34 +323,7 @@ export function Navbar() {
 
         <div className="ml-auto flex items-center gap-1.5 shrink-0 sm:gap-2.5">
           {/* Language Switcher */}
-          <div
-            role="group"
-            aria-label={t('Dil seçimi', 'Language selector')}
-            className="flex items-center rounded-lg border border-border bg-muted/60 p-0.5 text-xs shrink-0"
-          >
-            <button
-              type="button"
-              onClick={() => setLang('tr')}
-              className={`rounded-md px-2 py-1 font-semibold whitespace-nowrap transition-colors ${
-                lang === 'tr'
-                  ? 'bg-card text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              TR
-            </button>
-            <button
-              type="button"
-              onClick={() => setLang('en')}
-              className={`rounded-md px-2 py-1 font-semibold whitespace-nowrap transition-colors ${
-                lang === 'en'
-                  ? 'bg-card text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              EN
-            </button>
-          </div>
+          <LanguageSwitcher />
 
           {user ? (
             <>

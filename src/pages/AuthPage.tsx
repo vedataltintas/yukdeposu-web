@@ -31,94 +31,78 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { LanguageSwitcher } from '@/components/LanguageSwitcher';
 import { useAuth, type SelectableRole } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { DEMO_SIGNUP_ENABLED } from '@/lib/demo-signup';
 import { ensureFirebaseReady, getFirebaseAuth } from '@/lib/firebase';
+import { mapFirebaseAuthErrorMessage } from '@/lib/i18n';
 import { toast } from 'sonner';
 
-type AuthMethodTab = 'email' | 'phone';
+type AuthMethodTab = 'phone' | 'email';
 type AuthMode = 'login' | 'register';
 
-function normalizeTurkishLocalDigits(raw: string): string {
-  let digits = raw.replace(/\D/g, '');
-  if (digits.startsWith('90') && digits.length > 10) {
-    digits = digits.slice(2);
-  }
-  if (digits.startsWith('0') && digits.length > 10) {
-    digits = digits.slice(1);
-  } else if (digits.startsWith('0')) {
-    digits = digits.slice(1);
-  }
-  return digits.slice(0, 10);
+interface CountryDialOption {
+  code: string;
+  iso: string;
+  labelTr: string;
+  labelEn: string;
 }
 
-function formatTurkishLocalPhone(digits: string): string {
+const COUNTRY_DIAL_CODES: CountryDialOption[] = [
+  { code: '+90', iso: 'TR', labelTr: 'Türkiye', labelEn: 'Turkey' },
+  { code: '+49', iso: 'DE', labelTr: 'Almanya', labelEn: 'Germany' },
+  { code: '+44', iso: 'GB', labelTr: 'Birleşik Krallık', labelEn: 'United Kingdom' },
+  { code: '+1', iso: 'US', labelTr: 'ABD / Kanada', labelEn: 'US / Canada' },
+  { code: '+31', iso: 'NL', labelTr: 'Hollanda', labelEn: 'Netherlands' },
+  { code: '+33', iso: 'FR', labelTr: 'Fransa', labelEn: 'France' },
+  { code: '+39', iso: 'IT', labelTr: 'İtalya', labelEn: 'Italy' },
+  { code: '+34', iso: 'ES', labelTr: 'İspanya', labelEn: 'Spain' },
+  { code: '+994', iso: 'AZ', labelTr: 'Azerbaycan', labelEn: 'Azerbaijan' },
+  { code: '+971', iso: 'AE', labelTr: 'BAE', labelEn: 'UAE' },
+  { code: '+966', iso: 'SA', labelTr: 'Suudi Arabistan', labelEn: 'Saudi Arabia' },
+  { code: '+30', iso: 'GR', labelTr: 'Yunanistan', labelEn: 'Greece' },
+  { code: '+359', iso: 'BG', labelTr: 'Bulgaristan', labelEn: 'Bulgaria' },
+  { code: '+40', iso: 'RO', labelTr: 'Romanya', labelEn: 'Romania' },
+  { code: '+48', iso: 'PL', labelTr: 'Polonya', labelEn: 'Poland' },
+  { code: '+41', iso: 'CH', labelTr: 'İsviçre', labelEn: 'Switzerland' },
+  { code: '+43', iso: 'AT', labelTr: 'Avusturya', labelEn: 'Austria' },
+  { code: '+32', iso: 'BE', labelTr: 'Belçika', labelEn: 'Belgium' },
+  { code: '+46', iso: 'SE', labelTr: 'İsveç', labelEn: 'Sweden' },
+  { code: '+380', iso: 'UA', labelTr: 'Ukrayna', labelEn: 'Ukraine' },
+  { code: '+7', iso: 'RU', labelTr: 'Rusya / Kazakistan', labelEn: 'Russia / Kazakhstan' },
+];
+
+function normalizeNationalDigits(raw: string, dialCode: string): string {
+  let digits = raw.replace(/\D/g, '');
+  const codeDigits = dialCode.replace(/\D/g, '');
+  if (dialCode === '+90') {
+    if (digits.startsWith('90') && digits.length > 10) {
+      digits = digits.slice(2);
+    }
+    if (digits.startsWith('0')) {
+      digits = digits.slice(1);
+    }
+    return digits.slice(0, 10);
+  }
+  if (codeDigits && digits.startsWith(codeDigits) && digits.length > 11) {
+    digits = digits.slice(codeDigits.length);
+  }
+  if (digits.startsWith('0')) {
+    digits = digits.slice(1);
+  }
+  return digits.slice(0, 14);
+}
+
+function formatNationalPhone(digits: string, dialCode: string): string {
+  if (dialCode !== '+90') {
+    return digits.replace(/(\d{3})(?=\d)/g, '$1 ').trim();
+  }
   const clean = digits.slice(0, 10);
   if (clean.length <= 3) return clean;
   if (clean.length <= 6) return `${clean.slice(0, 3)} ${clean.slice(3)}`;
   if (clean.length <= 8) return `${clean.slice(0, 3)} ${clean.slice(3, 6)} ${clean.slice(6)}`;
   return `${clean.slice(0, 3)} ${clean.slice(3, 6)} ${clean.slice(6, 8)} ${clean.slice(8, 10)}`;
-}
-
-function mapFirebaseAuthError(err: unknown, lang: 'tr' | 'en'): string {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code ?? '')
-      : '';
-  const en = lang === 'en';
-
-  switch (code) {
-    case 'auth/email-already-in-use':
-      return en
-        ? 'An account with this email already exists. Please sign in.'
-        : 'Bu e-posta adresiyle kayıtlı bir hesap zaten var. Lütfen giriş yapın.';
-    case 'auth/invalid-email':
-      return en ? 'Please enter a valid email address.' : 'Lütfen geçerli bir e-posta adresi girin.';
-    case 'auth/weak-password':
-      return en
-        ? 'Password must be at least 6 characters long.'
-        : 'Şifre en az 6 karakter uzunluğunda olmalıdır.';
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return en
-        ? 'Invalid email or password. Please check your credentials.'
-        : 'E-posta veya şifre hatalı. Lütfen bilgilerinizi kontrol edin.';
-    case 'auth/invalid-phone-number':
-      return en
-        ? 'Invalid phone number. Enter a 10-digit Turkish number after +90.'
-        : 'Geçersiz telefon numarası. +90 sonrası 10 haneli numaranızı girin.';
-    case 'auth/invalid-verification-code':
-      return en
-        ? 'The 6-digit SMS code is incorrect. Please check and try again.'
-        : 'Girilen 6 haneli SMS kodu hatalı. Lütfen kontrol edip tekrar deneyin.';
-    case 'auth/code-expired':
-      return en
-        ? 'The SMS verification code has expired. Please request a new code.'
-        : 'SMS doğrulama kodunun süresi doldu. Lütfen yeni kod isteyin.';
-    case 'auth/too-many-requests':
-      return en
-        ? 'Too many attempts. Please wait a few minutes and try again.'
-        : 'Çok fazla deneme yapıldı. Lütfen birkaç dakika bekleyip tekrar deneyin.';
-    case 'auth/captcha-check-failed':
-      return en
-        ? 'reCAPTCHA verification failed. Please complete the checkbox again.'
-        : 'reCAPTCHA doğrulaması başarısız oldu. Lütfen doğrulamayı tekrar tamamlayın.';
-    case 'auth/operation-not-allowed':
-      return en
-        ? 'This sign-in method is not enabled in Firebase Console.'
-        : 'Bu giriş yöntemi Firebase Console üzerinde etkinleştirilmemiş.';
-    case 'auth/unauthorized-domain':
-      return en
-        ? 'This domain is not in Firebase Authorized Domains. Add it in Firebase Console.'
-        : 'Bu alan adı Firebase Yetkili Alan Adları (Authorized Domains) listesinde değil.';
-    case 'auth/popup-closed-by-user':
-      return en ? 'Google sign-in popup was closed.' : 'Google giriş penceresi kapatıldı.';
-    default:
-      if (err instanceof Error && err.message) return err.message;
-      return en ? 'Authentication failed. Please try again.' : 'Kimlik doğrulama başarısız oldu.';
-  }
 }
 
 export function AuthPage() {
@@ -135,10 +119,10 @@ export function AuthPage() {
     verifyPhoneOtp,
     signUpDemoAccount,
   } = useAuth();
-  const { lang, t } = useLanguage();
+  const { lang, t, dict } = useLanguage();
   const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] = useState<AuthMethodTab>('email');
+  const [activeTab, setActiveTab] = useState<AuthMethodTab>('phone');
   const [googleBusy, setGoogleBusy] = useState(false);
 
   // Temporary Demo registration state
@@ -158,15 +142,14 @@ export function AuthPage() {
   const [emailBusy, setEmailBusy] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
 
-  // Phone (+90) state
+  // Phone (SMS OTP + Country Code + Invisible reCAPTCHA) state
   const [phoneMode, setPhoneMode] = useState<AuthMode>('login');
+  const [countryCode, setCountryCode] = useState('+90');
   const [phoneDigits, setPhoneDigits] = useState('');
   const [phoneFullName, setPhoneFullName] = useState('');
   const [phoneRole, setPhoneRole] = useState<SelectableRole>('musteri');
   const [otpCode, setOtpCode] = useState('');
   const [confirmationResult, setConfirmationResult] = useState<ConfirmationResult | null>(null);
-  const [captchaReady, setCaptchaReady] = useState(false);
-  const [captchaVerified, setCaptchaVerified] = useState(false);
   const [phoneBusy, setPhoneBusy] = useState(false);
   const [resendSeconds, setResendSeconds] = useState(0);
 
@@ -192,76 +175,62 @@ export function AuthPage() {
       try {
         recaptchaVerifierRef.current.clear();
       } catch {
-        // ignore clear error
+        // ignore clear errors
       }
       recaptchaVerifierRef.current = null;
     }
     if (recaptchaHostRef.current) {
       recaptchaHostRef.current.innerHTML = '';
     }
-    setCaptchaReady(false);
-    setCaptchaVerified(false);
   }, []);
 
-  const mountRecaptcha = useCallback(async () => {
-    clearRecaptcha();
-    if (!recaptchaHostRef.current) return;
-
-    const ready = await ensureFirebaseReady();
-    if (!ready || !recaptchaHostRef.current) return;
-
-    try {
-      const auth = getFirebaseAuth();
-      auth.languageCode = lang;
-      const widgetHost = document.createElement('div');
-      recaptchaHostRef.current.appendChild(widgetHost);
-
-      const verifier = new RecaptchaVerifier(auth, widgetHost, {
-        size: 'normal',
-        callback: () => {
-          setCaptchaVerified(true);
-        },
-        'expired-callback': () => {
-          setCaptchaVerified(false);
-          toast.error(
-            lang === 'en'
-              ? 'reCAPTCHA expired. Please verify again.'
-              : 'reCAPTCHA süresi doldu. Lütfen tekrar onaylayın.'
-          );
-        },
-      });
-
-      recaptchaVerifierRef.current = verifier;
-      await verifier.render();
-      setCaptchaReady(true);
-    } catch (err) {
-      console.error('Failed to render reCAPTCHA:', err);
-      setCaptchaReady(false);
-    }
-  }, [clearRecaptcha, lang]);
-
   useEffect(() => {
-    if (activeTab === 'phone' && !confirmationResult && firebaseConfigured) {
-      const timer = window.setTimeout(() => {
-        void mountRecaptcha();
-      }, 60);
-      return () => {
-        window.clearTimeout(timer);
-        clearRecaptcha();
-      };
-    }
     return () => {
       clearRecaptcha();
     };
-  }, [activeTab, confirmationResult, firebaseConfigured, mountRecaptcha, clearRecaptcha]);
+  }, [clearRecaptcha]);
+
+  const getOrCreateInvisibleRecaptcha = useCallback(async (): Promise<RecaptchaVerifier> => {
+    clearRecaptcha();
+    const ready = await ensureFirebaseReady();
+    if (!ready) {
+      throw new Error(
+        t(
+          'Firebase yapılandırması hazır değil. Lütfen tekrar deneyin.',
+          'Firebase configuration is not ready. Please try again.'
+        )
+      );
+    }
+    if (!recaptchaHostRef.current) {
+      throw new Error(
+        t('reCAPTCHA kapsayıcısı oluşturulamadı.', 'Could not initialize reCAPTCHA container.')
+      );
+    }
+
+    const auth = getFirebaseAuth();
+    auth.languageCode = lang;
+    const widgetHost = document.createElement('div');
+    recaptchaHostRef.current.appendChild(widgetHost);
+
+    const verifier = new RecaptchaVerifier(auth, widgetHost, {
+      size: 'invisible',
+      'expired-callback': () => {
+        clearRecaptcha();
+      },
+    });
+
+    recaptchaVerifierRef.current = verifier;
+    await verifier.render();
+    return verifier;
+  }, [clearRecaptcha, lang, t]);
 
   const handleGoogleSignIn = async () => {
     setGoogleBusy(true);
     try {
-      await signInWithGoogle();
+      await signInWithGoogle(lang);
       toast.success(t('Google ile oturum açıldı.', 'Signed in with Google.'));
     } catch (err) {
-      toast.error(mapFirebaseAuthError(err, lang));
+      toast.error(mapFirebaseAuthErrorMessage(err, lang));
     } finally {
       setGoogleBusy(false);
     }
@@ -283,7 +252,7 @@ export function AuthPage() {
         )
       );
     } catch (err) {
-      toast.error(mapFirebaseAuthError(err, lang));
+      toast.error(mapFirebaseAuthErrorMessage(err, lang));
     } finally {
       setDemoBusy(false);
     }
@@ -323,11 +292,12 @@ export function AuthPage() {
           password,
           fullName: emailFullName.trim(),
           role: emailRole,
+          lang,
         });
         toast.success(t('Hesabınız oluşturuldu ve giriş yapıldı.', 'Account created and signed in.'));
       }
     } catch (err) {
-      toast.error(mapFirebaseAuthError(err, lang));
+      toast.error(mapFirebaseAuthErrorMessage(err, lang));
     } finally {
       setEmailBusy(false);
     }
@@ -354,7 +324,7 @@ export function AuthPage() {
         )
       );
     } catch (err) {
-      toast.error(mapFirebaseAuthError(err, lang));
+      toast.error(mapFirebaseAuthErrorMessage(err, lang));
     } finally {
       setResetBusy(false);
     }
@@ -366,51 +336,39 @@ export function AuthPage() {
       toast.error(t('Ad Soyad en az 2 karakter olmalıdır.', 'Full name must be at least 2 characters.'));
       return;
     }
-    if (phoneDigits.length !== 10) {
+    const minLen = countryCode === '+90' ? 10 : 7;
+    if (phoneDigits.length < minLen || (countryCode === '+90' && phoneDigits.length !== 10)) {
       toast.error(
-        t(
-          'Lütfen +90 sonrası 10 haneli geçerli bir telefon numarası girin (ör. 5XX XXX XX XX).',
-          'Please enter a valid 10-digit Turkish phone number after +90 (e.g. 5XX XXX XX XX).'
-        )
-      );
-      return;
-    }
-    if (!recaptchaVerifierRef.current) {
-      toast.error(
-        t(
-          'reCAPTCHA doğrulaması henüz hazır değil. Lütfen tekrar deneyin.',
-          'reCAPTCHA verification is not ready yet. Please try again.'
-        )
-      );
-      void mountRecaptcha();
-      return;
-    }
-    if (!captchaVerified) {
-      toast.error(
-        t(
-          'SMS kodu göndermeden önce "Ben robot değilim" doğrulamasını işaretleyin.',
-          'Please complete the reCAPTCHA checkbox before sending the SMS code.'
-        )
+        countryCode === '+90'
+          ? t(
+              'Lütfen +90 sonrası 10 haneli geçerli bir telefon numarası girin (ör. 5XX XXX XX XX).',
+              'Please enter a valid 10-digit Turkish phone number after +90 (e.g. 5XX XXX XX XX).'
+            )
+          : t(
+              'Lütfen seçtiğiniz ülke kodu için geçerli bir telefon numarası girin.',
+              'Please enter a valid phone number for the selected country code.'
+            )
       );
       return;
     }
 
-    const phoneE164 = `+90${phoneDigits}`;
+    const phoneE164 = `${countryCode}${phoneDigits}`;
     setPhoneBusy(true);
     try {
-      const result = await sendPhoneOtp(phoneE164, recaptchaVerifierRef.current, lang);
+      const verifier = await getOrCreateInvisibleRecaptcha();
+      const result = await sendPhoneOtp(phoneE164, verifier, lang);
       setConfirmationResult(result);
       setOtpCode('');
       setResendSeconds(60);
       toast.success(
         t(
-          `+90 ${formatTurkishLocalPhone(phoneDigits)} numarasına 6 haneli doğrulama kodu gönderildi.`,
-          `A 6-digit verification code was sent to +90 ${formatTurkishLocalPhone(phoneDigits)}.`
+          `${countryCode} ${formatNationalPhone(phoneDigits, countryCode)} numarasına 6 haneli doğrulama kodu gönderildi.`,
+          `A 6-digit verification code was sent to ${countryCode} ${formatNationalPhone(phoneDigits, countryCode)}.`
         )
       );
     } catch (err) {
-      toast.error(mapFirebaseAuthError(err, lang));
-      void mountRecaptcha();
+      clearRecaptcha();
+      toast.error(mapFirebaseAuthErrorMessage(err, lang));
     } finally {
       setPhoneBusy(false);
     }
@@ -421,7 +379,9 @@ export function AuthPage() {
     if (!confirmationResult) return;
     const cleanCode = otpCode.replace(/\D/g, '');
     if (cleanCode.length !== 6) {
-      toast.error(t('Lütfen 6 haneli SMS doğrulama kodunu girin.', 'Please enter the 6-digit SMS code.'));
+      toast.error(
+        t('Lütfen 6 haneli SMS doğrulama kodunu girin.', 'Please enter the 6-digit SMS code.')
+      );
       return;
     }
 
@@ -432,7 +392,7 @@ export function AuthPage() {
         code: cleanCode,
         fullName: phoneMode === 'register' ? phoneFullName.trim() : undefined,
         role: phoneMode === 'register' ? phoneRole : undefined,
-        phoneE164: `+90${phoneDigits}`,
+        phoneE164: `${countryCode}${phoneDigits}`,
       });
       toast.success(
         phoneMode === 'register'
@@ -440,22 +400,23 @@ export function AuthPage() {
           : t('Telefon doğrulandı, giriş yapıldı.', 'Phone verified and signed in.')
       );
     } catch (err) {
-      toast.error(mapFirebaseAuthError(err, lang));
+      toast.error(mapFirebaseAuthErrorMessage(err, lang));
     } finally {
       setPhoneBusy(false);
     }
   };
 
   const handleResetPhoneFlow = () => {
+    clearRecaptcha();
     setConfirmationResult(null);
     setOtpCode('');
     setResendSeconds(0);
   };
 
   const roleOptions: Array<{ value: SelectableRole; label: string }> = [
-    { value: 'musteri', label: t('Müşteri', 'Customer') },
-    { value: 'tasiyici', label: t('Taşıyıcı', 'Carrier') },
-    { value: 'surucu', label: t('Sürücü', 'Driver') },
+    { value: 'musteri', label: dict.auth.roleCustomer },
+    { value: 'tasiyici', label: dict.auth.roleCarrier },
+    { value: 'surucu', label: dict.auth.roleDriverCourier },
   ];
 
   const renderRoleSelector = (
@@ -463,14 +424,14 @@ export function AuthPage() {
     onChange: (next: SelectableRole) => void
   ) => (
     <div className="space-y-1.5">
-      <Label>{t('Hesap Türü', 'Account Role')}</Label>
+      <Label>{dict.auth.accountRole}</Label>
       <div className="grid grid-cols-3 gap-2">
         {roleOptions.map((opt) => (
           <button
             key={opt.value}
             type="button"
             onClick={() => onChange(opt.value)}
-            className={`rounded-md border px-3 py-2 text-xs font-semibold transition-colors ${
+            className={`rounded-md border px-2.5 py-2 text-xs font-semibold transition-colors ${
               value === opt.value
                 ? 'border-primary bg-primary text-primary-foreground'
                 : 'border-border bg-background text-foreground hover:bg-muted'
@@ -484,27 +445,23 @@ export function AuthPage() {
   );
 
   return (
-    <div className="container mx-auto flex min-h-[80vh] items-center justify-center px-4 py-10">
+    <div className="container mx-auto flex min-h-[80vh] items-center justify-center px-4 py-8 sm:py-10">
       <Card className="w-full max-w-lg shadow-card">
-        <CardHeader className="text-center space-y-2.5 pb-4">
+        <CardHeader className="relative text-center space-y-2.5 pb-4">
+          <div className="flex items-center justify-end">
+            <LanguageSwitcher />
+          </div>
           <img
             src="/assets/aistudio/yukdeposu-png_8b5c41fe.png"
-            alt="YÜK DEPOSU"
+            alt="Yük Deposu — yukdeposu.com"
             className="mx-auto h-20 w-auto rounded-lg object-contain shadow-sm"
           />
-          <CardTitle className="text-2xl">
-            {t('YÜK DEPOSU Hesabınıza Erişin', 'Access Your YÜK DEPOSU Account')}
-          </CardTitle>
-          <CardDescription>
-            {t(
-              'Google, e-posta & şifre veya telefon numaranız (+90 SMS) ile güvenle giriş yapın ya da kayıt olun.',
-              'Sign in or register securely with Google, email & password, or your +90 phone number via SMS.'
-            )}
-          </CardDescription>
+          <CardTitle className="text-2xl">{dict.auth.title}</CardTitle>
+          <CardDescription>{dict.auth.subtitle}</CardDescription>
         </CardHeader>
 
         <CardContent className="space-y-5">
-          {/* Existing Google Sign-In + Temporary Demo Button */}
+          {/* Primary Google Sign-In + Quick Demo Button */}
           <div className="flex flex-col sm:flex-row gap-2.5">
             <Button
               type="button"
@@ -516,11 +473,11 @@ export function AuthPage() {
             >
               {googleBusy || loading ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" /> {t('Bağlanıyor...', 'Connecting...')}
+                  <Loader2 className="h-4 w-4 animate-spin" /> {dict.auth.connecting}
                 </>
               ) : (
                 <>
-                  <ShieldCheck className="h-4 w-4" /> {t('Google ile Giriş Yap', 'Sign In with Google')}
+                  <ShieldCheck className="h-4 w-4" /> {dict.auth.continueWithGoogle}
                 </>
               )}
             </Button>
@@ -534,7 +491,7 @@ export function AuthPage() {
                 disabled={googleBusy || demoBusy || loading}
                 onClick={() => setDemoDialogOpen(true)}
               >
-                <FlaskConical className="h-4 w-4" /> {t('Demo', 'Demo')}
+                <FlaskConical className="h-4 w-4" /> Demo
               </Button>
             )}
           </div>
@@ -542,7 +499,7 @@ export function AuthPage() {
           <div className="relative flex items-center py-1">
             <div className="flex-grow border-t border-border" />
             <span className="mx-3 shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-              {t('veya diğer yöntemlerle devam et', 'or continue with')}
+              {dict.auth.orContinueWith}
             </span>
             <div className="flex-grow border-t border-border" />
           </div>
@@ -553,160 +510,17 @@ export function AuthPage() {
             className="w-full"
           >
             <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="email" className="gap-1.5">
-                <Mail className="h-4 w-4" />
-                {t('E-posta & Şifre', 'Email & Password')}
-              </TabsTrigger>
               <TabsTrigger value="phone" className="gap-1.5">
                 <Phone className="h-4 w-4" />
-                {t('Telefon (+90)', 'Phone (+90)')}
+                {dict.auth.phoneTab}
+              </TabsTrigger>
+              <TabsTrigger value="email" className="gap-1.5">
+                <Mail className="h-4 w-4" />
+                {dict.auth.emailTab}
               </TabsTrigger>
             </TabsList>
 
-            {/* 1. EMAIL & PASSWORD TAB */}
-            <TabsContent value="email" className="mt-4 space-y-4">
-              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-muted p-1">
-                <button
-                  type="button"
-                  onClick={() => setEmailMode('login')}
-                  className={`rounded-md py-1.5 text-sm font-medium transition-colors ${
-                    emailMode === 'login'
-                      ? 'bg-background text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {t('Giriş Yap', 'Sign In')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEmailMode('register')}
-                  className={`rounded-md py-1.5 text-sm font-medium transition-colors ${
-                    emailMode === 'register'
-                      ? 'bg-background text-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {t('Kayıt Ol', 'Sign Up')}
-                </button>
-              </div>
-
-              <form onSubmit={handleEmailSubmit} className="space-y-3.5">
-                {emailMode === 'register' && (
-                  <>
-                    <div className="space-y-1.5">
-                      <Label htmlFor="auth-email-fullname">{t('Ad Soyad', 'Full Name')}</Label>
-                      <Input
-                        id="auth-email-fullname"
-                        required
-                        minLength={2}
-                        maxLength={100}
-                        autoComplete="name"
-                        value={emailFullName}
-                        onChange={(e) => setEmailFullName(e.target.value)}
-                        placeholder={t('Adınız Soyadınız', 'Your Full Name')}
-                      />
-                    </div>
-                    {renderRoleSelector(emailRole, setEmailRole)}
-                  </>
-                )}
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="auth-email">{t('E-posta Adresi', 'Email Address')}</Label>
-                  <Input
-                    id="auth-email"
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={emailAddress}
-                    onChange={(e) => setEmailAddress(e.target.value)}
-                    placeholder={t('ornek@firma.com', 'name@company.com')}
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="auth-password">{t('Şifre', 'Password')}</Label>
-                    {emailMode === 'login' && (
-                      <button
-                        type="button"
-                        disabled={resetBusy}
-                        onClick={handlePasswordReset}
-                        className="text-xs font-medium text-primary hover:underline disabled:opacity-50"
-                      >
-                        {resetBusy
-                          ? t('Gönderiliyor...', 'Sending...')
-                          : t('Şifremi Unuttum', 'Forgot Password?')}
-                      </button>
-                    )}
-                  </div>
-                  <div className="relative">
-                    <Input
-                      id="auth-password"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      autoComplete={emailMode === 'login' ? 'current-password' : 'new-password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={t('En az 6 karakter', 'At least 6 characters')}
-                      className="pr-10"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={t('Şifreyi göster/gizle', 'Toggle password visibility')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                    >
-                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                {emailMode === 'register' && (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="auth-password-confirm">
-                      {t('Şifre (Tekrar)', 'Confirm Password')}
-                    </Label>
-                    <Input
-                      id="auth-password-confirm"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      minLength={6}
-                      autoComplete="new-password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder={t('Şifrenizi tekrar girin', 'Re-enter your password')}
-                    />
-                  </div>
-                )}
-
-                <Button
-                  type="submit"
-                  className="w-full"
-                  size="lg"
-                  disabled={emailBusy || loading}
-                >
-                  {emailBusy ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />{' '}
-                      {emailMode === 'login'
-                        ? t('Giriş Yapılıyor...', 'Signing In...')
-                        : t('Hesap Oluşturuluyor...', 'Creating Account...')}
-                    </>
-                  ) : emailMode === 'login' ? (
-                    <>
-                      <KeyRound className="h-4 w-4" /> {t('E-posta ile Giriş Yap', 'Sign In with Email')}
-                    </>
-                  ) : (
-                    <>
-                      <UserPlus className="h-4 w-4" /> {t('E-posta ile Kayıt Ol', 'Sign Up with Email')}
-                    </>
-                  )}
-                </Button>
-              </form>
-            </TabsContent>
-
-            {/* 2. PHONE (+90 + VISIBLE RECAPTCHA + SMS OTP) TAB */}
+            {/* 1. PHONE (COUNTRY CODE + INVISIBLE RECAPTCHA + SMS OTP) TAB */}
             <TabsContent value="phone" className="mt-4 space-y-4">
               {!confirmationResult ? (
                 <>
@@ -720,7 +534,7 @@ export function AuthPage() {
                           : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
-                      {t('Giriş Yap', 'Sign In')}
+                      {dict.auth.signIn}
                     </button>
                     <button
                       type="button"
@@ -731,25 +545,15 @@ export function AuthPage() {
                           : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
-                      {t('Kayıt Ol', 'Sign Up')}
+                      {dict.auth.signUp}
                     </button>
-                  </div>
-
-                  <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2.5 text-xs text-muted-foreground">
-                    <span className="font-semibold text-foreground">
-                      {t('Sürücü Profili (Driver_ID):', 'Driver Profile (Driver_ID):')}
-                    </span>{' '}
-                    {t(
-                      'Sürücüler kendi telefon numaraları ile giriş yaptığında cihazları sistemdeki Driver_ID (Sürücü Kimliği) ile otomatik eşleştirilir.',
-                      'When drivers sign in with their mobile number, their device is automatically paired with their system Driver_ID.'
-                    )}
                   </div>
 
                   <form onSubmit={handleSendSmsCode} className="space-y-3.5">
                     {phoneMode === 'register' && (
                       <>
                         <div className="space-y-1.5">
-                          <Label htmlFor="auth-phone-fullname">{t('Ad Soyad', 'Full Name')}</Label>
+                          <Label htmlFor="auth-phone-fullname">{dict.auth.fullName}</Label>
                           <Input
                             id="auth-phone-fullname"
                             required
@@ -758,7 +562,7 @@ export function AuthPage() {
                             autoComplete="name"
                             value={phoneFullName}
                             onChange={(e) => setPhoneFullName(e.target.value)}
-                            placeholder={t('Adınız Soyadınız', 'Your Full Name')}
+                            placeholder={dict.auth.fullNamePlaceholder}
                           />
                         </div>
                         {renderRoleSelector(phoneRole, setPhoneRole)}
@@ -766,95 +570,92 @@ export function AuthPage() {
                     )}
 
                     <div className="space-y-1.5">
-                      <Label htmlFor="auth-phone-number">
-                        {t('Telefon Numarası (+90)', 'Phone Number (+90)')}
-                      </Label>
-                      <div className="flex items-stretch">
-                        <span className="inline-flex items-center rounded-l-md border border-r-0 border-input bg-muted px-3 text-sm font-semibold text-foreground select-none">
-                          +90
-                        </span>
+                      <Label htmlFor="auth-phone-number">{dict.auth.phoneNumber}</Label>
+                      <div className="flex items-stretch gap-2">
+                        <select
+                          aria-label={dict.auth.countryCode}
+                          value={countryCode}
+                          onChange={(e) => {
+                            const nextCode = e.target.value;
+                            setCountryCode(nextCode);
+                            setPhoneDigits((prev) => normalizeNationalDigits(prev, nextCode));
+                          }}
+                          className="h-10 w-[132px] shrink-0 rounded-md border border-input bg-muted/70 px-2.5 text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                        >
+                          {COUNTRY_DIAL_CODES.map((c) => (
+                            <option key={`${c.iso}-${c.code}`} value={c.code}>
+                              {c.iso} {c.code} ({lang === 'en' ? c.labelEn : c.labelTr})
+                            </option>
+                          ))}
+                        </select>
                         <Input
                           id="auth-phone-number"
                           type="tel"
                           inputMode="tel"
                           autoComplete="tel-national"
                           required
-                          value={formatTurkishLocalPhone(phoneDigits)}
+                          value={formatNationalPhone(phoneDigits, countryCode)}
                           onChange={(e) =>
-                            setPhoneDigits(normalizeTurkishLocalDigits(e.target.value))
+                            setPhoneDigits(normalizeNationalDigits(e.target.value, countryCode))
                           }
-                          placeholder="5XX XXX XX XX"
-                          className="rounded-l-none tabular-nums"
+                          placeholder={countryCode === '+90' ? '5XX XXX XX XX' : '555 123 4567'}
+                          className="flex-1 tabular-nums"
                         />
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        {t(
-                          'Başında 0 olmadan 10 haneli cep telefonu numaranızı girin.',
-                          'Enter your 10-digit mobile number without a leading 0.'
-                        )}
+                        {countryCode === '+90' ? dict.auth.phoneHintTr : dict.auth.phoneHintIntl}
                       </p>
                     </div>
 
-                    {/* Visible reCAPTCHA Container */}
-                    <div className="space-y-1.5">
-                      <Label>{t('Güvenlik Doğrulaması (reCAPTCHA)', 'Security Verification (reCAPTCHA)')}</Label>
-                      <div className="flex min-h-[82px] flex-col items-center justify-center rounded-lg border border-border bg-muted/30 p-2 overflow-x-auto">
-                        <div ref={recaptchaHostRef} />
-                        {!captchaReady && firebaseConfigured && (
-                          <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            {t('reCAPTCHA yükleniyor...', 'Loading reCAPTCHA...')}
-                          </span>
-                        )}
-                        {!firebaseConfigured && (
-                          <span className="text-center text-xs text-muted-foreground">
-                            {t(
-                              'reCAPTCHA için Firebase API anahtarının ortam değişkeni olarak tanımlanması gerekir.',
-                              'Firebase API key environment variable is required to render reCAPTCHA.'
-                            )}
-                          </span>
-                        )}
-                      </div>
+                    <div className="rounded-lg border border-border bg-muted/35 px-3 py-2 text-[11px] text-muted-foreground">
+                      {dict.auth.invisibleRecaptchaNote}
                     </div>
 
                     <Button
                       type="submit"
                       className="w-full"
                       size="lg"
-                      disabled={phoneBusy || loading || !captchaVerified}
+                      disabled={phoneBusy || loading || !firebaseConfigured}
                     >
                       {phoneBusy ? (
                         <>
-                          <Loader2 className="h-4 w-4 animate-spin" />{' '}
-                          {t('SMS Gönderiliyor...', 'Sending SMS...')}
+                          <Loader2 className="h-4 w-4 animate-spin" /> {dict.auth.sendingSms}
                         </>
                       ) : (
                         <>
-                          <Phone className="h-4 w-4" />{' '}
-                          {t('SMS Doğrulama Kodu Gönder', 'Send SMS Verification Code')}
+                          <Phone className="h-4 w-4" /> {dict.auth.sendSmsCode}
                         </>
                       )}
                     </Button>
+
+                    <div className="text-center text-xs text-muted-foreground pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPhoneMode((m) => (m === 'login' ? 'register' : 'login'))
+                        }
+                        className="font-medium text-primary hover:underline"
+                      >
+                        {phoneMode === 'login'
+                          ? dict.auth.noAccountPrompt
+                          : dict.auth.haveAccountPrompt}
+                      </button>
+                    </div>
                   </form>
                 </>
               ) : (
                 <form onSubmit={handleVerifySmsCode} className="space-y-4">
                   <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
-                    <div className="font-medium text-foreground">
-                      +90 {formatTurkishLocalPhone(phoneDigits)}
+                    <div className="font-semibold text-foreground tabular-nums">
+                      {countryCode} {formatNationalPhone(phoneDigits, countryCode)}
                     </div>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      {t(
-                        'Numaranıza gelen 6 haneli SMS doğrulama kodunu aşağıya girin.',
-                        'Enter the 6-digit SMS verification code sent to your number.'
-                      )}
+                      {dict.auth.smsCodeHint}
                     </p>
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="auth-sms-code">
-                      {t('6 Haneli SMS Kodu', '6-Digit SMS Code')}
-                    </Label>
+                    <Label htmlFor="auth-sms-code">{dict.auth.smsCodeLabel}</Label>
                     <Input
                       id="auth-sms-code"
                       type="text"
@@ -877,15 +678,14 @@ export function AuthPage() {
                   >
                     {phoneBusy ? (
                       <>
-                        <Loader2 className="h-4 w-4 animate-spin" />{' '}
-                        {t('Doğrulanıyor...', 'Verifying...')}
+                        <Loader2 className="h-4 w-4 animate-spin" /> {dict.auth.verifying}
                       </>
                     ) : (
                       <>
                         <ShieldCheck className="h-4 w-4" />{' '}
                         {phoneMode === 'register'
-                          ? t('Doğrula ve Kayıt Ol', 'Verify & Sign Up')
-                          : t('Doğrula ve Giriş Yap', 'Verify & Sign In')}
+                          ? dict.auth.verifyAndSignUp
+                          : dict.auth.verifyAndSignIn}
                       </>
                     )}
                   </Button>
@@ -896,7 +696,7 @@ export function AuthPage() {
                       onClick={handleResetPhoneFlow}
                       className="font-medium text-muted-foreground hover:text-foreground hover:underline"
                     >
-                      {t('Numarayı Değiştir', 'Change Number')}
+                      {dict.auth.changeNumber}
                     </button>
                     <button
                       type="button"
@@ -906,20 +706,173 @@ export function AuthPage() {
                     >
                       <RefreshCw className="h-3 w-3" />
                       {resendSeconds > 0
-                        ? t(`Tekrar gönder (${resendSeconds}s)`, `Resend (${resendSeconds}s)`)
-                        : t('Yeni Kod İste', 'Request New Code')}
+                        ? dict.auth.resendIn(resendSeconds)
+                        : dict.auth.requestNewCode}
                     </button>
                   </div>
                 </form>
               )}
             </TabsContent>
+
+            {/* 2. EMAIL & PASSWORD TAB */}
+            <TabsContent value="email" className="mt-4 space-y-4">
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-muted p-1">
+                <button
+                  type="button"
+                  onClick={() => setEmailMode('login')}
+                  className={`rounded-md py-1.5 text-sm font-medium transition-colors ${
+                    emailMode === 'login'
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {dict.auth.signIn}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEmailMode('register')}
+                  className={`rounded-md py-1.5 text-sm font-medium transition-colors ${
+                    emailMode === 'register'
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {dict.auth.signUp}
+                </button>
+              </div>
+
+              <form onSubmit={handleEmailSubmit} className="space-y-3.5">
+                {emailMode === 'register' && (
+                  <>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="auth-email-fullname">{dict.auth.fullName}</Label>
+                      <Input
+                        id="auth-email-fullname"
+                        required
+                        minLength={2}
+                        maxLength={100}
+                        autoComplete="name"
+                        value={emailFullName}
+                        onChange={(e) => setEmailFullName(e.target.value)}
+                        placeholder={dict.auth.fullNamePlaceholder}
+                      />
+                    </div>
+                    {renderRoleSelector(emailRole, setEmailRole)}
+                  </>
+                )}
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="auth-email">{dict.auth.emailLabel}</Label>
+                  <Input
+                    id="auth-email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={emailAddress}
+                    onChange={(e) => setEmailAddress(e.target.value)}
+                    placeholder={dict.auth.emailPlaceholder}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="auth-password">{dict.auth.passwordLabel}</Label>
+                    {emailMode === 'login' && (
+                      <button
+                        type="button"
+                        disabled={resetBusy}
+                        onClick={handlePasswordReset}
+                        className="text-xs font-medium text-primary hover:underline disabled:opacity-50"
+                      >
+                        {resetBusy ? dict.auth.sending : dict.auth.forgotPassword}
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <Input
+                      id="auth-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete={emailMode === 'login' ? 'current-password' : 'new-password'}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder={dict.auth.passwordPlaceholder}
+                      className="pr-10"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={t('Şifreyi göster/gizle', 'Toggle password visibility')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {emailMode === 'register' && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="auth-password-confirm">
+                      {dict.auth.confirmPasswordLabel}
+                    </Label>
+                    <Input
+                      id="auth-password-confirm"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder={dict.auth.confirmPasswordPlaceholder}
+                    />
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  className="w-full"
+                  size="lg"
+                  disabled={emailBusy || loading}
+                >
+                  {emailBusy ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />{' '}
+                      {emailMode === 'login' ? dict.auth.signingIn : dict.auth.creatingAccount}
+                    </>
+                  ) : emailMode === 'login' ? (
+                    <>
+                      <KeyRound className="h-4 w-4" /> {dict.auth.signInWithEmail}
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus className="h-4 w-4" /> {dict.auth.signUpWithEmail}
+                    </>
+                  )}
+                </Button>
+
+                <div className="text-center text-xs text-muted-foreground pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEmailMode((m) => (m === 'login' ? 'register' : 'login'))
+                    }
+                    className="font-medium text-primary hover:underline"
+                  >
+                    {emailMode === 'login'
+                      ? dict.auth.noAccountPrompt
+                      : dict.auth.haveAccountPrompt}
+                  </button>
+                </div>
+              </form>
+            </TabsContent>
           </Tabs>
 
+          {/* Invisible reCAPTCHA mount point */}
+          <div id="recaptcha-container" ref={recaptchaHostRef} className="sr-only" />
+
           <p className="text-center text-xs text-muted-foreground">
-            {t(
-              'İlk girişinizde profiliniz otomatik oluşturulur; panel üzerinden müşteri, taşıyıcı veya sürücü rolünüzü güncelleyebilirsiniz.',
-              'Your profile is created automatically on first sign-in; you can update your customer, carrier, or driver role in your dashboard.'
-            )}
+            {dict.auth.autoProfileNote}
           </p>
         </CardContent>
       </Card>

@@ -94,14 +94,17 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.userId is string && isValidId(data.userId) &&
+             (!('uid' in data) || (data.uid is string && data.uid == data.userId)) &&
              isOptionalString(data, 'user_id', 128) &&
              data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
              data.role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver', 'admin'] &&
              isOptionalString(data, 'companyId', 128) &&
              (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
              data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+             isOptionalString(data, 'displayName', 100) &&
              isOptionalString(data, 'name', 100) &&
              isOptionalString(data, 'phone', 40) &&
+             isOptionalString(data, 'phoneNumber', 40) &&
              isOptionalString(data, 'phoneNormalized', 40) &&
              isOptionalString(data, 'fcm_token', 512) &&
              isOptionalString(data, 'driverCode', 40) &&
@@ -494,7 +497,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == userId &&
                        incoming().keys().hasAll(['userId', 'email', 'role', 'fullName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'user_id', 'email', 'role', 'companyId', 'rating', 'name', 'fullName', 'phone', 'phoneNormalized', 'fcm_token', 'driverCode', 'linkedDriverId', 'pairedDeviceId', 'companyName', 'taxNo', 'taxOffice', 'address', 'department', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'userId', 'user_id', 'email', 'role', 'companyId', 'rating', 'displayName', 'name', 'fullName', 'phone', 'phoneNumber', 'phoneNormalized', 'fcm_token', 'driverCode', 'linkedDriverId', 'pairedDeviceId', 'companyName', 'taxNo', 'taxOffice', 'address', 'department', 'createdAt', 'updatedAt']) &&
                        (incoming().role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver'] || isAdmin()) &&
                        isValidUserProfile(incoming());
       allow update: if isSignedIn() &&
@@ -508,7 +511,7 @@ service cloud.firestore {
                            request.auth.uid == userId &&
                            incoming().email == existing().email &&
                            (incoming().role in ['musteri', 'customer', 'tasiyici', 'company', 'surucu', 'driver'] || incoming().role == existing().role) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['user_id', 'companyId', 'rating', 'name', 'fullName', 'phone', 'phoneNormalized', 'fcm_token', 'driverCode', 'linkedDriverId', 'pairedDeviceId', 'companyName', 'taxNo', 'taxOffice', 'address', 'role', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'user_id', 'companyId', 'rating', 'displayName', 'name', 'fullName', 'phone', 'phoneNumber', 'phoneNormalized', 'fcm_token', 'driverCode', 'linkedDriverId', 'pairedDeviceId', 'companyName', 'taxNo', 'taxOffice', 'address', 'role', 'updatedAt'])
                          )
                        );
       allow delete: if isAdmin();

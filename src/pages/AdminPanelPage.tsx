@@ -41,6 +41,7 @@ import { AdminKycFleetBlacklist } from '@/components/admin/AdminKycFleetBlacklis
 import { AdminCmsTickets } from '@/components/admin/AdminCmsTickets';
 import { AdminAuditLogs, type LiveRoleAuditRow } from '@/components/admin/AdminAuditLogs';
 import { useAuth } from '@/hooks/useAuth';
+import { useLanguage } from '@/hooks/useLanguage';
 import { apiFetch } from '@/lib/api';
 import { departmentLabel } from '@/lib/admin-permissions';
 import { statusLabel, vehicleLabel } from '@/lib/constants';
@@ -61,6 +62,7 @@ type LiveOpsSubTab = 'users' | 'carriers' | 'customers' | 'invoices' | 'ledger' 
 
 export function AdminPanelPage() {
   const { role } = useAuth();
+  const { t } = useLanguage();
   const qc = useQueryClient();
 
   const [section, setSection] = useState<AdminModuleKey>('executive');
@@ -351,9 +353,12 @@ export function AdminPanelPage() {
     return (
       <div className="container mx-auto flex flex-col items-center gap-3 p-12 text-center">
         <ShieldAlert className="h-10 w-10 text-destructive" />
-        <h1 className="text-2xl font-semibold">Yetkisiz Erişim</h1>
+        <h1 className="text-2xl font-semibold">{t('Yetkisiz Erişim', 'Unauthorized Access')}</h1>
         <p className="text-muted-foreground">
-          Kurumsal Süper Yönetici Panelini görüntülemek için yönetici (admin) yetkisi gereklidir.
+          {t(
+            'Kurumsal Süper Yönetici Panelini görüntülemek için yönetici (admin) yetkisi gereklidir.',
+            'Administrator (admin) privileges are required to access the Admin Panel.'
+          )}
         </p>
       </div>
     );
@@ -374,12 +379,12 @@ export function AdminPanelPage() {
         actionSummary: `${activeStaff.fullName}, ${userId} kullanıcısının sistem rolünü "${nextRole}" olarak güncelledi.`,
         targetRef: userId,
       });
-      toast.success('Kullanıcı yetkisi güncellendi.');
+      toast.success(t('Kullanıcı yetkisi güncellendi.', 'User role updated.'));
       qc.invalidateQueries({ queryKey: ['admin-users'] });
       qc.invalidateQueries({ queryKey: ['admin-overview'] });
       qc.invalidateQueries({ queryKey: ['admin-audit'] });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Yetki güncellenemedi.');
+      toast.error(err instanceof Error ? err.message : t('Yetki güncellenemedi.', 'Could not update role.'));
     }
   };
 
@@ -401,12 +406,12 @@ export function AdminPanelPage() {
       });
       setInvAmount('');
       setInvNotes('');
-      toast.success('Fatura oluşturuldu.');
+      toast.success(t('Fatura oluşturuldu.', 'Invoice created.'));
       qc.invalidateQueries({ queryKey: ['admin-invoices'] });
       qc.invalidateQueries({ queryKey: ['admin-ledger'] });
       qc.invalidateQueries({ queryKey: ['admin-overview'] });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Fatura oluşturulamadı.');
+      toast.error(err instanceof Error ? err.message : t('Fatura oluşturulamadı.', 'Could not create invoice.'));
     }
   };
 
@@ -427,11 +432,11 @@ export function AdminPanelPage() {
       });
       setLedgerAmount('');
       setLedgerDesc('');
-      toast.success('Kasa kaydı eklendi.');
+      toast.success(t('Kasa kaydı eklendi.', 'Ledger entry added.'));
       qc.invalidateQueries({ queryKey: ['admin-ledger'] });
       qc.invalidateQueries({ queryKey: ['admin-overview'] });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Kayıt eklenemedi.');
+      toast.error(err instanceof Error ? err.message : t('Kayıt eklenemedi.', 'Could not add entry.'));
     }
   };
 
@@ -441,11 +446,11 @@ export function AdminPanelPage() {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
-      toast.success('İletişim talebi durumu güncellendi.');
+      toast.success(t('İletişim talebi durumu güncellendi.', 'Lead status updated.'));
       qc.invalidateQueries({ queryKey: ['admin-leads'] });
       qc.invalidateQueries({ queryKey: ['admin-overview'] });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Güncellenemedi.');
+      toast.error(err instanceof Error ? err.message : t('Güncellenemedi.', 'Could not update.'));
     }
   };
 
@@ -474,12 +479,12 @@ export function AdminPanelPage() {
     badgeTone?: string;
     permScope?: Parameters<typeof staffHasPermission>[1];
   }> = [
-    { key: 'executive', label: '1. Genel Bakış', icon: LayoutDashboard, permScope: 'executive' },
-    { key: 'rbac', label: '2. Departman & RBAC', icon: Building2, permScope: 'rbac' },
-    { key: 'legal', label: '3. Sözleşme & Yasal', icon: FileText, permScope: 'legal' },
+    { key: 'executive', label: t('1. Genel Bakış', '1. Executive Overview'), icon: LayoutDashboard, permScope: 'executive' },
+    { key: 'rbac', label: t('2. Departman & RBAC', '2. Departments & RBAC'), icon: Building2, permScope: 'rbac' },
+    { key: 'legal', label: t('3. Sözleşme & Yasal', '3. Contracts & Legal'), icon: FileText, permScope: 'legal' },
     {
       key: 'disputes',
-      label: '4. İtiraz & Uyuşmazlık',
+      label: t('4. İtiraz & Uyuşmazlık', '4. Disputes & Claims'),
       icon: Gavel,
       badge: openDisputesCount,
       badgeTone: 'bg-destructive text-destructive-foreground',
@@ -487,7 +492,7 @@ export function AdminPanelPage() {
     },
     {
       key: 'finance',
-      label: '5. Muhasebe & Finans (BDDK)',
+      label: t('5. Muhasebe & Finans (BDDK)', '5. Accounting & Finance'),
       icon: Banknote,
       badge: waitingPayoutsCount,
       badgeTone: 'bg-primary text-primary-foreground',
@@ -495,7 +500,7 @@ export function AdminPanelPage() {
     },
     {
       key: 'kyc',
-      label: '6. KYC & Filo Denetim',
+      label: t('6. KYC & Filo Denetim', '6. KYC & Fleet Audit'),
       icon: FileCheck2,
       badge: pendingKycCount,
       badgeTone: 'bg-amber-500 text-white',
@@ -503,13 +508,13 @@ export function AdminPanelPage() {
     },
     {
       key: 'cms',
-      label: '7. CMS & Destek',
+      label: t('7. CMS & Destek', '7. CMS & Support'),
       icon: Settings2,
       badge: openTicketsCount,
       badgeTone: 'bg-muted-foreground text-background',
       permScope: 'cms',
     },
-    { key: 'audit', label: '8. Güvenlik Günlüğü', icon: Lock, permScope: 'audit' },
+    { key: 'audit', label: t('8. Güvenlik Günlüğü', '8. Security Audit Log'), icon: Lock, permScope: 'audit' },
   ];
 
   const liveNavItems: Array<{
@@ -517,21 +522,21 @@ export function AdminPanelPage() {
     label: string;
     icon: typeof Truck;
   }> = [
-    { key: 'dispatch', label: 'Araç & Sürücü Atama', icon: Truck },
-    { key: 'livemap', label: 'Canlı Filo Haritası', icon: Radio },
-    { key: 'loads', label: 'Canlı Yük Talepleri', icon: Package },
-    { key: 'carriers_customers', label: 'Canlı Üye, Fatura & Kasa', icon: Users },
+    { key: 'dispatch', label: t('Araç & Sürücü Atama', 'Vehicle & Driver Dispatch'), icon: Truck },
+    { key: 'livemap', label: t('Canlı Filo Haritası', 'Live Fleet Map'), icon: Radio },
+    { key: 'loads', label: t('Canlı Yük Talepleri', 'Live Load Requests'), icon: Package },
+    { key: 'carriers_customers', label: t('Canlı Üye, Fatura & Kasa', 'Users, Invoices & Ledger'), icon: Users },
   ];
 
   return (
     <div className="container mx-auto px-4 py-6 space-y-5">
-      {/* Bakım Modu Uyarı Şeridi */}
       {enterpriseState.maintenanceMode && (
         <div className="rounded-xl border border-amber-500/50 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
           <div className="flex items-center gap-2 font-medium">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>
-              <strong>BAKIM MODU AKTİF:</strong> {enterpriseState.maintenanceMessage}
+              <strong>{t('BAKIM MODU AKTİF:', 'MAINTENANCE MODE ACTIVE:')}</strong>{' '}
+              {enterpriseState.maintenanceMessage}
             </span>
           </div>
           <Button
@@ -541,12 +546,11 @@ export function AdminPanelPage() {
             className="h-7 text-xs whitespace-nowrap"
             onClick={() => setSection('rbac')}
           >
-            Teknik Destek Panelinden Yönet
+            {t('Teknik Destek Panelinden Yönet', 'Manage in Support Panel')}
           </Button>
         </div>
       )}
 
-      {/* Üst Kurumsal Yönetici & Aktif Personel Persona Çubuğu */}
       <div className="rounded-xl border border-border bg-card px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <div className="h-9 w-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
@@ -554,18 +558,19 @@ export function AdminPanelPage() {
           </div>
           <div>
             <div className="text-sm font-bold text-foreground">
-              YÜK DEPOSU · Kurumsal Süper Yönetici Paneli
+              {t('YÜK DEPOSU · Kurumsal Süper Yönetici Paneli', 'YÜK DEPOSU (yukdeposu.com) · Admin Control Panel')}
             </div>
             <div className="text-xs text-muted-foreground">
-              Aktif Birim: <strong className="text-foreground">{activeDepartmentName}</strong> · Oturum IP:{' '}
-              <span className="font-mono">{clientIp}</span>
+              {t('Aktif Birim:', 'Active Unit:')}{' '}
+              <strong className="text-foreground">{activeDepartmentName}</strong> ·{' '}
+              {t('Oturum IP:', 'Session IP:')} <span className="font-mono">{clientIp}</span>
             </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Label htmlFor="active-staff-select" className="text-xs text-muted-foreground whitespace-nowrap">
-            Aktif Personel (RBAC):
+            {t('Aktif Personel (RBAC):', 'Active Staff (RBAC):')}
           </Label>
           <select
             id="active-staff-select"
@@ -580,19 +585,18 @@ export function AdminPanelPage() {
                 {stf.fullName} —{' '}
                 {enterpriseState.departments.find((d) => d.key === stf.departmentKey)?.name ??
                   stf.departmentKey}
-                {stf.status === 'donduruldu' ? ' (DONDURULDU)' : ''}
+                {stf.status === 'donduruldu' ? t(' (DONDURULDU)', ' (SUSPENDED)') : ''}
               </option>
             ))}
           </select>
         </div>
       </div>
 
-      {/* Ana 2 Sütunlu Kurumsal Panel Yerleşimi */}
       <div className="grid gap-6 md:grid-cols-[248px_1fr] items-start">
         <aside className="space-y-4 rounded-xl border border-border bg-card p-3">
           <div className="space-y-1">
             <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Süper Yönetici Modülleri
+              {t('Süper Yönetici Modülleri', 'Admin Modules')}
             </div>
             {enterpriseNavItems.map((it) => {
               const allowed =
@@ -604,7 +608,10 @@ export function AdminPanelPage() {
                   onClick={() => {
                     if (!allowed) {
                       toast.error(
-                        `${activeStaff.fullName} hesabının "${it.label}" modülünü görüntüleme yetkisi kapalı.`
+                        t(
+                          `${activeStaff.fullName} hesabının "${it.label}" modülünü görüntüleme yetkisi kapalı.`,
+                          `${activeStaff.fullName} does not have view access to "${it.label}".`
+                        )
                       );
                       return;
                     }
@@ -640,7 +647,7 @@ export function AdminPanelPage() {
 
           <div className="border-t border-border pt-3 space-y-1">
             <div className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Canlı Saha &amp; Veritabanı
+              {t('Canlı Saha & Veritabanı', 'Live Ops & Database')}
             </div>
             {liveNavItems.map((it) => (
               <button

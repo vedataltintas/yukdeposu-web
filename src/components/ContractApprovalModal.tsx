@@ -27,6 +27,7 @@ import {
   type ContractPartyDetails,
   type DigitalApprovalStamp,
 } from '@/lib/service-contract';
+import { useLanguage } from '@/hooks/useLanguage';
 
 export interface ContractViewModel {
   id: string;
@@ -114,6 +115,7 @@ export function ContractApprovalModal({
   signing = false,
   onApprove,
 }: ContractApprovalModalProps) {
+  const { lang, t } = useLanguage();
   const [checked, setChecked] = useState(false);
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const [loadingPdf, setLoadingPdf] = useState(false);
@@ -150,11 +152,18 @@ export function ContractApprovalModal({
     ((canApproveAsCustomer && Boolean(contract.customerApprovedAt)) ||
       (canApproveAsCarrier && Boolean(contract.carrierApprovedAt)));
 
-  const statusText = getContractStatusLabelTr(
-    contract.status,
-    Boolean(contract.customerApprovedAt),
-    Boolean(contract.carrierApprovedAt)
-  );
+  const statusText =
+    lang === 'en'
+      ? isFinalized
+        ? 'Finalized'
+        : isWaitingCounterparty
+        ? 'Awaiting Counterparty'
+        : 'Pending Approval'
+      : getContractStatusLabelTr(
+          contract.status,
+          Boolean(contract.customerApprovedAt),
+          Boolean(contract.carrierApprovedAt)
+        );
 
   const handlePreviewPdf = async () => {
     setLoadingPdf(true);
@@ -165,7 +174,7 @@ export function ContractApprovalModal({
         return result.blobUrl;
       });
     } catch {
-      toast.error('PDF önizlemesi oluşturulamadı.');
+      toast.error(t('PDF önizlemesi oluşturulamadı.', 'Could not generate PDF preview.'));
     } finally {
       setLoadingPdf(false);
     }
@@ -175,9 +184,9 @@ export function ContractApprovalModal({
     setLoadingPdf(true);
     try {
       const res = await downloadContractPdf(buildPdfInputFromContract(contract));
-      toast.success(`${res.fileName} başarıyla indirildi.`);
+      toast.success(t(`${res.fileName} başarıyla indirildi.`, `${res.fileName} downloaded.`));
     } catch {
-      toast.error('PDF dosyası oluşturulamadı.');
+      toast.error(t('PDF dosyası oluşturulamadı.', 'Could not generate PDF file.'));
     } finally {
       setLoadingPdf(false);
     }
@@ -191,9 +200,9 @@ export function ContractApprovalModal({
         <DialogHeader>
           <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
             <div className="text-xs text-muted-foreground font-mono">
-              Talep ID: {contract.requestCode}
+              {t('Talep ID:', 'Request ID:')} {contract.requestCode}
               {contract.tripCode ? ` · Trip_ID: ${contract.tripCode}` : ''}
-              {` · Şablon v${contract.templateVersion ?? 1}`}
+              {` · ${t('Şablon', 'Template')} v${contract.templateVersion ?? 1}`}
             </div>
             <span
               className={`text-xs font-semibold ${
@@ -208,50 +217,66 @@ export function ContractApprovalModal({
             </span>
           </div>
           <DialogTitle className="text-xl">
-            Lojistik ve Taşıma Hizmet Sözleşmesi — {contract.loadTitle}
+            {t('Lojistik ve Taşıma Hizmet Sözleşmesi', 'Logistics & Freight Service Contract')} —{' '}
+            {contract.loadTitle}
           </DialogTitle>
           <DialogDescription>
-            Kabul edilen ihale bilgileriyle otomatik oluşturulmuş kişiselleştirilmiş sözleşme metni ve çift taraflı dijital onay ekranı.
+            {t(
+              'Kabul edilen ihale bilgileriyle otomatik oluşturulmuş kişiselleştirilmiş sözleşme metni ve çift taraflı dijital onay ekranı.',
+              'Personalized service contract generated from the accepted offer with bilateral digital approval.'
+            )}
           </DialogDescription>
         </DialogHeader>
 
-        {/* Dinamik Taraf & İhale Özeti */}
         {d && (
           <div className="grid gap-3 sm:grid-cols-3 rounded-xl border border-border bg-muted/25 p-4 text-xs">
             <div className="space-y-1">
-              <div className="font-semibold text-foreground">Müşteri (Yük Sahibi)</div>
+              <div className="font-semibold text-foreground">
+                {t('Müşteri (Yük Sahibi)', 'Customer (Shipper)')}
+              </div>
               <div className="text-foreground">{d.customerTitle || '-'}</div>
-              <div className="text-muted-foreground">Vergi/TCKN: {d.customerTaxId || '-'}</div>
+              <div className="text-muted-foreground">
+                {t('Vergi/TCKN:', 'Tax/ID:')} {d.customerTaxId || '-'}
+              </div>
               <div className="text-muted-foreground">{d.customerContact || '-'}</div>
             </div>
             <div className="space-y-1">
-              <div className="font-semibold text-foreground">Taşıyıcı (Firma / Sürücü)</div>
+              <div className="font-semibold text-foreground">
+                {t('Taşıyıcı (Firma / Sürücü)', 'Carrier (Company / Driver)')}
+              </div>
               <div className="text-foreground">{d.carrierTitle || '-'}</div>
-              <div className="text-muted-foreground">Plaka: {d.carrierPlate || '-'}</div>
-              <div className="text-muted-foreground">Vergi/TCKN: {d.carrierTaxId || '-'}</div>
+              <div className="text-muted-foreground">
+                {t('Plaka:', 'Plate:')} {d.carrierPlate || '-'}
+              </div>
+              <div className="text-muted-foreground">
+                {t('Vergi/TCKN:', 'Tax/ID:')} {d.carrierTaxId || '-'}
+              </div>
             </div>
             <div className="space-y-1">
-              <div className="font-semibold text-foreground">İhale ve Yük Özeti</div>
+              <div className="font-semibold text-foreground">
+                {t('İhale ve Yük Özeti', 'Tender & Cargo Summary')}
+              </div>
               <div className="text-foreground">
                 {d.pickupAddress || '-'} → {d.deliveryAddress || '-'}
               </div>
               <div className="text-muted-foreground">
-                {d.cargoType || 'Ticari Yük'} · {d.weightKg || '-'}
+                {d.cargoType || t('Ticari Yük', 'Commercial Cargo')} · {d.weightKg || '-'}
               </div>
               <div className="font-bold text-primary tabular-nums">
-                {d.agreedPrice || `${contract.price.toLocaleString('tr-TR')} TL`}
+                {d.agreedPrice ||
+                  `${contract.price.toLocaleString(lang === 'en' ? 'en-US' : 'tr-TR')} TL`}
               </div>
             </div>
           </div>
         )}
 
-        {/* PDF Önizleme Veya Sözleşme Metni */}
         {pdfPreviewUrl ? (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
                 <FolderArchive className="h-4 w-4 text-primary" />
-                İhale Dosyası PDF Önizleme ({contract.pdfFileName || `Hizmet_Sozlesmesi_${contract.requestCode}.pdf`})
+                {t('İhale Dosyası PDF Önizleme', 'Tender File PDF Preview')} (
+                {contract.pdfFileName || `Hizmet_Sozlesmesi_${contract.requestCode}.pdf`})
               </div>
               <Button
                 type="button"
@@ -262,7 +287,7 @@ export function ContractApprovalModal({
                   setPdfPreviewUrl(null);
                 }}
               >
-                Sözleşme Metnine Dön
+                {t('Sözleşme Metnine Dön', 'Back to Contract Text')}
               </Button>
             </div>
             <iframe
@@ -283,12 +308,11 @@ export function ContractApprovalModal({
           </div>
         )}
 
-        {/* Çift Taraflı Dijital Onay Zaman Damgası İmza Bloğu */}
         <div className="rounded-xl border border-border bg-muted/20 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
               <ShieldCheck className="h-4 w-4 text-primary" />
-              Dijital Onay ve Zaman Damgası Kaydı
+              {t('Dijital Onay ve Zaman Damgası Kaydı', 'Digital Approval & Timestamp Record')}
             </div>
             {contract.documentHash && (
               <span className="font-mono text-[11px] text-muted-foreground">
@@ -299,55 +323,60 @@ export function ContractApprovalModal({
 
           <div className="grid gap-3 sm:grid-cols-2 text-xs">
             <div className="rounded-lg border border-border bg-background p-3 space-y-1">
-              <div className="font-semibold text-foreground">Müşteri (Yük Sahibi) Onayı</div>
+              <div className="font-semibold text-foreground">
+                {t('Müşteri (Yük Sahibi) Onayı', 'Customer (Shipper) Approval')}
+              </div>
               {contract.customerApprovedAt ? (
                 <>
                   <div className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    Okudum, onaylıyorum (Dijital Onaylı)
+                    {t('Okudum, onaylıyorum (Dijital Onaylı)', 'Read & Approved (Digitally Signed)')}
                   </div>
                   <div className="text-muted-foreground tabular-nums">
-                    Tarih / Saat: {formatTurkishDateTime(contract.customerApprovedAt)}
+                    {t('Tarih / Saat:', 'Date / Time:')}{' '}
+                    {formatTurkishDateTime(contract.customerApprovedAt)}
                   </div>
                   <div className="text-muted-foreground font-mono text-[11px]">
                     ID: {(contract.customerApprovedBy || contract.customerId).slice(0, 14)} · IP:{' '}
-                    {contract.customerApprovedIp || 'Doğrulanmış Oturum'}
+                    {contract.customerApprovedIp || t('Doğrulanmış Oturum', 'Verified Session')}
                   </div>
                 </>
               ) : (
                 <div className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
                   <Clock className="h-3.5 w-3.5" />
-                  Müşteri onayı bekleniyor
+                  {t('Müşteri onayı bekleniyor', 'Awaiting customer approval')}
                 </div>
               )}
             </div>
 
             <div className="rounded-lg border border-border bg-background p-3 space-y-1">
-              <div className="font-semibold text-foreground">Taşıyıcı (Firma / Sürücü) Onayı</div>
+              <div className="font-semibold text-foreground">
+                {t('Taşıyıcı (Firma / Sürücü) Onayı', 'Carrier (Company / Driver) Approval')}
+              </div>
               {contract.carrierApprovedAt ? (
                 <>
                   <div className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    Okudum, onaylıyorum (Dijital Onaylı)
+                    {t('Okudum, onaylıyorum (Dijital Onaylı)', 'Read & Approved (Digitally Signed)')}
                   </div>
                   <div className="text-muted-foreground tabular-nums">
-                    Tarih / Saat: {formatTurkishDateTime(contract.carrierApprovedAt)}
+                    {t('Tarih / Saat:', 'Date / Time:')}{' '}
+                    {formatTurkishDateTime(contract.carrierApprovedAt)}
                   </div>
                   <div className="text-muted-foreground font-mono text-[11px]">
                     ID: {(contract.carrierApprovedBy || contract.carrierId).slice(0, 14)} · IP:{' '}
-                    {contract.carrierApprovedIp || 'Doğrulanmış Oturum'}
+                    {contract.carrierApprovedIp || t('Doğrulanmış Oturum', 'Verified Session')}
                   </div>
                 </>
               ) : (
                 <div className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
                   <Clock className="h-3.5 w-3.5" />
-                  Taşıyıcı onayı bekleniyor
+                  {t('Taşıyıcı onayı bekleniyor', 'Awaiting carrier approval')}
                 </div>
               )}
             </div>
           </div>
 
-          {/* Onay Kutucuğu ve "Okudum, onaylıyorum" Butonu */}
           {currentPartyNeedsApproval && (
             <div className="space-y-3 border-t border-border pt-3">
               <label className="flex items-start gap-2.5 text-xs text-foreground cursor-pointer select-none">
@@ -358,7 +387,10 @@ export function ContractApprovalModal({
                   className="mt-0.5 h-4 w-4 rounded border-input accent-primary cursor-pointer"
                 />
                 <span>
-                  Yukarıda yer alan <strong>Lojistik ve Taşıma Hizmet Sözleşmesi</strong> hükümlerini, taraf bilgilerini ve kabul edilen teklif tutarını eksiksiz okudum, anladım ve dijital zaman damgası ile onaylıyorum.
+                  {t(
+                    'Yukarıda yer alan Lojistik ve Taşıma Hizmet Sözleşmesi hükümlerini, taraf bilgilerini ve kabul edilen teklif tutarını eksiksiz okudum, anladım ve dijital zaman damgası ile onaylıyorum.',
+                    'I have read, understood, and digitally approve all terms, party details, and agreed freight pricing in the Logistics & Freight Service Contract above.'
+                  )}
                 </span>
               </label>
 
@@ -373,12 +405,12 @@ export function ContractApprovalModal({
                   {signing ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      Onay Kaydediliyor...
+                      {t('Onay Kaydediliyor...', 'Saving Approval...')}
                     </>
                   ) : (
                     <>
                       <FileSignature className="h-4 w-4" />
-                      Okudum, onaylıyorum
+                      {t('Okudum, onaylıyorum', 'I Read & Approve')}
                     </>
                   )}
                 </Button>
@@ -389,7 +421,10 @@ export function ContractApprovalModal({
           {currentPartyAlreadyApproved && (
             <div className="flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:text-amber-200">
               <Clock className="h-4 w-4 shrink-0" />
-              Dijital onayınız zaman damgasıyla kaydedildi. Durum: <strong>Karşı Tarafın Onayı Bekleniyor</strong>. Karşı taraf da onayladığında kesinleşmiş PDF otomatik olarak İhale Dosyasına eklenecektir.
+              {t(
+                'Dijital onayınız zaman damgasıyla kaydedildi. Durum: Karşı Tarafın Onayı Bekleniyor. Karşı taraf da onayladığında kesinleşmiş PDF otomatik olarak İhale Dosyasına eklenecektir.',
+                'Your digital approval has been recorded with a timestamp. Status: Awaiting Counterparty Approval. Once both parties approve, the finalized PDF is archived automatically.'
+              )}
             </div>
           )}
 
@@ -398,7 +433,10 @@ export function ContractApprovalModal({
               <div className="flex items-center gap-2 font-medium text-emerald-900 dark:text-emerald-200">
                 <FileCheck2 className="h-4 w-4 shrink-0" />
                 <span>
-                  Sözleşme her iki tarafça onaylanarak kesinleşti ve <strong>İhale Dosyası</strong> belgelerine PDF olarak kaydedildi.
+                  {t(
+                    'Sözleşme her iki tarafça onaylanarak kesinleşti ve İhale Dosyası belgelerine PDF olarak kaydedildi.',
+                    'The contract was approved by both parties and archived as a finalized PDF.'
+                  )}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -411,7 +449,7 @@ export function ContractApprovalModal({
                   onClick={handlePreviewPdf}
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  PDF Görüntüle
+                  {t('PDF Görüntüle', 'Preview PDF')}
                 </Button>
                 <Button
                   type="button"
@@ -422,14 +460,13 @@ export function ContractApprovalModal({
                   onClick={handleDownload}
                 >
                   <Download className="h-3.5 w-3.5" />
-                  Kesinleşmiş PDF İndir
+                  {t('Kesinleşmiş PDF İndir', 'Download Final PDF')}
                 </Button>
               </div>
             </div>
           )}
         </div>
 
-        {/* Taslak PDF indirme opsiyonu */}
         {!isFinalized && (
           <div className="flex justify-end">
             <Button
@@ -441,7 +478,7 @@ export function ContractApprovalModal({
               onClick={handleDownload}
             >
               <Download className="h-3.5 w-3.5" />
-              Taslak Sözleşmeyi PDF İndir
+              {t('Taslak Sözleşmeyi PDF İndir', 'Download Draft Contract PDF')}
             </Button>
           </div>
         )}

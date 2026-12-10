@@ -70,5 +70,6 @@ Thumbs.db
 
 # Local tooling / internal workspace metadata
 .aistudio/
+.gmp_cache/
 .wrangler/
 .dev.vars

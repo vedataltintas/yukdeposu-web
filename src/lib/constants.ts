@@ -7,6 +7,8 @@ export const ALL_VEHICLE_OPTION = {
 } as const;
 
 export const VEHICLE_TYPES = [
+  { value: 'moto_kurye', label: 'Moto Kurye', labelEn: 'Moto Courier' },
+  { value: 'kapali_van', label: 'Kapalı Van / Palet', labelEn: 'Closed Van / Pallet' },
   { value: 'minibus', label: 'Minibüs', labelEn: 'Minibus' },
   { value: 'kamyonet', label: 'Kamyonet', labelEn: 'Pickup Van' },
   { value: 'kamyon_kucuk', label: 'Kamyon (3.5 t)', labelEn: 'Light Truck (3.5 t)' },

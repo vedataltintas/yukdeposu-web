@@ -29,6 +29,7 @@ import {
   type ContractTemplateRecord,
 } from '@/lib/service-contract';
 import { useAuth } from '@/hooks/useAuth';
+import { useLanguage } from '@/hooks/useLanguage';
 
 interface ContractRow extends ContractViewModel {
   driverName?: string | null;
@@ -37,6 +38,7 @@ interface ContractRow extends ContractViewModel {
 
 export function ContractsPage() {
   const { dbUser, role } = useAuth();
+  const { lang, t } = useLanguage();
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
   const isCompanyDriver = isCompanyDriverProfile(dbUser);
@@ -69,11 +71,11 @@ export function ContractsPage() {
   }, [contractParam]);
 
   const activeTemplate: ContractTemplateRecord = contractTemplate ?? {
-    title: 'Lojistik ve Taşıma Hizmet Sözleşmesi',
+    title: t('Lojistik ve Taşıma Hizmet Sözleşmesi', 'Logistics & Freight Service Contract'),
     contentHtml: DEFAULT_SERVICE_CONTRACT_HTML,
     version: 1,
     updatedAt: new Date().toISOString(),
-    updatedByName: 'Sistem Varsayılan Şablonu',
+    updatedByName: t('Sistem Varsayılan Şablonu', 'System Default Template'),
   };
 
   if (isCompanyDriver) {
@@ -83,19 +85,22 @@ export function ContractsPage() {
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-lg">
               <ShieldAlert className="h-5 w-5 text-primary" />
-              Erişim Kısıtlı
+              {t('Erişim Kısıtlı', 'Access Restricted')}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4 text-sm text-muted-foreground">
             <p>
-              Taşıyıcı lojistik firmasına bağlı sürücü hesapları onay bekleyen sözleşmeleri ve taşıma hacmi bilgilerini görüntüleyemez.
+              {t(
+                'Taşıyıcı lojistik firmasına bağlı sürücü hesapları onay bekleyen sözleşmeleri ve taşıma hacmi bilgilerini görüntüleyemez.',
+                'Driver accounts attached to a carrier company cannot view pending contracts or freight pricing details.'
+              )}
             </p>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" asChild>
-                <Link to="/panel">Kontrol Paneline Dön</Link>
+                <Link to="/panel">{t('Kontrol Paneline Dön', 'Back to Dashboard')}</Link>
               </Button>
               <Button size="sm" variant="outline" asChild>
-                <Link to="/talepler">Yük Taleplerini Gör</Link>
+                <Link to="/talepler">{t('Yük Taleplerini Gör', 'View Load Requests')}</Link>
               </Button>
             </div>
           </CardContent>
@@ -126,10 +131,17 @@ export function ContractsPage() {
       });
       qc.setQueryData(['contract-template'], updated);
       toast.success(
-        `Hizmet Sözleşmesi ana şablonu (v${updated.version}) kaydedildi. Yeni ihalelerde güncel hükümler geçerli olacak.`
+        t(
+          `Hizmet Sözleşmesi ana şablonu (v${updated.version}) kaydedildi. Yeni ihalelerde güncel hükümler geçerli olacak.`,
+          `Service Contract master template (v${updated.version}) saved. New tenders will use the updated terms.`
+        )
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Sözleşme şablonu kaydedilemedi.');
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : t('Sözleşme şablonu kaydedilemedi.', 'Failed to save contract template.')
+      );
     } finally {
       setSavingTemplate(false);
     }
@@ -150,17 +162,27 @@ export function ContractsPage() {
       });
       if (res?.finalized) {
         toast.success(
-          `Sözleşme her iki tarafça onaylanarak kesinleşti ve "${res.pdfFileName || 'Hizmet_Sozlesmesi.pdf'}" olarak İhale Dosyasına kaydedildi.`
+          t(
+            `Sözleşme her iki tarafça onaylanarak kesinleşti ve "${res.pdfFileName || 'Hizmet_Sozlesmesi.pdf'}" olarak İhale Dosyasına kaydedildi.`,
+            `Contract finalized by both parties and archived as "${res.pdfFileName || 'Service_Contract.pdf'}".`
+          )
         );
       } else {
         toast.success(
-          'Dijital onayınız zaman damgasıyla kaydedildi. Durum: Karşı Tarafın Onayı Bekleniyor.'
+          t(
+            'Dijital onayınız zaman damgasıyla kaydedildi. Durum: Karşı Tarafın Onayı Bekleniyor.',
+            'Your digital approval was recorded with a timestamp. Status: Awaiting Counterparty Approval.'
+          )
         );
       }
       await qc.invalidateQueries({ queryKey: ['contracts'] });
       await qc.invalidateQueries({ queryKey: ['load-detail'] });
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Sözleşme dijital onayı kaydedilemedi.');
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : t('Sözleşme dijital onayı kaydedilemedi.', 'Failed to save digital contract approval.')
+      );
     } finally {
       setSigning(false);
     }
@@ -170,9 +192,9 @@ export function ContractsPage() {
     setDownloadingId(c.id);
     try {
       const res = await downloadContractPdf(buildPdfInputFromContract(c));
-      toast.success(`${res.fileName} başarıyla indirildi.`);
+      toast.success(t(`${res.fileName} başarıyla indirildi.`, `${res.fileName} downloaded.`));
     } catch {
-      toast.error('Türkçe PDF dosyası oluşturulamadı.');
+      toast.error(t('PDF dosyası oluşturulamadı.', 'Could not generate PDF file.'));
     } finally {
       setDownloadingId(null);
     }
@@ -181,28 +203,48 @@ export function ContractsPage() {
   const pendingCount = contracts.filter((c) => !c.fullySignedAt).length;
   const finalizedCount = contracts.filter((c) => Boolean(c.fullySignedAt)).length;
 
+  const localizedStatus = (c: ContractRow) => {
+    if (lang === 'en') {
+      if (c.fullySignedAt || (c.customerApprovedAt && c.carrierApprovedAt)) return 'Finalized';
+      if (c.customerApprovedAt || c.carrierApprovedAt) return 'Awaiting Counterparty';
+      return 'Pending Approval';
+    }
+    return getContractStatusLabelTr(
+      c.status,
+      Boolean(c.customerApprovedAt),
+      Boolean(c.carrierApprovedAt)
+    );
+  };
+
   return (
     <div className="container mx-auto px-4 py-8 space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
-            Hizmet Sözleşmesi Yönetimi ve Dijital Onay
+            {t(
+              'Tarife, Kurallar ve Hizmet Sözleşmesi Yönetimi',
+              'Rates, Rules & Service Contract Management'
+            )}
           </h1>
           <p className="text-sm text-muted-foreground">
-            Kabul edilen teklifler için dinamik verilerle oluşturulan kişiselleştirilmiş sözleşmeleri inceleyin, çift taraflı dijital onaylayın ve İhale Dosyası PDF çıktısını indirin.
+            {t(
+              'Kabul edilen teklifler için dinamik verilerle oluşturulan kişiselleştirilmiş sözleşmeleri inceleyin, çift taraflı dijital onaylayın ve İhale Dosyası PDF çıktısını indirin.',
+              'Review personalized contracts generated for accepted offers, approve digitally by both parties, and download finalized PDF documents.'
+            )}
           </p>
         </div>
         <div className="flex items-center gap-4 text-xs text-muted-foreground tabular-nums">
           <span>
-            Onay Bekleyen: <strong className="text-foreground">{pendingCount}</strong>
+            {t('Onay Bekleyen:', 'Pending:')}{' '}
+            <strong className="text-foreground">{pendingCount}</strong>
           </span>
           <span>
-            Kesinleşmiş PDF: <strong className="text-emerald-700 dark:text-emerald-400">{finalizedCount}</strong>
+            {t('Kesinleşmiş PDF:', 'Finalized PDF:')}{' '}
+            <strong className="text-emerald-700 dark:text-emerald-400">{finalizedCount}</strong>
           </span>
         </div>
       </div>
 
-      {/* Ana Hizmet Sözleşmesi Şablon Kartı (Admin düzenleyebilir, tüm taraflar inceleyebilir) */}
       <ServiceContractTemplateCard
         template={activeTemplate}
         canEdit={isAdmin}
@@ -210,18 +252,25 @@ export function ContractsPage() {
         onSaveTemplate={handleSaveTemplate}
       />
 
-      {/* İhale Sözleşmeleri ve Çift Taraflı Dijital Onay Listesi */}
       <div className="space-y-3">
         <h2 className="text-lg font-semibold tracking-tight">
-          İhale Sözleşmeleri ve Dijital Onay Kayıtları
+          {t(
+            'İhale Sözleşmeleri ve Dijital Onay Kayıtları',
+            'Tender Contracts & Digital Approval Records'
+          )}
         </h2>
 
         {isLoading ? (
-          <div className="text-sm text-muted-foreground">Sözleşmeler yükleniyor...</div>
+          <div className="text-sm text-muted-foreground">
+            {t('Sözleşmeler yükleniyor...', 'Loading contracts...')}
+          </div>
         ) : contracts.length === 0 ? (
           <Card>
             <CardContent className="py-12 text-center text-sm text-muted-foreground">
-              Henüz oluşturulmuş hizmet sözleşmeniz bulunmuyor. Bir yük ilanında teklif kabul edildiğinde kişiselleştirilmiş sözleşme burada otomatik olarak açılır.
+              {t(
+                'Henüz oluşturulmuş hizmet sözleşmeniz bulunmuyor. Bir yük ilanında teklif kabul edildiğinde kişiselleştirilmiş sözleşme burada otomatik olarak açılır.',
+                'You have no service contracts yet. Once an offer is accepted on a shipment, your personalized contract appears here automatically.'
+              )}
             </CardContent>
           </Card>
         ) : (
@@ -235,11 +284,6 @@ export function ContractsPage() {
               const needsMyApproval =
                 !isFinalized &&
                 ((isCustomer && !c.customerApprovedAt) || (isCarrier && !c.carrierApprovedAt));
-              const statusText = getContractStatusLabelTr(
-                c.status,
-                Boolean(c.customerApprovedAt),
-                Boolean(c.carrierApprovedAt)
-              );
 
               return (
                 <Card key={c.id} className="flex flex-col justify-between">
@@ -259,39 +303,47 @@ export function ContractsPage() {
                         ) : (
                           <Clock className="h-3.5 w-3.5" />
                         )}
-                        {statusText}
+                        {localizedStatus(c)}
                       </span>
                       <span className="font-bold text-foreground tabular-nums">
-                        {c.price.toLocaleString('tr-TR')} TL
+                        {c.price.toLocaleString(lang === 'en' ? 'en-US' : 'tr-TR')} TL
                       </span>
                     </div>
 
                     <CardTitle className="text-base">{c.loadTitle}</CardTitle>
 
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-muted-foreground">
-                      <span>Talep ID: {c.requestCode}</span>
+                      <span>
+                        {t('Talep ID:', 'Request ID:')} {c.requestCode}
+                      </span>
                       {c.tripCode && <span>· Trip_ID: {c.tripCode}</span>}
-                      <span>· Şablon v{c.templateVersion ?? 1}</span>
+                      <span>
+                        · {t('Şablon', 'Template')} v{c.templateVersion ?? 1}
+                      </span>
                     </div>
                   </CardHeader>
 
                   <CardContent className="space-y-4">
                     <div className="grid gap-2 rounded-lg border border-border bg-muted/25 p-3 text-xs">
                       <div className="flex flex-wrap justify-between gap-1">
-                        <span className="text-muted-foreground">Müşteri (Yük Sahibi):</span>
+                        <span className="text-muted-foreground">
+                          {t('Müşteri (Yük Sahibi):', 'Customer (Shipper):')}
+                        </span>
                         <span className="font-medium text-foreground">
                           {c.partyDetails?.customerTitle || '-'}
                         </span>
                       </div>
                       <div className="flex flex-wrap justify-between gap-1">
-                        <span className="text-muted-foreground">Taşıyıcı:</span>
+                        <span className="text-muted-foreground">{t('Taşıyıcı:', 'Carrier:')}</span>
                         <span className="font-medium text-foreground">
                           {c.partyDetails?.carrierTitle || '-'}
                         </span>
                       </div>
                       {(c.vehiclePlate || c.partyDetails?.carrierPlate) && (
                         <div className="flex flex-wrap justify-between gap-1">
-                          <span className="text-muted-foreground">Araç Plakası:</span>
+                          <span className="text-muted-foreground">
+                            {t('Araç Plakası:', 'Vehicle Plate:')}
+                          </span>
                           <span className="font-mono font-medium text-foreground">
                             {c.vehiclePlate || c.partyDetails?.carrierPlate}
                           </span>
@@ -299,7 +351,7 @@ export function ContractsPage() {
                       )}
                       {c.partyDetails?.pickupAddress && c.partyDetails?.deliveryAddress && (
                         <div className="flex flex-wrap justify-between gap-1">
-                          <span className="text-muted-foreground">Güzergâh:</span>
+                          <span className="text-muted-foreground">{t('Güzergâh:', 'Route:')}</span>
                           <span className="font-medium text-foreground text-right">
                             {c.partyDetails.pickupAddress} → {c.partyDetails.deliveryAddress}
                           </span>
@@ -309,7 +361,9 @@ export function ContractsPage() {
 
                     <div className="grid grid-cols-2 gap-2 text-xs">
                       <div className="rounded-lg border border-border/70 px-2.5 py-2">
-                        <div className="text-[11px] text-muted-foreground">Müşteri Onayı</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {t('Müşteri Onayı', 'Customer Approval')}
+                        </div>
                         <div
                           className={`font-semibold ${
                             c.customerApprovedAt
@@ -319,11 +373,13 @@ export function ContractsPage() {
                         >
                           {c.customerApprovedAt
                             ? formatTurkishDateTime(c.customerApprovedAt)
-                            : 'Onay Bekliyor'}
+                            : t('Onay Bekliyor', 'Pending')}
                         </div>
                       </div>
                       <div className="rounded-lg border border-border/70 px-2.5 py-2">
-                        <div className="text-[11px] text-muted-foreground">Taşıyıcı Onayı</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {t('Taşıyıcı Onayı', 'Carrier Approval')}
+                        </div>
                         <div
                           className={`font-semibold ${
                             c.carrierApprovedAt
@@ -333,7 +389,7 @@ export function ContractsPage() {
                         >
                           {c.carrierApprovedAt
                             ? formatTurkishDateTime(c.carrierApprovedAt)
-                            : 'Onay Bekliyor'}
+                            : t('Onay Bekliyor', 'Pending')}
                         </div>
                       </div>
                     </div>
@@ -342,7 +398,10 @@ export function ContractsPage() {
                       <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-900 dark:text-emerald-200">
                         <FolderArchive className="h-4 w-4 shrink-0" />
                         <span className="truncate">
-                          İhale Dosyası: <strong>{c.pdfFileName || `Hizmet_Sozlesmesi_${c.requestCode}.pdf`}</strong>
+                          {t('İhale Dosyası:', 'Tender File:')}{' '}
+                          <strong>
+                            {c.pdfFileName || `Hizmet_Sozlesmesi_${c.requestCode}.pdf`}
+                          </strong>
                         </span>
                       </div>
                     )}
@@ -357,7 +416,9 @@ export function ContractsPage() {
                         onClick={() => handleDownloadPdf(c)}
                       >
                         <Download className="h-3.5 w-3.5" />
-                        {isFinalized ? 'İhale Dosyası PDF İndir' : 'Taslak PDF İndir'}
+                        {isFinalized
+                          ? t('İhale Dosyası PDF İndir', 'Download Final PDF')
+                          : t('Taslak PDF İndir', 'Download Draft PDF')}
                       </Button>
                       <Button
                         type="button"
@@ -368,10 +429,10 @@ export function ContractsPage() {
                       >
                         <FileSignature className="h-3.5 w-3.5" />
                         {needsMyApproval
-                          ? 'Sözleşmeyi İncele ve Onayla'
+                          ? t('Sözleşmeyi İncele ve Onayla', 'Review & Approve')
                           : isFinalized
-                          ? 'Kesinleşmiş Sözleşmeyi Gör'
-                          : 'Sözleşmeyi Önizle'}
+                          ? t('Kesinleşmiş Sözleşmeyi Gör', 'View Final Contract')
+                          : t('Sözleşmeyi Önizle', 'Preview Contract')}
                       </Button>
                     </div>
                   </CardContent>
@@ -382,7 +443,6 @@ export function ContractsPage() {
         )}
       </div>
 
-      {/* Çift Taraflı Dijital Onay & PDF Önizleme Modalı */}
       <ContractApprovalModal
         contract={activeContract}
         open={Boolean(activeContract)}
