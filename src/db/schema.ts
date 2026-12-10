@@ -11,13 +11,13 @@ import {
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
-  uid: text('user_id').notNull().unique(),
+  uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
   role: text('role').notNull().default('musteri'), // 'admin' | 'customer' | 'company' | 'driver' | 'surucu' | 'tasiyici' | 'musteri'
   companyId: text('company_id'),
   rating: doublePrecision('rating').default(4.8),
   department: text('department'), // 'mudur' | 'muhasebe' | 'yazilim' | 'pazarlama' | 'satis' | custom
-  fullName: text('name'),
+  fullName: text('full_name'),
   phone: text('phone'),
   phoneNormalized: text('phone_normalized'),
   fcmToken: text('fcm_token'),
@@ -28,6 +28,12 @@ export const users = pgTable('users', {
   taxNo: text('tax_no'),
   taxOffice: text('tax_office'),
   address: text('address'),
+  documentsVerified: integer('documents_verified').notNull().default(0),
+  srcApproved: integer('src_approved').notNull().default(0),
+  psikoteknikApproved: integer('psikoteknik_approved').notNull().default(0),
+  ruhsatK1K2Approved: integer('ruhsat_k1_k2_approved').notNull().default(0),
+  documentsVerifiedAt: timestamp('documents_verified_at'),
+  documentsVerifiedBy: integer('documents_verified_by'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -68,7 +74,22 @@ export const loadRequests = pgTable('load_requests', {
   lengthCm: doublePrecision('length_cm'),
   widthCm: doublePrecision('width_cm'),
   heightCm: doublePrecision('height_cm'),
-  status: text('status').notNull().default('open'), // 'open' | 'assigned' | 'in_transit' | 'completed' | 'cancelled'
+  status: text('status').notNull().default('open'), // 'open' | 'assigned' | 'in_transit' | 'delivered' | 'completed' | 'cancelled'
+  auctionDurationMinutes: integer('auction_duration_minutes').default(30),
+  auctionEndsAt: timestamp('auction_ends_at'),
+  auctionExtendedCount: integer('auction_extended_count').notNull().default(0),
+  lastExtensionAt: timestamp('last_extension_at'),
+  finalPrice: doublePrecision('final_price'),
+  pickupPin: text('pickup_pin'),
+  deliveryPin: text('delivery_pin'),
+  pickupVerifiedAt: timestamp('pickup_verified_at'),
+  pickupVerifiedLat: doublePrecision('pickup_verified_lat'),
+  pickupVerifiedLng: doublePrecision('pickup_verified_lng'),
+  deliveredLat: doublePrecision('delivered_lat'),
+  deliveredLng: doublePrecision('delivered_lng'),
+  deliveryDistanceMeters: doublePrecision('delivery_distance_meters'),
+  deliveryProximityWarning: integer('delivery_proximity_warning').notNull().default(0),
+  podPhotoUrl: text('pod_photo_url'),
   recipientName: text('recipient_name'),
   recipientPhone: text('recipient_phone'),
   recipientRole: text('recipient_role'),
@@ -166,8 +187,8 @@ export const vehicles = pgTable('vehicles', {
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull(),
   vehicleCode: text('vehicle_id'),
-  plate: text('plate_number').notNull(),
-  brandModel: text('model'),
+  plate: text('plate').notNull(),
+  brandModel: text('brand_model'),
   vehicleType: text('vehicle_type'),
   assignedDriverId: uuid('assigned_driver_id'),
   status: text('status').notNull().default('boşta'), // 'boşta' | 'seferde'
@@ -204,7 +225,7 @@ export const drivers = pgTable('drivers', {
 });
 
 export const assignments = pgTable('assignments', {
-  id: uuid('assignment_id').defaultRandom().primaryKey(),
+  id: uuid('id').defaultRandom().primaryKey(),
   assignmentCode: text('assignment_code'),
   tripCode: text('trip_code'),
   requestCode: text('request_code'),
@@ -303,6 +324,32 @@ export const adminLedger = pgTable('admin_ledger', {
   amount: doublePrecision('amount').notNull(),
   description: text('description'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const settlements = pgTable('settlements', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  settlementCode: text('settlement_code').notNull().unique(),
+  requestId: uuid('request_id')
+    .references(() => loadRequests.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  requestCode: text('request_code'),
+  customerId: integer('customer_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  carrierId: integer('carrier_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  finalPrice: doublePrecision('final_price').notNull(),
+  commissionRate: doublePrecision('commission_rate').notNull().default(0.05),
+  commissionAmount: doublePrecision('commission_amount').notNull(),
+  netPayoutAmount: doublePrecision('net_payout_amount').notNull(),
+  status: text('status').notNull().default('pending_payout'), // 'pending_payout' | 'paid' | 'disputed'
+  deliveredAt: timestamp('delivered_at').defaultNow().notNull(),
+  paidAt: timestamp('paid_at'),
+  notes: text('notes'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
 export const roleAuditLog = pgTable('role_audit_log', {

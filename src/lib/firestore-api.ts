@@ -95,6 +95,189 @@ function omitUndefined<T extends Record<string, unknown>>(obj: T): Record<string
   return out;
 }
 
+function generateSixDigitPinBrowser(): string {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return String(100000 + (buf[0] % 900000));
+}
+
+function generateDistinctPinPairBrowser(): { pickupPin: string; deliveryPin: string } {
+  const pickupPin = generateSixDigitPinBrowser();
+  let deliveryPin = generateSixDigitPinBrowser();
+  while (deliveryPin === pickupPin) {
+    deliveryPin = generateSixDigitPinBrowser();
+  }
+  return { pickupPin, deliveryPin };
+}
+
+async function hashVerificationPin(
+  requestId: string,
+  stage: 'PICKUP' | 'DELIVERY',
+  pin: string
+): Promise<string> {
+  const data = new TextEncoder().encode(`YUKDEPOSU:${requestId}:${stage}:${pin}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function extractSixDigitPinFromInput(
+  rawInput: unknown,
+  expectedStage: 'PICKUP' | 'DELIVERY',
+  expectedRequestId: string
+): string | null {
+  if (typeof rawInput !== 'string') return null;
+  const trimmed = rawInput.trim();
+  if (/^\d{6}$/.test(trimmed)) return trimmed;
+  const qrMatch = trimmed.match(/^YUKDEPOSU:(PICKUP|DELIVERY):([^:]+):(\d{6})$/i);
+  if (qrMatch) {
+    const [, stage, loadId, pin] = qrMatch;
+    if (stage.toUpperCase() !== expectedStage) return null;
+    if (loadId !== expectedRequestId) return null;
+    return pin;
+  }
+  return null;
+}
+
+function haversineDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+function getMinimumDecrementStep(lowestPrice: number): number {
+  return Math.max(50, Math.ceil(lowestPrice * 0.02));
+}
+
+function getMinimumNextAllowedBid(lowestPrice: number): number {
+  return Math.max(1, lowestPrice - getMinimumDecrementStep(lowestPrice));
+}
+
+function normalizeVehicleTypeKey(v?: string | null): string {
+  return String(v ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/ı/g, 'i')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/[^a-z0-9]+/g, '_');
+}
+
+function vehicleMatchesLoadCriteria(
+  vehicle: DocumentData,
+  load: DocumentData
+): boolean {
+  const reqType = normalizeVehicleTypeKey(load.vehicleType as string | undefined);
+  const vehType = normalizeVehicleTypeKey(
+    (vehicle.vehicle_type as string | undefined) ?? (vehicle.vehicleType as string | undefined)
+  );
+  if (reqType && reqType !== 'hepsi' && vehType && vehType !== reqType) {
+    const typeAliases: Record<string, string[]> = {
+      kamyonet: ['kamyonet', 'pickup', 'panelvan', 'kapali_van'],
+      panelvan: ['panelvan', 'kapali_van', 'minibus', 'kamyonet'],
+      kapali_van: ['kapali_van', 'panelvan', 'kamyonet'],
+      kamyon_kucuk: ['kamyon_kucuk', 'kamyon_orta', 'kamyon_buyuk', 'kamyon'],
+      kamyon_orta: ['kamyon_orta', 'kamyon_buyuk', 'kamyon'],
+      kamyon_buyuk: ['kamyon_buyuk', 'tir', 'kamyon'],
+      tir: ['tir'],
+    };
+    const allowed = typeAliases[reqType] ?? [reqType];
+    if (!allowed.includes(vehType)) return false;
+  }
+
+  const reqWeight = typeof load.weightKg === 'number' ? load.weightKg : 0;
+  const capKg = typeof vehicle.loadCapacityKg === 'number' ? vehicle.loadCapacityKg : 0;
+  if (reqWeight > 0 && capKg > 0 && capKg < reqWeight) return false;
+
+  const reqL = typeof load.lengthCm === 'number' ? load.lengthCm : 0;
+  const reqW = typeof load.widthCm === 'number' ? load.widthCm : 0;
+  const reqH = typeof load.heightCm === 'number' ? load.heightCm : 0;
+  const vehL = typeof vehicle.loadLengthCm === 'number' ? vehicle.loadLengthCm : 0;
+  const vehW = typeof vehicle.loadWidthCm === 'number' ? vehicle.loadWidthCm : 0;
+  const vehH = typeof vehicle.loadHeightCm === 'number' ? vehicle.loadHeightCm : 0;
+  if (reqL > 0 && vehL > 0 && vehL < reqL) return false;
+  if (reqW > 0 && vehW > 0 && vehW < reqW) return false;
+  if (reqH > 0 && vehH > 0 && vehH < reqH) return false;
+
+  return true;
+}
+
+async function checkFirestoreCarrierEligibility(
+  db: ReturnType<typeof getFirestoreDb>,
+  uid: string,
+  profile: DocumentData | null,
+  isAdmin: boolean,
+  load: DocumentData
+): Promise<{
+  eligible: boolean;
+  documentsApproved: boolean;
+  vehicleEligible: boolean;
+  missingDocuments: string[];
+  reason: string | null;
+}> {
+  if (isAdmin) {
+    return {
+      eligible: true,
+      documentsApproved: true,
+      vehicleEligible: true,
+      missingDocuments: [],
+      reason: null,
+    };
+  }
+
+  const srcOk = Boolean(profile?.srcApproved || profile?.documentsVerified);
+  const psikoOk = Boolean(profile?.psikoteknikApproved || profile?.documentsVerified);
+  const ruhsatOk = Boolean(profile?.ruhsatK1K2Approved || profile?.documentsVerified);
+  const missingDocuments: string[] = [];
+  if (!srcOk) missingDocuments.push('SRC Belgesi');
+  if (!psikoOk) missingDocuments.push('Psikoteknik Belgesi');
+  if (!ruhsatOk) missingDocuments.push('Ruhsat / K1-K2 Yetki Belgesi');
+  const documentsApproved = missingDocuments.length === 0;
+
+  let vehicleEligible = false;
+  try {
+    const vehSnap = await getDocs(
+      query(collection(db, 'vehicles'), where('carrierId', '==', uid), limit(30))
+    );
+    if (vehSnap.empty) {
+      vehicleEligible = false;
+    } else {
+      vehicleEligible = vehSnap.docs.some((d) => vehicleMatchesLoadCriteria(d.data(), load));
+    }
+  } catch {
+    vehicleEligible = false;
+  }
+
+  let reason: string | null = null;
+  if (!documentsApproved) {
+    reason = `Teklif verebilmek için şu evrakların Admin tarafından onaylanması gerekir: ${missingDocuments.join(', ')}.`;
+  } else if (!vehicleEligible) {
+    reason = `Kayıtlı araçlarınız bu yükün araç tipi (${String(load.vehicleType ?? '-')}) veya tonaj/hacim (${Number(load.weightKg ?? 0)} kg) kriterine uymuyor.`;
+  }
+
+  return {
+    eligible: documentsApproved && vehicleEligible,
+    documentsApproved,
+    vehicleEligible,
+    missingDocuments,
+    reason,
+  };
+}
+
 function isPrimaryAdminEmail(email?: string | null, emailVerified?: boolean | null): boolean {
   return Boolean(
     email &&
@@ -1093,7 +1276,7 @@ export async function firestoreApiFetch<T>(
         if (scope === 'active' && l.status !== 'assigned' && l.status !== 'in_transit') {
           return false;
         }
-        if (scope === 'completed' && l.status !== 'completed') return false;
+        if (scope === 'completed' && l.status !== 'completed' && l.status !== 'delivered') return false;
         if (vehicleTypeFilter && l.vehicleType !== vehicleTypeFilter) return false;
         if (q) {
           const reqCode = resolveEntityCode(l.requestCode, 'TLP', l.id);
@@ -1109,7 +1292,11 @@ export async function firestoreApiFetch<T>(
           .map((o) => Number(o.price))
           .filter((n) => Number.isFinite(n) && n > 0);
         const statusStr = String(l.status ?? 'open');
-        const hasTrip = statusStr === 'assigned' || statusStr === 'in_transit' || statusStr === 'completed';
+        const hasTrip =
+          statusStr === 'assigned' ||
+          statusStr === 'in_transit' ||
+          statusStr === 'delivered' ||
+          statusStr === 'completed';
         return {
           id: l.id,
           requestCode: resolveEntityCode(l.requestCode, 'TLP', l.id),
@@ -1124,12 +1311,21 @@ export async function firestoreApiFetch<T>(
           vehicleType: String(l.vehicleType ?? 'minibus'),
           pickupAddress: String(l.pickupAddress ?? ''),
           deliveryAddress: String(l.deliveryAddress ?? ''),
+          pickupLat: typeof l.pickupLat === 'number' ? l.pickupLat : null,
+          pickupLng: typeof l.pickupLng === 'number' ? l.pickupLng : null,
           deliveryLat: typeof l.deliveryLat === 'number' ? l.deliveryLat : null,
           deliveryLng: typeof l.deliveryLng === 'number' ? l.deliveryLng : null,
           weightKg: typeof l.weightKg === 'number' ? l.weightKg : null,
           lengthCm: typeof l.lengthCm === 'number' ? l.lengthCm : null,
           widthCm: typeof l.widthCm === 'number' ? l.widthCm : null,
           heightCm: typeof l.heightCm === 'number' ? l.heightCm : null,
+          auctionDurationMinutes:
+            typeof l.auctionDurationMinutes === 'number' ? l.auctionDurationMinutes : null,
+          auctionEndsAt: typeof l.auctionEndsAt === 'string' ? l.auctionEndsAt : null,
+          auctionExtendedCount:
+            typeof l.auctionExtendedCount === 'number' ? l.auctionExtendedCount : 0,
+          lastExtensionAt: typeof l.lastExtensionAt === 'string' ? l.lastExtensionAt : null,
+          finalPrice: typeof l.finalPrice === 'number' ? l.finalPrice : null,
           status: statusStr,
           customerName: String(l.customerName ?? 'Müşteri'),
           carrierName: (l.assignedCarrierName as string | null) ?? null,
@@ -1167,6 +1363,17 @@ export async function firestoreApiFetch<T>(
       cleanString(user.displayName, 120) ||
       'Müşteri';
 
+    const rawPickupLat = body.pickupLat !== undefined && body.pickupLat !== null ? Number(body.pickupLat) : undefined;
+    const rawPickupLng = body.pickupLng !== undefined && body.pickupLng !== null ? Number(body.pickupLng) : undefined;
+    const pickupLat =
+      rawPickupLat !== undefined && Number.isFinite(rawPickupLat) && rawPickupLat >= -90 && rawPickupLat <= 90
+        ? rawPickupLat
+        : undefined;
+    const pickupLng =
+      rawPickupLng !== undefined && Number.isFinite(rawPickupLng) && rawPickupLng >= -180 && rawPickupLng <= 180
+        ? rawPickupLng
+        : undefined;
+
     const rawDeliveryLat = body.deliveryLat !== undefined && body.deliveryLat !== null ? Number(body.deliveryLat) : undefined;
     const rawDeliveryLng = body.deliveryLng !== undefined && body.deliveryLng !== null ? Number(body.deliveryLng) : undefined;
     const deliveryLat =
@@ -1177,6 +1384,13 @@ export async function firestoreApiFetch<T>(
       rawDeliveryLng !== undefined && Number.isFinite(rawDeliveryLng) && rawDeliveryLng >= -180 && rawDeliveryLng <= 180
         ? rawDeliveryLng
         : undefined;
+
+    const rawDuration = Number(body.auctionDurationMinutes);
+    const auctionDurationMinutes =
+      Number.isFinite(rawDuration) && rawDuration >= 5 && rawDuration <= 10080
+        ? Math.round(rawDuration)
+        : 30;
+    const auctionEndsAt = new Date(Date.now() + auctionDurationMinutes * 60 * 1000).toISOString();
 
     const toOptionalPositive = (v: unknown): number | undefined => {
       if (v === undefined || v === null || v === '') return undefined;
@@ -1204,8 +1418,13 @@ export async function firestoreApiFetch<T>(
           vehicleType,
           pickupAddress,
           deliveryAddress,
+          pickupLat,
+          pickupLng,
           deliveryLat,
           deliveryLng,
+          auctionDurationMinutes,
+          auctionEndsAt,
+          auctionExtendedCount: 0,
           status: 'open',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -1679,6 +1898,82 @@ export async function firestoreApiFetch<T>(
     );
 
     const prices = loadOffers.filter((o) => o.status !== 'withdrawn').map((o) => o.price);
+    const lowestOffer =
+      activeBidRanks.length > 0
+        ? activeBidRanks[0].amount
+        : prices.length > 0
+        ? Math.min(...prices)
+        : null;
+    const minDecrementStep = lowestOffer !== null ? getMinimumDecrementStep(lowestOffer) : null;
+    const minNextAllowedBid = lowestOffer !== null ? getMinimumNextAllowedBid(lowestOffer) : null;
+
+    // Fetch customer/admin-only plaintext PINs from strictly guarded subcollection
+    let visiblePickupPin: string | null = null;
+    let visibleDeliveryPin: string | null = null;
+    const isCustomerOrAdminViewer = isAdmin || String(l.customerId ?? '') === uid;
+    if (isCustomerOrAdminViewer && statusStr !== 'open' && statusStr !== 'cancelled') {
+      try {
+        const pinSnap = await getDoc(doc(db, 'load_requests', requestId, 'verification_pins', 'codes'));
+        if (pinSnap.exists()) {
+          const pd = pinSnap.data();
+          if (statusStr === 'assigned' || statusStr === 'in_transit' || statusStr === 'delivered' || statusStr === 'completed') {
+            visiblePickupPin = typeof pd.pickupPin === 'string' ? pd.pickupPin : null;
+          }
+          if (statusStr === 'in_transit' || statusStr === 'delivered' || statusStr === 'completed') {
+            visibleDeliveryPin = typeof pd.deliveryPin === 'string' ? pd.deliveryPin : null;
+          }
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    // Fetch settlement summary when delivered/completed
+    let settlementSummary: {
+      id: string;
+      settlementCode: string;
+      finalPrice: number;
+      commissionRate: number;
+      commissionAmount: number;
+      netPayoutAmount: number;
+      status: string;
+      deliveredAt: string | null;
+      paidAt: string | null;
+    } | null = null;
+    if (isParticipant && (statusStr === 'delivered' || statusStr === 'completed')) {
+      try {
+        const sSnap = await getDoc(doc(db, 'settlements', requestId));
+        if (sSnap.exists()) {
+          const sd = sSnap.data();
+          settlementSummary = {
+            id: sSnap.id,
+            settlementCode: String(sd.settlementCode ?? resolveEntityCode(null, 'STL', requestId)),
+            finalPrice: Number(sd.finalPrice ?? 0),
+            commissionRate: Number(sd.commissionRate ?? 0.05),
+            commissionAmount: Number(sd.commissionAmount ?? 0),
+            netPayoutAmount: Number(sd.netPayoutAmount ?? 0),
+            status: String(sd.status ?? 'pending_payout'),
+            deliveredAt: toIsoOrNull(sd.deliveredAt),
+            paidAt: toIsoOrNull(sd.paidAt),
+          };
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    // Check carrier eligibility for bidding on open loads
+    let carrierEligibility: {
+      eligible: boolean;
+      documentsApproved: boolean;
+      vehicleEligible: boolean;
+      missingDocuments: string[];
+      reason: string | null;
+    } | null = null;
+    if (statusStr === 'open' && !isCustomerRole(profile?.role as string | undefined) && String(l.customerId ?? '') !== uid) {
+      carrierEligibility = await checkFirestoreCarrierEligibility(db, uid, profile, isAdmin, l);
+    }
+
     return {
       load: {
         id: loadSnap.id,
@@ -1686,6 +1981,7 @@ export async function firestoreApiFetch<T>(
         tripCode: resolvedTripCode,
         customerId: String(l.customerId ?? ''),
         assignedCarrierId: l.assignedCarrierId ? String(l.assignedCarrierId) : null,
+        assignedDriverUserId: l.assignedDriverUserId ? String(l.assignedDriverUserId) : null,
         acceptedBidId: (l.acceptedBidId as string | null) ?? null,
         title: String(l.title ?? ''),
         cargoType: (l.cargoType as string | null) ?? null,
@@ -1694,12 +1990,34 @@ export async function firestoreApiFetch<T>(
         vehicleType: String(l.vehicleType ?? 'minibus'),
         pickupAddress: String(l.pickupAddress ?? ''),
         deliveryAddress: String(l.deliveryAddress ?? ''),
+        pickupLat: typeof l.pickupLat === 'number' ? l.pickupLat : null,
+        pickupLng: typeof l.pickupLng === 'number' ? l.pickupLng : null,
         deliveryLat: typeof l.deliveryLat === 'number' ? l.deliveryLat : null,
         deliveryLng: typeof l.deliveryLng === 'number' ? l.deliveryLng : null,
         weightKg: typeof l.weightKg === 'number' ? l.weightKg : null,
         lengthCm: typeof l.lengthCm === 'number' ? l.lengthCm : null,
         widthCm: typeof l.widthCm === 'number' ? l.widthCm : null,
         heightCm: typeof l.heightCm === 'number' ? l.heightCm : null,
+        auctionDurationMinutes:
+          typeof l.auctionDurationMinutes === 'number' ? l.auctionDurationMinutes : null,
+        auctionEndsAt: typeof l.auctionEndsAt === 'string' ? l.auctionEndsAt : null,
+        auctionExtendedCount:
+          typeof l.auctionExtendedCount === 'number' ? l.auctionExtendedCount : 0,
+        lastExtensionAt: typeof l.lastExtensionAt === 'string' ? l.lastExtensionAt : null,
+        finalPrice: typeof l.finalPrice === 'number' ? l.finalPrice : null,
+        pickupPin: visiblePickupPin,
+        deliveryPin: visibleDeliveryPin,
+        pickupVerifiedAt: toIsoOrNull(l.pickupVerifiedAt),
+        deliveredAt: toIsoOrNull(l.deliveredAt),
+        deliveredLat: typeof l.deliveredLat === 'number' ? l.deliveredLat : null,
+        deliveredLng: typeof l.deliveredLng === 'number' ? l.deliveredLng : null,
+        deliveryDistanceMeters:
+          typeof l.deliveryDistanceMeters === 'number' ? l.deliveryDistanceMeters : null,
+        deliveryProximityWarning:
+          typeof l.deliveryProximityWarning === 'boolean' ? l.deliveryProximityWarning : null,
+        podPhotoUrl: typeof l.podPhotoUrl === 'string' ? l.podPhotoUrl : null,
+        recipientName: (l.recipientName as string | null) ?? null,
+        recipientPhone: (l.recipientPhone as string | null) ?? null,
         status: statusStr,
         customerName: String(l.customerName ?? 'Müşteri'),
         carrierName: (l.assignedCarrierName as string | null) ?? null,
@@ -1708,16 +2026,15 @@ export async function firestoreApiFetch<T>(
           : null,
         carrierPhone: null,
         offerCount: activeBidRanks.length > 0 ? activeBidRanks.length : loadOffers.length,
-        lowestOffer:
-          activeBidRanks.length > 0
-            ? activeBidRanks[0].amount
-            : prices.length > 0
-            ? Math.min(...prices)
-            : null,
+        lowestOffer,
         createdAt: toIso(l.createdAt),
       },
       offers: loadOffers,
       myStanding,
+      minDecrementStep,
+      minNextAllowedBid,
+      carrierEligibility,
+      settlement: settlementSummary,
       messages,
       liveLocation: loc
         ? {
@@ -1773,6 +2090,42 @@ export async function firestoreApiFetch<T>(
       throw new Error('Bu ihale taşımaya döndüğü için teklife kapalıdır.');
     }
 
+    // 1. Auction Countdown Lock Check
+    const nowMs = Date.now();
+    const auctionEndsAtIso = typeof load.auctionEndsAt === 'string' ? load.auctionEndsAt : null;
+    const auctionEndMs = auctionEndsAtIso ? new Date(auctionEndsAtIso).getTime() : null;
+    if (auctionEndMs !== null && Number.isFinite(auctionEndMs) && nowMs >= auctionEndMs) {
+      throw new Error('İhale süresi dolduğu için yeni teklif girişi kilitlenmiştir.');
+    }
+
+    // 2. Carrier Document (SRC, Psikoteknik, Ruhsat/K1-K2) & Vehicle Eligibility Filter
+    const eligibility = await checkFirestoreCarrierEligibility(db, uid, profile, isAdmin, load);
+    if (!eligibility.eligible) {
+      throw new Error(
+        eligibility.reason ||
+          'Evrak onayınız (SRC, Psikoteknik, Ruhsat/K1-K2) veya araç tipiniz bu ihale için uygun değil.'
+      );
+    }
+
+    // 3. Minimum Decrement Step (%2 or ₺50 lower than current lowest active bid)
+    const rankSnap = await getDocs(
+      query(collection(db, 'load_requests', requestId, 'bid_ranks'), where('requestId', '==', requestId), limit(100))
+    ).catch(() => null);
+    const activeRankAmounts = (rankSnap?.docs ?? [])
+      .map((d) => d.data())
+      .filter((r) => r.status === 'pending' && Number(r.amount) > 0)
+      .map((r) => Number(r.amount));
+    const currentLowest = activeRankAmounts.length > 0 ? Math.min(...activeRankAmounts) : null;
+    if (currentLowest !== null) {
+      const minStep = getMinimumDecrementStep(currentLowest);
+      const maxAllowed = getMinimumNextAllowedBid(currentLowest);
+      if (price > maxAllowed) {
+        throw new Error(
+          `Yeni teklif mevcut en düşük tekliften (₺${currentLowest.toLocaleString('tr-TR')}) en az %2 veya ₺50 (en az ₺${minStep.toLocaleString('tr-TR')}) daha düşük olmalıdır. En yüksek geçerli teklif: ₺${maxAllowed.toLocaleString('tr-TR')}.`
+        );
+      }
+    }
+
     const carrierName =
       cleanString(profile?.fullName, 120) ||
       cleanString(user.displayName, 120) ||
@@ -1786,13 +2139,13 @@ export async function firestoreApiFetch<T>(
     let vehicleBrandModel = cleanString(body.vehicleBrandModel, 100);
     if (!vehicleId) {
       const myVehicles = await getDocs(
-        query(collection(db, 'vehicles'), where('carrierId', '==', uid), limit(2))
+        query(collection(db, 'vehicles'), where('carrierId', '==', uid), limit(10))
       );
-      if (myVehicles.size === 1) {
-        const v = myVehicles.docs[0];
-        vehicleId = v.id;
-        vehiclePlate = cleanString(v.data().plate, 30);
-        vehicleBrandModel = cleanString(v.data().brandModel, 100);
+      const matched = myVehicles.docs.find((v) => vehicleMatchesLoadCriteria(v.data(), load)) ?? myVehicles.docs[0];
+      if (matched) {
+        vehicleId = matched.id;
+        vehiclePlate = cleanString(matched.data().plate, 30);
+        vehicleBrandModel = cleanString(matched.data().brandModel, 100);
       }
     }
 
@@ -1875,16 +2228,49 @@ export async function firestoreApiFetch<T>(
       });
     }
 
+    // 4. Anti-Sniping (+60s auto-extension if < 60s left on new lowest bid)
+    let auctionExtended = false;
+    let newAuctionEndsAt: string | null = auctionEndsAtIso;
+    const isNewLowest = currentLowest === null || price < currentLowest;
+    if (
+      isNewLowest &&
+      auctionEndMs !== null &&
+      Number.isFinite(auctionEndMs) &&
+      auctionEndMs - nowMs > 0 &&
+      auctionEndMs - nowMs < 60 * 1000
+    ) {
+      auctionExtended = true;
+      newAuctionEndsAt = new Date(auctionEndMs + 60 * 1000).toISOString();
+      const prevExtCount = typeof load.auctionExtendedCount === 'number' ? load.auctionExtendedCount : 0;
+      batch.update(doc(db, 'load_requests', requestId), {
+        auctionEndsAt: newAuctionEndsAt,
+        auctionExtendedCount: prevExtCount + 1,
+        lastExtensionAt: new Date(nowMs).toISOString(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
     try {
       await batch.commit();
       await pushNotification(
         String(load.customerId),
         uid,
-        pendingDoc ? 'Teklif Güncellendi' : 'Yeni Teklif Geldi',
-        `${carrierName} · ${price.toLocaleString('tr-TR')} TL (${load.title})`,
+        auctionExtended
+          ? 'Son Dakika Teklifi — Süre +1 Dakika Uzatıldı'
+          : pendingDoc
+          ? 'Teklif Güncellendi'
+          : 'Yeni Teklif Geldi',
+        `${carrierName} · ${price.toLocaleString('tr-TR')} TL (${load.title})${
+          auctionExtended ? ' · Yeni teklif geldi, süre 1 dakika uzatıldı.' : ''
+        }`,
         '/gelen-teklifler'
       );
-      return { id: offerId } as unknown as T;
+      return {
+        id: offerId,
+        auctionExtended,
+        newAuctionEndsAt,
+        extensionMessage: auctionExtended ? 'Yeni teklif geldi, süre 1 dakika uzatıldı' : null,
+      } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `offers/${offerId}`, auth);
     }
@@ -2113,6 +2499,362 @@ export async function firestoreApiFetch<T>(
     }
   }
 
+  // POST /api/loads/:id/verify-pickup (Stage 1: QR/6-digit Pickup PIN -> in_transit)
+  const verifyPickupMatch = pathname.match(/^\/api\/loads\/([^/]+)\/verify-pickup$/);
+  if (verifyPickupMatch && method === 'POST') {
+    const { auth, db, user } = await requireSignedIn();
+    const requestId = decodeURIComponent(verifyPickupMatch[1]);
+    const uid = user.uid;
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+
+    const loadRef = doc(db, 'load_requests', requestId);
+    const loadSnap = await getDoc(loadRef);
+    if (!loadSnap.exists()) throw new Error('İlan bulunamadı.');
+    const load = loadSnap.data();
+
+    const cleanPhoneNorm = normalizePhoneE164(user.phoneNumber ?? (profile?.phone as string | null) ?? null);
+    const isAssignedOperator =
+      isAdmin ||
+      String(load.assignedCarrierId ?? '') === uid ||
+      String(load.assignedDriverUserId ?? '') === uid ||
+      Boolean(user.email && String(load.assignedDriverEmail ?? '').toLowerCase() === user.email.toLowerCase()) ||
+      Boolean(cleanPhoneNorm && String(load.assignedDriverPhoneNormalized ?? '') === cleanPhoneNorm);
+    if (!isAssignedOperator) {
+      throw new Error('Yükleme doğrulamasını yalnızca atanan sürücü/taşıyıcı yapabilir.');
+    }
+    if (load.status !== 'assigned') {
+      throw new Error('Yükleme doğrulaması yalnızca atanmış (assigned) seferlerde yapılabilir.');
+    }
+
+    const pin = extractSixDigitPinFromInput(body.pin ?? body.qrPayload, 'PICKUP', requestId);
+    if (!pin) {
+      throw new Error('Geçersiz Yükleme Kodu veya QR formatı. 6 haneli PIN girin.');
+    }
+    const storedHash = typeof load.pickupPinHash === 'string' ? load.pickupPinHash : '';
+    if (!storedHash) {
+      throw new Error('Bu sefer için Yükleme Kodu tanımlı değil.');
+    }
+    const enteredHash = await hashVerificationPin(requestId, 'PICKUP', pin);
+    if (enteredHash !== storedHash) {
+      throw new Error('Hatalı Yükleme Kodu (Pickup PIN). Lütfen göndericideki 6 haneli kodu kontrol edin.');
+    }
+
+    const lat = typeof body.lat === 'number' && Number.isFinite(body.lat) ? body.lat : undefined;
+    const lng = typeof body.lng === 'number' && Number.isFinite(body.lng) ? body.lng : undefined;
+
+    const batch = writeBatch(db);
+    batch.update(
+      loadRef,
+      omitUndefined({
+        status: 'in_transit',
+        pickupVerifiedAt: serverTimestamp(),
+        pickupVerifiedLat: lat,
+        pickupVerifiedLng: lng,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    try {
+      const assignSnap = await getDoc(doc(db, 'assignments', requestId));
+      if (assignSnap.exists()) {
+        batch.update(doc(db, 'assignments', requestId), {
+          status: 'aktif',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      const tripSnap = await getDoc(doc(db, 'trips', requestId));
+      if (tripSnap.exists()) {
+        batch.update(doc(db, 'trips', requestId), {
+          status: 'aktif',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // ignore
+    }
+
+    try {
+      await batch.commit();
+      await pushNotification(
+        String(load.customerId),
+        uid,
+        'Yükleme Doğrulandı — Araç Yola Çıktı',
+        `${load.title} yükleme kodu doğrulandı. Teslimat Kodu (Delivery PIN) artık ekranınızda aktif.`,
+        '/talepler'
+      );
+      return { ok: true, status: 'in_transit' } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `load_requests/${requestId}`, auth);
+    }
+  }
+
+  // POST /api/loads/:id/verify-delivery (Stage 2: QR/6-digit Delivery PIN + 500m GPS + POD Photo + 5% Settlement)
+  const verifyDeliveryMatch = pathname.match(/^\/api\/loads\/([^/]+)\/verify-delivery$/);
+  if (verifyDeliveryMatch && method === 'POST') {
+    const { auth, db, user } = await requireSignedIn();
+    const requestId = decodeURIComponent(verifyDeliveryMatch[1]);
+    const uid = user.uid;
+    const [isAdmin, profile] = await Promise.all([checkIsAdmin(uid), getCurrentProfile(uid)]);
+
+    const loadRef = doc(db, 'load_requests', requestId);
+    const loadSnap = await getDoc(loadRef);
+    if (!loadSnap.exists()) throw new Error('İlan bulunamadı.');
+    const load = loadSnap.data();
+
+    const cleanPhoneNorm = normalizePhoneE164(user.phoneNumber ?? (profile?.phone as string | null) ?? null);
+    const isAssignedOperator =
+      isAdmin ||
+      String(load.assignedCarrierId ?? '') === uid ||
+      String(load.assignedDriverUserId ?? '') === uid ||
+      Boolean(user.email && String(load.assignedDriverEmail ?? '').toLowerCase() === user.email.toLowerCase()) ||
+      Boolean(cleanPhoneNorm && String(load.assignedDriverPhoneNormalized ?? '') === cleanPhoneNorm);
+    if (!isAssignedOperator) {
+      throw new Error('Teslimat doğrulamasını yalnızca atanan sürücü/taşıyıcı yapabilir.');
+    }
+    if (load.status !== 'in_transit') {
+      throw new Error('Teslimat doğrulaması için önce 1. Aşama Yükleme doğrulamasının yapılmış olması gerekir.');
+    }
+
+    const pin = extractSixDigitPinFromInput(body.pin ?? body.qrPayload, 'DELIVERY', requestId);
+    if (!pin) {
+      throw new Error('Geçersiz Teslimat Kodu veya QR formatı. 6 haneli PIN girin.');
+    }
+    const storedHash = typeof load.deliveryPinHash === 'string' ? load.deliveryPinHash : '';
+    if (!storedHash) {
+      throw new Error('Bu sefer için Teslimat Kodu tanımlı değil.');
+    }
+    const enteredHash = await hashVerificationPin(requestId, 'DELIVERY', pin);
+    if (enteredHash !== storedHash) {
+      throw new Error('Hatalı Teslimat Kodu (Delivery PIN). Lütfen alıcıdaki 6 haneli kodu kontrol edin.');
+    }
+
+    // Validate optional POD photo (JPEG/PNG/WebP data URL, <= 750KB)
+    let podPhotoUrl: string | undefined;
+    if (typeof body.podPhotoUrl === 'string' && body.podPhotoUrl.trim()) {
+      const candidate = body.podPhotoUrl.trim();
+      if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(candidate)) {
+        throw new Error('Teslimat fotoğrafı yalnızca JPEG, PNG veya WebP formatında olmalıdır.');
+      }
+      if (candidate.length > 750_000) {
+        throw new Error('Teslimat fotoğrafı boyutu çok büyük. Lütfen daha küçük bir fotoğraf seçin.');
+      }
+      podPhotoUrl = candidate;
+    }
+
+    // 500m GPS Proximity Check
+    const lat = typeof body.lat === 'number' && Number.isFinite(body.lat) ? body.lat : undefined;
+    const lng = typeof body.lng === 'number' && Number.isFinite(body.lng) ? body.lng : undefined;
+    let distanceMeters: number | undefined;
+    let proximityWarning = false;
+    if (
+      lat !== undefined &&
+      lng !== undefined &&
+      typeof load.deliveryLat === 'number' &&
+      typeof load.deliveryLng === 'number'
+    ) {
+      distanceMeters = haversineDistanceMeters(lat, lng, load.deliveryLat, load.deliveryLng);
+      proximityWarning = distanceMeters > 500;
+    }
+
+    // Determine final agreed price for 5% platform commission / 95% carrier net payout
+    let finalPrice = typeof load.finalPrice === 'number' && load.finalPrice > 0 ? load.finalPrice : 0;
+    if (!finalPrice) {
+      try {
+        const contractSnap = await getDoc(doc(db, 'contracts', requestId));
+        if (contractSnap.exists()) {
+          finalPrice = Number(contractSnap.data().price ?? 0);
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    if (!finalPrice || finalPrice <= 0) {
+      finalPrice = 1000;
+    }
+
+    const commissionRate = 0.05;
+    const commissionAmount = Math.round(finalPrice * commissionRate * 100) / 100;
+    const netPayoutAmount = Math.round((finalPrice - commissionAmount) * 100) / 100;
+    const requestCode = resolveEntityCode(load.requestCode, 'TLP', requestId);
+    const settlementCode = generateEntityCode('STL', requestId);
+    const carrierId = load.assignedCarrierId ? String(load.assignedCarrierId) : uid;
+
+    const batch = writeBatch(db);
+    batch.update(
+      loadRef,
+      omitUndefined({
+        status: 'delivered',
+        deliveredAt: serverTimestamp(),
+        deliveredLat: lat,
+        deliveredLng: lng,
+        deliveryDistanceMeters: distanceMeters,
+        deliveryProximityWarning: proximityWarning,
+        podPhotoUrl,
+        recipientName: cleanString(body.recipientName, 120),
+        recipientPhone: cleanString(body.recipientPhone, 40),
+        recipientRole: cleanString(body.recipientRole, 80),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    // Atomic settlement + invoice + 5% commission ledger creation
+    const settlementRef = doc(db, 'settlements', requestId);
+    batch.set(
+      settlementRef,
+      omitUndefined({
+        settlementCode,
+        requestId,
+        requestCode,
+        customerId: String(load.customerId),
+        carrierId,
+        finalPrice,
+        commissionRate,
+        commissionAmount,
+        netPayoutAmount,
+        status: 'pending_payout',
+        deliveredAt: serverTimestamp(),
+        notes: `Teslimat PIN ile doğrulandı${
+          distanceMeters !== undefined ? ` (${distanceMeters} m)` : ''
+        }`.slice(0, 500),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    const invoiceRef = doc(collection(db, 'invoices'));
+    batch.set(
+      invoiceRef,
+      omitUndefined({
+        requestId,
+        carrierId,
+        customerId: String(load.customerId),
+        amount: finalPrice,
+        source: 'auto',
+        notes: `Teslimat doğrulandı (${settlementCode}): ${String(load.title ?? requestId)}`.slice(0, 500),
+        issuedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+      })
+    );
+    const ledgerRef = doc(collection(db, 'admin_ledger'));
+    batch.set(
+      ledgerRef,
+      omitUndefined({
+        invoiceId: invoiceRef.id,
+        requestId,
+        carrierId,
+        amount: Math.max(1, Math.round(commissionAmount)),
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    try {
+      const assignSnap = await getDoc(doc(db, 'assignments', requestId));
+      if (assignSnap.exists()) {
+        batch.update(doc(db, 'assignments', requestId), {
+          status: 'tamamlandı',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      const tripSnap = await getDoc(doc(db, 'trips', requestId));
+      if (tripSnap.exists()) {
+        batch.update(doc(db, 'trips', requestId), {
+          status: 'tamamlandı',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // ignore
+    }
+    if (load.assignedVehicleId && (load.assignedCarrierId === uid || isAdmin)) {
+      try {
+        const vehSnap = await getDoc(doc(db, 'vehicles', String(load.assignedVehicleId)));
+        if (vehSnap.exists()) {
+          batch.update(doc(db, 'vehicles', String(load.assignedVehicleId)), {
+            status: 'boşta',
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      await batch.commit();
+      await pushNotification(
+        String(load.customerId),
+        uid,
+        'Teslimat Tamamlandı & Mutabakat Oluşturuldu',
+        `${load.title} teslimat PIN kodu ile doğrulandı. Final tutar: ₺${finalPrice.toLocaleString('tr-TR')} (%5 komisyon, %95 hakediş).`,
+        '/talepler'
+      );
+      return {
+        ok: true,
+        status: 'delivered',
+        distanceMeters: distanceMeters ?? null,
+        proximityWarning,
+        settlement: {
+          id: requestId,
+          settlementCode,
+          finalPrice,
+          commissionRate,
+          commissionAmount,
+          netPayoutAmount,
+          status: 'pending_payout',
+        },
+      } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `load_requests/${requestId}`, auth);
+    }
+  }
+
+  // GET /api/settlements (User's own settlements or all for admin)
+  if (pathname === '/api/settlements' && method === 'GET') {
+    const { db, user } = await requireSignedIn();
+    const uid = user.uid;
+    const isAdmin = await checkIsAdmin(uid);
+    let docs: FirestoreRecord[] = [];
+    if (isAdmin) {
+      const snap = await getDocs(collection(db, 'settlements'));
+      docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    } else {
+      const [c1, c2] = await Promise.all([
+        getDocs(query(collection(db, 'settlements'), where('carrierId', '==', uid))).catch(() => null),
+        getDocs(query(collection(db, 'settlements'), where('customerId', '==', uid))).catch(() => null),
+      ]);
+      docs = dedupeById([
+        ...(c1?.docs.map((d) => ({ id: d.id, ...d.data() })) ?? []),
+        ...(c2?.docs.map((d) => ({ id: d.id, ...d.data() })) ?? []),
+      ]);
+    }
+    return docs
+      .map((s) => ({
+        id: s.id,
+        settlementCode: String(s.settlementCode ?? ''),
+        requestId: String(s.requestId ?? ''),
+        requestCode: (s.requestCode as string | null) ?? null,
+        customerId: String(s.customerId ?? ''),
+        carrierId: String(s.carrierId ?? ''),
+        finalPrice: Number(s.finalPrice ?? 0),
+        commissionRate: Number(s.commissionRate ?? 0.05),
+        commissionAmount: Number(s.commissionAmount ?? 0),
+        netPayoutAmount: Number(s.netPayoutAmount ?? 0),
+        status: String(s.status ?? 'pending_payout'),
+        deliveredAt: toIsoOrNull(s.deliveredAt),
+        paidAt: toIsoOrNull(s.paidAt),
+        notes: (s.notes as string | null) ?? null,
+        createdAt: toIso(s.createdAt),
+      }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)) as unknown as T;
+  }
+
   // ---- OFFERS ----
   if (pathname === '/api/offers/incoming' && method === 'GET') {
     const { user } = await requireSignedIn();
@@ -2329,6 +3071,48 @@ export async function firestoreApiFetch<T>(
 
     if (offer.carrierId === uid) {
       const requestId = String(offer.requestId);
+      const loadSnap = await getDoc(doc(db, 'load_requests', requestId));
+      if (!loadSnap.exists()) throw new Error('İlan bulunamadı.');
+      const load = loadSnap.data();
+      if (load.status !== 'open') {
+        throw new Error('Bu ihale kapalı olduğu için teklif güncellenemez.');
+      }
+
+      // 1. Auction countdown expiration lock
+      const nowMs = Date.now();
+      const auctionEndsAtIso = typeof load.auctionEndsAt === 'string' ? load.auctionEndsAt : null;
+      const auctionEndMs = auctionEndsAtIso ? new Date(auctionEndsAtIso).getTime() : null;
+      if (auctionEndMs !== null && Number.isFinite(auctionEndMs) && nowMs >= auctionEndMs) {
+        throw new Error('İhale süresi dolduğu için teklif yenileme kilitlenmiştir.');
+      }
+
+      // 2. Carrier eligibility filter
+      const eligibility = await checkFirestoreCarrierEligibility(db, uid, profile, isAdmin, load);
+      if (!eligibility.eligible) {
+        throw new Error(
+          eligibility.reason || 'Evrak onayınız veya araç kriterleriniz bu ihale için uygun değil.'
+        );
+      }
+
+      // 3. Minimum decrement (%2 or ₺50 below lowest active bid)
+      const rankListSnap = await getDocs(
+        query(collection(db, 'load_requests', requestId, 'bid_ranks'), where('requestId', '==', requestId), limit(100))
+      ).catch(() => null);
+      const activeRankAmounts = (rankListSnap?.docs ?? [])
+        .map((d) => d.data())
+        .filter((r) => r.status === 'pending' && Number(r.amount) > 0)
+        .map((r) => Number(r.amount));
+      const currentLowest = activeRankAmounts.length > 0 ? Math.min(...activeRankAmounts) : null;
+      if (currentLowest !== null) {
+        const minStep = getMinimumDecrementStep(currentLowest);
+        const maxAllowed = getMinimumNextAllowedBid(currentLowest);
+        if (counterPrice > maxAllowed) {
+          throw new Error(
+            `Yeni teklif mevcut en düşük tekliften (₺${currentLowest.toLocaleString('tr-TR')}) en az %2 veya ₺50 (en az ₺${minStep.toLocaleString('tr-TR')}) daha düşük olmalıdır. En yüksek geçerli teklif: ₺${maxAllowed.toLocaleString('tr-TR')}.`
+          );
+        }
+      }
+
       const cleanEst = cleanString(body.estimatedDelivery, 80);
       const cleanNote = cleanString(body.message, 1000);
       const batch = writeBatch(db);
@@ -2361,16 +3145,45 @@ export async function firestoreApiFetch<T>(
         });
       }
 
+      // 4. Anti-Sniping (+60s auto-extension if < 60s left on new lowest bid)
+      let auctionExtended = false;
+      let newAuctionEndsAt: string | null = auctionEndsAtIso;
+      const isNewLowest = currentLowest === null || counterPrice < currentLowest;
+      if (
+        isNewLowest &&
+        auctionEndMs !== null &&
+        Number.isFinite(auctionEndMs) &&
+        auctionEndMs - nowMs > 0 &&
+        auctionEndMs - nowMs < 60 * 1000
+      ) {
+        auctionExtended = true;
+        newAuctionEndsAt = new Date(auctionEndMs + 60 * 1000).toISOString();
+        const prevExtCount = typeof load.auctionExtendedCount === 'number' ? load.auctionExtendedCount : 0;
+        batch.update(doc(db, 'load_requests', requestId), {
+          auctionEndsAt: newAuctionEndsAt,
+          auctionExtendedCount: prevExtCount + 1,
+          lastExtensionAt: new Date(nowMs).toISOString(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       try {
         await batch.commit();
         await pushNotification(
           String(offer.customerId),
           uid,
-          'Teklif Yenilendi',
-          `${offer.carrierName} teklifini ${counterPrice.toLocaleString('tr-TR')} TL olarak güncelledi.`,
+          auctionExtended ? 'Son Dakika Teklifi — Süre +1 Dakika Uzatıldı' : 'Teklif Yenilendi',
+          `${offer.carrierName} teklifini ${counterPrice.toLocaleString('tr-TR')} TL olarak güncelledi.${
+            auctionExtended ? ' Yeni teklif geldi, süre 1 dakika uzatıldı.' : ''
+          }`,
           '/gelen-teklifler'
         );
-        return { ok: true } as unknown as T;
+        return {
+          ok: true,
+          auctionExtended,
+          newAuctionEndsAt,
+          extensionMessage: auctionExtended ? 'Yeni teklif geldi, süre 1 dakika uzatıldı' : null,
+        } as unknown as T;
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `offers/${offerId}`, auth);
       }
@@ -2506,14 +3319,25 @@ export async function firestoreApiFetch<T>(
       : undefined;
     const isIndependentWinner = isDriverRole(offer.bidderRole as string | undefined);
 
-    const loadUpdate: Record<string, unknown> = {
+    // Generate two distinct 6-digit verification PINs & store hashes on load_requests + plaintext ONLY in customer-guarded subcollection
+    const { pickupPin, deliveryPin } = generateDistinctPinPairBrowser();
+    const [pickupPinHash, deliveryPinHash] = await Promise.all([
+      hashVerificationPin(requestId, 'PICKUP', pickupPin),
+      hashVerificationPin(requestId, 'DELIVERY', deliveryPin),
+    ]);
+    const finalPrice = Number(offer.price ?? 0) > 0 ? Number(offer.price) : undefined;
+
+    const loadUpdate: Record<string, unknown> = omitUndefined({
       status: 'assigned',
       acceptedBidId: offerId,
+      finalPrice,
+      pickupPinHash,
+      deliveryPinHash,
       tripCode,
       assignedCarrierId: String(offer.carrierId),
       assignedCarrierName: String(offer.carrierName ?? 'Taşıyıcı'),
       updatedAt: serverTimestamp(),
-    };
+    });
     if (isIndependentWinner) {
       loadUpdate.assignedDriverUserId = String(offer.carrierId);
       loadUpdate.assignedDriverName = String(offer.carrierName ?? 'Sürücü');
@@ -2525,6 +3349,15 @@ export async function firestoreApiFetch<T>(
     if (offer.vehiclePlate) loadUpdate.assignedVehiclePlate = String(offer.vehiclePlate);
     if (offer.vehicleBrandModel) loadUpdate.assignedVehicleBrandModel = String(offer.vehicleBrandModel);
     batch.update(loadRef, loadUpdate);
+
+    batch.set(doc(db, 'load_requests', requestId, 'verification_pins', 'codes'), {
+      requestId,
+      customerId: String(load.customerId),
+      pickupPin,
+      deliveryPin,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
 
     // Create bridge assignment record (assignments) and dedicated trip record (trips) upon tender award
     const assignmentCode = generateEntityCode('ASN', requestId);
@@ -4256,9 +5089,168 @@ export async function firestoreApiFetch<T>(
           role: (d.data().role as AppRole) ?? 'musteri',
           department: (d.data().department as string | null) ?? null,
           phone: (d.data().phone as string | null) ?? null,
+          documentsVerified: Boolean(d.data().documentsVerified),
+          srcApproved: Boolean(d.data().srcApproved),
+          psikoteknikApproved: Boolean(d.data().psikoteknikApproved),
+          ruhsatK1K2Approved: Boolean(d.data().ruhsatK1K2Approved),
           createdAt: toIso(d.data().createdAt),
         }))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)) as unknown as T;
+    }
+
+    const adminDocsMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/documents$/);
+    if (adminDocsMatch && method === 'PATCH') {
+      const targetUid = decodeURIComponent(adminDocsMatch[1]);
+      const userRef = doc(db, 'users', targetUid);
+      const targetSnap = await getDoc(userRef);
+      if (!targetSnap.exists()) throw new Error('Kullanıcı bulunamadı.');
+      const target = targetSnap.data();
+
+      const approveAll = typeof body.documentsVerified === 'boolean' ? body.documentsVerified : undefined;
+      const srcApproved =
+        typeof body.srcApproved === 'boolean'
+          ? body.srcApproved
+          : approveAll !== undefined
+          ? approveAll
+          : Boolean(target.srcApproved);
+      const psikoteknikApproved =
+        typeof body.psikoteknikApproved === 'boolean'
+          ? body.psikoteknikApproved
+          : approveAll !== undefined
+          ? approveAll
+          : Boolean(target.psikoteknikApproved);
+      const ruhsatK1K2Approved =
+        typeof body.ruhsatK1K2Approved === 'boolean'
+          ? body.ruhsatK1K2Approved
+          : approveAll !== undefined
+          ? approveAll
+          : Boolean(target.ruhsatK1K2Approved);
+      const documentsVerified = srcApproved && psikoteknikApproved && ruhsatK1K2Approved;
+
+      try {
+        await updateDoc(userRef, {
+          srcApproved,
+          psikoteknikApproved,
+          ruhsatK1K2Approved,
+          documentsVerified,
+          documentsVerifiedBy: user.uid,
+          documentsVerifiedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await pushNotification(
+          targetUid,
+          user.uid,
+          documentsVerified ? 'Sürücü Evraklarınız Onaylandı' : 'Evrak Onay Durumu Güncellendi',
+          documentsVerified
+            ? 'SRC, Psikoteknik ve Ruhsat/K1-K2 belgeleriniz onaylandı. Artık ters ihalelere teklif verebilirsiniz.'
+            : 'Evrak onay durumunuz yönetici tarafından güncellendi.',
+          '/panel'
+        );
+        return {
+          ok: true,
+          srcApproved,
+          psikoteknikApproved,
+          ruhsatK1K2Approved,
+          documentsVerified,
+        } as unknown as T;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`, auth);
+      }
+    }
+
+    if (pathname === '/api/admin/settlements' && method === 'GET') {
+      const [stlSnap, usersSnap, loadsSnap] = await Promise.all([
+        getDocs(collection(db, 'settlements')),
+        getDocs(collection(db, 'users')),
+        getDocs(collection(db, 'load_requests')),
+      ]);
+      const userMap = new Map(usersSnap.docs.map((d) => [d.id, d.data()]));
+      const loadMap = new Map(loadsSnap.docs.map((d) => [d.id, d.data()]));
+      const rows = stlSnap.docs
+        .map((d) => {
+          const s = d.data();
+          const loadDoc = loadMap.get(String(s.requestId ?? ''));
+          return {
+            id: d.id,
+            settlementCode: String(s.settlementCode ?? ''),
+            requestId: String(s.requestId ?? ''),
+            requestCode: (s.requestCode as string | null) ?? null,
+            loadTitle: loadDoc ? String(loadDoc.title ?? '') : String(s.requestCode ?? d.id),
+            customerId: String(s.customerId ?? ''),
+            customerName: s.customerId
+              ? String(userMap.get(String(s.customerId))?.fullName ?? s.customerId)
+              : null,
+            carrierId: String(s.carrierId ?? ''),
+            carrierName: s.carrierId
+              ? String(userMap.get(String(s.carrierId))?.fullName ?? s.carrierId)
+              : null,
+            finalPrice: Number(s.finalPrice ?? 0),
+            commissionRate: Number(s.commissionRate ?? 0.05),
+            commissionAmount: Number(s.commissionAmount ?? 0),
+            netPayoutAmount: Number(s.netPayoutAmount ?? 0),
+            status: String(s.status ?? 'pending_payout'),
+            deliveredAt: toIsoOrNull(s.deliveredAt),
+            paidAt: toIsoOrNull(s.paidAt),
+            notes: (s.notes as string | null) ?? null,
+            createdAt: toIso(s.createdAt),
+          };
+        })
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+      const totalVolume = rows.reduce((sum, r) => sum + r.finalPrice, 0);
+      const totalCommission = rows.reduce((sum, r) => sum + r.commissionAmount, 0);
+      const totalNetPayout = rows.reduce((sum, r) => sum + r.netPayoutAmount, 0);
+      const pendingPayoutTotal = rows
+        .filter((r) => r.status === 'pending_payout')
+        .reduce((sum, r) => sum + r.netPayoutAmount, 0);
+
+      return {
+        rows,
+        summary: {
+          count: rows.length,
+          totalVolume,
+          totalCommission,
+          totalNetPayout,
+          pendingPayoutTotal,
+        },
+      } as unknown as T;
+    }
+
+    const adminStlPatchMatch = pathname.match(/^\/api\/admin\/settlements\/([^/]+)\/status$/);
+    if (adminStlPatchMatch && method === 'PATCH') {
+      const settlementId = decodeURIComponent(adminStlPatchMatch[1]);
+      const nextStatus = String(body.status ?? '');
+      if (!['pending_payout', 'paid', 'disputed'].includes(nextStatus)) {
+        throw new Error('Geçersiz mutabakat durumu.');
+      }
+      const stlRef = doc(db, 'settlements', settlementId);
+      const stlSnap = await getDoc(stlRef);
+      if (!stlSnap.exists()) throw new Error('Mutabakat kaydı bulunamadı.');
+      const stl = stlSnap.data();
+
+      try {
+        await updateDoc(
+          stlRef,
+          omitUndefined({
+            status: nextStatus,
+            paidAt: nextStatus === 'paid' ? serverTimestamp() : undefined,
+            notes: cleanString(body.notes, 500) ?? (stl.notes as string | undefined),
+            updatedAt: serverTimestamp(),
+          })
+        );
+        if (nextStatus === 'paid' && stl.carrierId) {
+          await pushNotification(
+            String(stl.carrierId),
+            user.uid,
+            'Hakediş Ödemeniz Tamamlandı',
+            `${String(stl.settlementCode ?? settlementId)} numaralı seferinizin net ₺${Number(stl.netPayoutAmount ?? 0).toLocaleString('tr-TR')} hakediş ödemesi tamamlandı.`,
+            '/talepler'
+          );
+        }
+        return { ok: true, status: nextStatus } as unknown as T;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `settlements/${settlementId}`, auth);
+      }
     }
 
     const adminRoleMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/role$/);

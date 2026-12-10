@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   Award,
   Building2,
   Calendar,
@@ -13,17 +14,20 @@ import {
   FolderArchive,
   Handshake,
   Loader2,
+  Lock,
   MapPin,
   MessageSquare,
   Package,
   PlusCircle,
   Search,
   Send,
+  ShieldAlert,
   Star,
   TrendingDown,
   Truck,
   User,
   X,
+  Zap,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -42,6 +46,8 @@ import { DeliveryGoogleMap } from '@/components/DeliveryGoogleMap';
 import type { ResolvedDeliveryLocation } from '@/components/DeliveryGoogleMap';
 import { MapTracker } from '@/components/MapTracker';
 import { TenderHybridPaymentCard } from '@/components/TenderHybridPaymentCard';
+import { AuctionCountdownBadge, useAuctionRemainingMs } from '@/components/AuctionCountdownBadge';
+import { DualPinVerificationCard, type LoadSettlementInfo } from '@/components/DualPinVerificationCard';
 import {
   ContractApprovalModal,
   buildPdfInputFromContract,
@@ -78,6 +84,7 @@ interface LoadItem {
   tripCode?: string | null;
   customerId: string;
   assignedCarrierId: string | null;
+  assignedDriverUserId?: string | null;
   acceptedBidId?: string | null;
   title: string;
   cargoType?: string | null;
@@ -86,12 +93,30 @@ interface LoadItem {
   vehicleType: string;
   pickupAddress: string;
   deliveryAddress: string;
+  pickupLat?: number | null;
+  pickupLng?: number | null;
   deliveryLat?: number | null;
   deliveryLng?: number | null;
   weightKg: number | null;
   lengthCm?: number | null;
   widthCm?: number | null;
   heightCm?: number | null;
+  auctionDurationMinutes?: number | null;
+  auctionEndsAt?: string | null;
+  auctionExtendedCount?: number;
+  lastExtensionAt?: string | null;
+  finalPrice?: number | null;
+  pickupPin?: string | null;
+  deliveryPin?: string | null;
+  pickupVerifiedAt?: string | null;
+  deliveredAt?: string | null;
+  deliveredLat?: number | null;
+  deliveredLng?: number | null;
+  deliveryDistanceMeters?: number | null;
+  deliveryProximityWarning?: boolean | null;
+  podPhotoUrl?: string | null;
+  recipientName?: string | null;
+  recipientPhone?: string | null;
   status: string;
   customerName: string;
   carrierName: string | null;
@@ -132,6 +157,16 @@ interface LoadDetailResponse {
     myEstimatedDelivery: string | null;
     myMessage: string | null;
   };
+  minDecrementStep?: number | null;
+  minNextAllowedBid?: number | null;
+  carrierEligibility?: {
+    eligible: boolean;
+    documentsApproved: boolean;
+    vehicleEligible: boolean;
+    missingDocuments: string[];
+    reason: string | null;
+  } | null;
+  settlement?: LoadSettlementInfo | null;
   messages: Array<{
     id: string;
     kind: string;
@@ -240,6 +275,8 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
   const [widthCm, setWidthCm] = useState('');
   const [heightCm, setHeightCm] = useState('');
   const [description, setDescription] = useState('');
+  const [auctionDurationPreset, setAuctionDurationPreset] = useState<'15' | '30' | '60' | 'custom'>('30');
+  const [customAuctionMinutes, setCustomAuctionMinutes] = useState('120');
   const [creating, setCreating] = useState(false);
 
   const toggleLoadMode = (modeKey: 'komple' | 'parsiyel') => {
@@ -293,6 +330,12 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
     enabled: !!selectedId && mode === 'list',
   });
 
+  const detailAuctionRemainingMs = useAuctionRemainingMs(detail?.load.auctionEndsAt);
+  const isDetailAuctionExpired =
+    detail?.load.status === 'open' &&
+    detailAuctionRemainingMs !== null &&
+    detailAuctionRemainingMs <= 0;
+
   const handleCreateLoad = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreating(true);
@@ -324,6 +367,11 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
             : metaParts.join(' · ')
           : trimmedDesc;
 
+      const resolvedDurationMinutes =
+        auctionDurationPreset === 'custom'
+          ? Math.min(10080, Math.max(5, Number(customAuctionMinutes) || 30))
+          : Number(auctionDurationPreset);
+
       const created = await apiFetch<{ id: string; requestCode?: string }>('/api/loads', {
         method: 'POST',
         body: JSON.stringify({
@@ -333,8 +381,11 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
           vehicleType,
           pickupAddress,
           deliveryAddress,
+          pickupLat: pickupLocation?.lat ?? null,
+          pickupLng: pickupLocation?.lng ?? null,
           deliveryLat: deliveryLocation?.lat ?? null,
           deliveryLng: deliveryLocation?.lng ?? null,
+          auctionDurationMinutes: resolvedDurationMinutes,
           weightKg: weightKg ? Number(weightKg) : null,
           lengthCm: lengthCm ? Number(lengthCm) : null,
           widthCm: widthCm ? Number(widthCm) : null,
@@ -368,7 +419,11 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
     if (!selectedId) return;
     setSubmittingOffer(true);
     try {
-      await apiFetch(`/api/loads/${selectedId}/offers`, {
+      const res = await apiFetch<{
+        id: string;
+        auctionExtended?: boolean;
+        extensionMessage?: string | null;
+      }>(`/api/loads/${selectedId}/offers`, {
         method: 'POST',
         body: JSON.stringify({
           price: Number(offerPrice),
@@ -376,7 +431,14 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
           message: offerMessage,
         }),
       });
-      toast.success(t('Teklifiniz gönderildi ve sıranız güncellendi.', 'Your bid has been submitted and your rank updated.'));
+      if (res?.auctionExtended) {
+        toast.info(
+          res.extensionMessage ||
+            t('Yeni teklif geldi, süre 1 dakika uzatıldı', 'New lowest bid received, auction extended by 1 minute')
+        );
+      } else {
+        toast.success(t('Teklifiniz gönderildi ve sıranız güncellendi.', 'Your bid has been submitted and your rank updated.'));
+      }
       setOfferPrice('');
       setOfferDelivery('');
       setOfferMessage('');
@@ -409,16 +471,27 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
     }
     setRenewing(true);
     try {
-      await apiFetch(`/api/offers/${offerId}/counter`, {
+      const res = await apiFetch<{
+        ok?: boolean;
+        auctionExtended?: boolean;
+        extensionMessage?: string | null;
+      }>(`/api/offers/${offerId}/counter`, {
         method: 'PATCH',
         body: JSON.stringify({ counterPrice: nextAmount }),
       });
-      toast.success(
-        t(
-          'Teklifiniz düşürüldü ve ihale sıranız canlı olarak güncellendi.',
-          'Your bid was lowered and your auction rank updated live.'
-        )
-      );
+      if (res?.auctionExtended) {
+        toast.info(
+          res.extensionMessage ||
+            t('Yeni teklif geldi, süre 1 dakika uzatıldı', 'New lowest bid received, auction extended by 1 minute')
+        );
+      } else {
+        toast.success(
+          t(
+            'Teklifiniz düşürüldü ve ihale sıranız canlı olarak güncellendi.',
+            'Your bid was lowered and your auction rank updated live.'
+          )
+        );
+      }
       setRenewPrice('');
       qc.invalidateQueries({ queryKey: ['load-detail', selectedId] });
       qc.invalidateQueries({ queryKey: ['loads'] });
@@ -771,6 +844,58 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                     )}
                   />
                 </div>
+
+                {/* Reverse Auction Duration Picker */}
+                <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5 text-indigo-600" />
+                      {t('Ters İhale Süresi', 'Reverse Auction Duration')}
+                    </Label>
+                    <span className="text-[11px] font-medium text-indigo-700">
+                      {t('Anti-Sniping (+60sn) & Min. %2/₺50 İndirim Aktif', 'Anti-Sniping (+60s) & Min. 2%/₺50 Step Active')}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(
+                      [
+                        { key: '15', label: t('15 Dakika', '15 Minutes') },
+                        { key: '30', label: t('30 Dakika', '30 Minutes') },
+                        { key: '60', label: t('1 Saat', '1 Hour') },
+                        { key: 'custom', label: t('Özel Süre', 'Custom') },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setAuctionDurationPreset(opt.key)}
+                        className={`rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                          auctionDurationPreset === opt.key
+                            ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {auctionDurationPreset === 'custom' && (
+                    <div className="flex items-center gap-2 pt-1">
+                      <Input
+                        type="number"
+                        min={5}
+                        max={10080}
+                        value={customAuctionMinutes}
+                        onChange={(e) => setCustomAuctionMinutes(e.target.value)}
+                        className="h-9 max-w-[160px] bg-white text-xs"
+                        placeholder="120"
+                      />
+                      <span className="text-xs text-muted-foreground">
+                        {t('dakika (5 dk – 7 gün arası)', 'minutes (5 min – 7 days)')}
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-2">
@@ -952,6 +1077,13 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                           Trip_ID: {item.tripCode}
                         </span>
                       )}
+                      <AuctionCountdownBadge
+                        auctionEndsAt={item.auctionEndsAt}
+                        status={item.status}
+                        auctionExtendedCount={item.auctionExtendedCount}
+                        lang={lang === 'en' ? 'en' : 'tr'}
+                        compact
+                      />
                     </div>
                     <div className="mt-1 font-semibold text-foreground">{item.title}</div>
                     <div className="mt-1 text-xs text-muted-foreground">
@@ -1040,7 +1172,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                       {statusLabel(detail.load.status, lang)} · {t('Sahibi', 'Owner')}:{' '}
                       {detail.load.customerName}
                     </div>
-                    {(detail.load.requestCode || detail.load.tripCode || detail.assignment?.tripCode) && (
+                    {(detail.load.requestCode || detail.load.tripCode || detail.assignment?.tripCode || detail.load.auctionEndsAt) && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                         {detail.load.requestCode && (
                           <span className="rounded bg-muted px-2 py-0.5 font-mono text-[11px] font-medium text-foreground">
@@ -1052,6 +1184,13 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                             Trip_ID: {detail.assignment?.tripCode || detail.load.tripCode}
                           </span>
                         )}
+                        <AuctionCountdownBadge
+                          auctionEndsAt={detail.load.auctionEndsAt}
+                          status={detail.load.status}
+                          auctionExtendedCount={detail.load.auctionExtendedCount}
+                          lastExtensionAt={detail.load.lastExtensionAt}
+                          lang={lang === 'en' ? 'en' : 'tr'}
+                        />
                       </div>
                     )}
                     <CardTitle>{detail.load.title}</CardTitle>
@@ -1090,6 +1229,18 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                 </div>
               </CardHeader>
               <CardContent className="space-y-6">
+                {detail.load.status === 'open' && (detail.load.auctionExtendedCount ?? 0) > 0 && (
+                  <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900">
+                    <Zap className="h-4 w-4 text-amber-600 shrink-0" />
+                    <span>
+                      {t(
+                        `Yeni teklif geldi, süre 1 dakika uzatıldı (Toplam +${detail.load.auctionExtendedCount} dk anti-sniping uzatması).`,
+                        `New lowest bid received, auction extended by 1 minute (Total +${detail.load.auctionExtendedCount}m anti-sniping extension).`
+                      )}
+                    </span>
+                  </div>
+                )}
+
                 {detail.load.description && (
                   <p className="whitespace-pre-line text-sm text-muted-foreground">
                     {detail.load.description}
@@ -1194,6 +1345,28 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                   />
                 )}
 
+                {detail.load.status !== 'open' && detail.load.status !== 'cancelled' && (
+                  <DualPinVerificationCard
+                    load={detail.load}
+                    settlement={detail.settlement}
+                    isCustomerOrAdmin={
+                      dbUser?.role === 'admin' || detail.load.customerId === dbUser?.id
+                    }
+                    isAssignedCarrierOrDriver={
+                      dbUser?.role === 'admin' ||
+                      detail.load.assignedCarrierId === dbUser?.id ||
+                      detail.load.assignedDriverUserId === dbUser?.id
+                    }
+                    lang={lang === 'en' ? 'en' : 'tr'}
+                    onVerified={(msg) => {
+                      toast.success(msg);
+                      qc.invalidateQueries({ queryKey: ['load-detail', selectedId] });
+                      qc.invalidateQueries({ queryKey: ['loads'] });
+                    }}
+                    onError={(msg) => toast.error(msg)}
+                  />
+                )}
+
                 {(dbUser?.role === 'admin' ||
                   detail.load.customerId === dbUser?.id ||
                   detail.load.assignedCarrierId === dbUser?.id) &&
@@ -1202,7 +1375,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                       <span className="text-xs font-medium text-muted-foreground">
                         {t('Durum Güncelle:', 'Update Status:')}
                       </span>
-                      {(['assigned', 'in_transit', 'completed', 'cancelled'] as const).map((st) => (
+                      {(['assigned', 'in_transit', 'delivered', 'completed', 'cancelled'] as const).map((st) => (
                         <Button
                           key={st}
                           size="sm"
@@ -1217,7 +1390,60 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
 
                 {canBidRole && detail.load.customerId !== dbUser?.id && (
                   detail.load.status === 'open' ? (
+                    isDetailAuctionExpired ? (
+                      <div className="flex items-center gap-3 rounded-xl border border-slate-300 bg-slate-100 p-4 text-xs text-slate-700">
+                        <Lock className="h-5 w-5 text-slate-600 shrink-0" />
+                        <div>
+                          <div className="font-bold text-slate-900">
+                            {t('İhale Süresi Doldu — Teklif Girişi Kilitli', 'Auction Expired — Bidding Locked')}
+                          </div>
+                          <p className="text-slate-600 mt-0.5">
+                            {t(
+                              'Geri sayım tamamlandığı için yeni teklif veya fiyat yenileme yapılamaz. Müşteri mevcut en iyi teklifi onaylayacaktır.',
+                              'Countdown has finished; new bids and bid renewals are locked while the customer selects the winner.'
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
                     <div className="space-y-3">
+                      {detail.carrierEligibility && !detail.carrierEligibility.eligible && (
+                        <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 space-y-1.5">
+                          <div className="flex items-center gap-2 font-bold text-amber-950">
+                            <ShieldAlert className="h-4 w-4 text-amber-600 shrink-0" />
+                            {t('Teklif Yetki Kriteri Uyarısı', 'Carrier Eligibility Requirement')}
+                          </div>
+                          <p>{detail.carrierEligibility.reason}</p>
+                          {detail.carrierEligibility.missingDocuments.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {detail.carrierEligibility.missingDocuments.map((docName) => (
+                                <span
+                                  key={docName}
+                                  className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[11px] font-semibold text-amber-900"
+                                >
+                                  <AlertTriangle className="h-3 w-3" />
+                                  {docName}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {detail.minNextAllowedBid !== null && detail.minNextAllowedBid !== undefined && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-900">
+                          <span className="font-semibold">
+                            {t(
+                              `Minimum İndirim Adımı: En az %2 veya ₺50 (min. ₺${(detail.minDecrementStep ?? 50).toLocaleString(numLocale)} indirim)`,
+                              `Minimum Decrement: At least 2% or ₺50 (min. ₺${(detail.minDecrementStep ?? 50).toLocaleString(numLocale)} lower)`
+                            )}
+                          </span>
+                          <span className="font-bold tabular-nums">
+                            {t('Maks. Geçerli Teklif:', 'Max Valid Bid:')} ₺{detail.minNextAllowedBid.toLocaleString(numLocale)}
+                          </span>
+                        </div>
+                      )}
+
                       {detail.myStanding?.rank && detail.myStanding.myOfferId && (
                         <div className="rounded-xl border border-border bg-muted/20 p-4 space-y-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1252,15 +1478,23 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                             <Input
                               type="number"
                               min="1"
-                              className="h-8 max-w-[200px] text-xs tabular-nums"
+                              max={detail.minNextAllowedBid ?? undefined}
+                              className="h-8 max-w-[220px] text-xs tabular-nums"
                               value={renewPrice}
                               onChange={(e) => setRenewPrice(e.target.value)}
-                              placeholder={t('Daha düşük fiyat (TL)', 'Lower price (TL)')}
+                              placeholder={
+                                detail.minNextAllowedBid
+                                  ? t(`Maks. ${detail.minNextAllowedBid} TL`, `Max ${detail.minNextAllowedBid} TL`)
+                                  : t('Daha düşük fiyat (TL)', 'Lower price (TL)')
+                              }
                             />
                             <Button
                               type="button"
                               size="sm"
-                              disabled={renewing}
+                              disabled={
+                                renewing ||
+                                Boolean(detail.carrierEligibility && !detail.carrierEligibility.eligible)
+                              }
                               className="whitespace-nowrap shrink-0"
                               onClick={() =>
                                 handleRenewStandingBid(
@@ -1288,9 +1522,14 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                             type="number"
                             required
                             min="1"
+                            max={detail.minNextAllowedBid ?? undefined}
                             value={offerPrice}
                             onChange={(e) => setOfferPrice(e.target.value)}
-                            placeholder={t('Fiyat (TL)', 'Price (TL)')}
+                            placeholder={
+                              detail.minNextAllowedBid
+                                ? t(`Fiyat (Maks. ${detail.minNextAllowedBid} TL)`, `Price (Max ${detail.minNextAllowedBid} TL)`)
+                                : t('Fiyat (TL)', 'Price (TL)')
+                            }
                           />
                           <Input
                             value={offerDelivery}
@@ -1306,13 +1545,22 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                             )}
                           />
                         </div>
-                        <Button type="submit" size="sm" disabled={submittingOffer} className="whitespace-nowrap">
+                        <Button
+                          type="submit"
+                          size="sm"
+                          disabled={
+                            submittingOffer ||
+                            Boolean(detail.carrierEligibility && !detail.carrierEligibility.eligible)
+                          }
+                          className="whitespace-nowrap"
+                        >
                           {detail.myStanding?.rank
                             ? t('Teklif Yenile', 'Update Bid')
                             : t('Teklif Ver', 'Place Bid')}
                         </Button>
                       </form>
                     </div>
+                    )
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/25 p-4">
                       <div className="space-y-0.5">

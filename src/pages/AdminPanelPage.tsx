@@ -58,7 +58,7 @@ import {
 import { getFirestoreDbOrNull } from '@/lib/firebase';
 import { resolveClientAuditIp, type ContractTemplateRecord } from '@/lib/service-contract';
 
-type LiveOpsSubTab = 'users' | 'carriers' | 'customers' | 'invoices' | 'ledger' | 'leads';
+type LiveOpsSubTab = 'users' | 'carriers' | 'customers' | 'invoices' | 'ledger' | 'settlements' | 'leads';
 
 export function AdminPanelPage() {
   const { role } = useAuth();
@@ -170,6 +170,10 @@ export function AdminPanelPage() {
           role: 'musteri' | 'tasiyici' | 'surucu' | 'driver' | 'admin';
           department: string | null;
           phone: string | null;
+          documentsVerified?: boolean;
+          srcApproved?: boolean;
+          psikoteknikApproved?: boolean;
+          ruhsatK1K2Approved?: boolean;
           createdAt: string;
         }>
       >('/api/admin/users'),
@@ -330,6 +334,39 @@ export function AdminPanelPage() {
     enabled: role === 'admin' && section === 'audit',
   });
 
+  const { data: settlementsData } = useQuery({
+    queryKey: ['admin-settlements'],
+    queryFn: () =>
+      apiFetch<{
+        rows: Array<{
+          id: string;
+          settlementCode: string;
+          requestId: string;
+          requestCode: string | null;
+          loadTitle: string;
+          customerName: string | null;
+          carrierName: string | null;
+          finalPrice: number;
+          commissionRate: number;
+          commissionAmount: number;
+          netPayoutAmount: number;
+          status: string;
+          deliveredAt: string | null;
+          paidAt: string | null;
+          notes: string | null;
+          createdAt: string;
+        }>;
+        summary: {
+          count: number;
+          totalVolume: number;
+          totalCommission: number;
+          totalNetPayout: number;
+          pendingPayoutTotal: number;
+        };
+      }>('/api/admin/settlements'),
+    enabled: role === 'admin' && section === 'carriers_customers' && liveOpsTab === 'settlements',
+  });
+
   // Canlı Fatura & Kasa Formları
   const [invAmount, setInvAmount] = useState('');
   const [invNotes, setInvNotes] = useState('');
@@ -385,6 +422,57 @@ export function AdminPanelPage() {
       qc.invalidateQueries({ queryKey: ['admin-audit'] });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('Yetki güncellenemedi.', 'Could not update role.'));
+    }
+  };
+
+  const handleDocumentApproval = async (
+    userId: string,
+    payload: {
+      srcApproved?: boolean;
+      psikoteknikApproved?: boolean;
+      ruhsatK1K2Approved?: boolean;
+      documentsVerified?: boolean;
+    }
+  ) => {
+    try {
+      await apiFetch(`/api/admin/users/${userId}/documents`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      handleRecordAudit({
+        module: 'Evrak Onay (SRC / Psikoteknik / Ruhsat)',
+        actionSummary: `${activeStaff.fullName}, ${userId} kullanıcısının sürücü evrak onayını güncelledi.`,
+        targetRef: userId,
+      });
+      toast.success(t('Evrak onay durumu güncellendi.', 'Document verification status updated.'));
+      qc.invalidateQueries({ queryKey: ['admin-users'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('Evrak durumu güncellenemedi.', 'Could not update documents.'));
+    }
+  };
+
+  const handleSettlementStatus = async (
+    settlementId: string,
+    status: 'pending_payout' | 'paid' | 'disputed'
+  ) => {
+    try {
+      await apiFetch(`/api/admin/settlements/${settlementId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      handleRecordAudit({
+        module: 'Mutabakat & Hakediş',
+        actionSummary: `${activeStaff.fullName}, ${settlementId} mutabakat kaydını "${status}" durumuna aldı.`,
+        targetRef: settlementId,
+      });
+      toast.success(
+        status === 'paid'
+          ? t('Hakediş ödemesi tamamlandı olarak işaretlendi.', 'Settlement marked as paid.')
+          : t('Mutabakat durumu güncellendi.', 'Settlement status updated.')
+      );
+      qc.invalidateQueries({ queryKey: ['admin-settlements'] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('Mutabakat güncellenemedi.', 'Could not update settlement.'));
     }
   };
 
@@ -854,9 +942,10 @@ export function AdminPanelPage() {
                 </div>
                 <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1 text-xs">
                   {[
-                    { key: 'users' as const, label: 'Kullanıcı & Roller' },
+                    { key: 'users' as const, label: 'Kullanıcı & Evrak Onay' },
                     { key: 'carriers' as const, label: 'Taşıyıcılar' },
                     { key: 'customers' as const, label: 'Müşteriler' },
+                    { key: 'settlements' as const, label: 'Mutabakat / Hakediş (%5)' },
                     { key: 'invoices' as const, label: 'Faturalar' },
                     { key: 'ledger' as const, label: 'Admin Kasa' },
                     { key: 'leads' as const, label: 'İletişim Talepleri' },
@@ -881,7 +970,7 @@ export function AdminPanelPage() {
                 <Card className="border border-border">
                   <CardHeader>
                     <CardTitle className="text-base">
-                      Kullanıcı &amp; Rol Yönetimi ({usersList.length})
+                      Kullanıcı, Rol &amp; Sürücü Evrak Onayı ({usersList.length})
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="overflow-x-auto">
@@ -890,40 +979,106 @@ export function AdminPanelPage() {
                         <tr className="border-b text-xs text-muted-foreground">
                           <th className="py-2.5 pr-4">Ad / E-posta</th>
                           <th className="py-2.5 pr-4">Mevcut Rol</th>
+                          <th className="py-2.5 pr-4">Evrak Onayı (SRC · Psikoteknik · Ruhsat/K1-K2)</th>
                           <th className="py-2.5 pr-4">Rol Ata</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y">
-                        {usersList.map((u) => (
-                          <tr key={u.id}>
-                            <td className="py-3 pr-4">
-                              <div className="font-medium">{u.fullName || 'İsimsiz'}</div>
-                              <div className="text-xs text-muted-foreground">{u.email}</div>
-                            </td>
-                            <td className="py-3 pr-4 text-xs">
-                              {u.role}
-                              {u.department ? ` · ${departmentLabel(u.department, 'tr')}` : ''}
-                            </td>
-                            <td className="py-3 pr-4">
-                              <div className="flex flex-wrap gap-1.5">
-                                {(['musteri', 'tasiyici', 'surucu', 'driver', 'admin'] as const).map(
-                                  (r) => (
-                                    <Button
-                                      key={r}
-                                      size="sm"
-                                      variant={u.role === r ? 'default' : 'outline'}
-                                      onClick={() =>
-                                        handleRoleUpdate(u.id, r, r === 'admin' ? 'super_admin' : null)
-                                      }
-                                    >
-                                      {r}
-                                    </Button>
-                                  )
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                        {usersList.map((u) => {
+                          const allDocsOk = Boolean(
+                            u.documentsVerified ||
+                              (u.srcApproved && u.psikoteknikApproved && u.ruhsatK1K2Approved)
+                          );
+                          return (
+                            <tr key={u.id}>
+                              <td className="py-3 pr-4">
+                                <div className="font-medium">{u.fullName || 'İsimsiz'}</div>
+                                <div className="text-xs text-muted-foreground">{u.email}</div>
+                              </td>
+                              <td className="py-3 pr-4 text-xs">
+                                {u.role}
+                                {u.department ? ` · ${departmentLabel(u.department, 'tr')}` : ''}
+                              </td>
+                              <td className="py-3 pr-4">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDocumentApproval(u.id, { srcApproved: !u.srcApproved })
+                                    }
+                                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold border transition-colors ${
+                                      u.srcApproved || u.documentsVerified
+                                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {u.srcApproved || u.documentsVerified ? '✓ ' : ''}SRC
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDocumentApproval(u.id, {
+                                        psikoteknikApproved: !u.psikoteknikApproved,
+                                      })
+                                    }
+                                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold border transition-colors ${
+                                      u.psikoteknikApproved || u.documentsVerified
+                                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {u.psikoteknikApproved || u.documentsVerified ? '✓ ' : ''}Psikoteknik
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDocumentApproval(u.id, {
+                                        ruhsatK1K2Approved: !u.ruhsatK1K2Approved,
+                                      })
+                                    }
+                                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold border transition-colors ${
+                                      u.ruhsatK1K2Approved || u.documentsVerified
+                                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {u.ruhsatK1K2Approved || u.documentsVerified ? '✓ ' : ''}Ruhsat/K1-K2
+                                  </button>
+                                  <Button
+                                    size="sm"
+                                    variant={allDocsOk ? 'secondary' : 'default'}
+                                    className="h-6 px-2 text-[11px]"
+                                    onClick={() =>
+                                      handleDocumentApproval(u.id, {
+                                        documentsVerified: !allDocsOk,
+                                      })
+                                    }
+                                  >
+                                    {allDocsOk ? 'Onayı Kaldır' : 'Tümünü Onayla'}
+                                  </Button>
+                                </div>
+                              </td>
+                              <td className="py-3 pr-4">
+                                <div className="flex flex-wrap gap-1.5">
+                                  {(['musteri', 'tasiyici', 'surucu', 'driver', 'admin'] as const).map(
+                                    (r) => (
+                                      <Button
+                                        key={r}
+                                        size="sm"
+                                        variant={u.role === r ? 'default' : 'outline'}
+                                        onClick={() =>
+                                          handleRoleUpdate(u.id, r, r === 'admin' ? 'super_admin' : null)
+                                        }
+                                      >
+                                        {r}
+                                      </Button>
+                                    )
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </CardContent>
@@ -1154,6 +1309,137 @@ export function AdminPanelPage() {
                           <div className="font-bold tabular-nums">{formatTrMoney(inv.amount)}</div>
                         </div>
                       ))}
+                    </CardContent>
+                  </Card>
+                </div>
+              )}
+
+              {liveOpsTab === 'settlements' && (
+                <div className="space-y-5">
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <Card className="border border-border">
+                      <CardContent className="pt-4">
+                        <div className="text-xs text-muted-foreground">Toplam Teslimat Hacmi</div>
+                        <div className="mt-1 text-xl font-bold tabular-nums">
+                          {formatTrMoney(settlementsData?.summary.totalVolume ?? 0)}
+                        </div>
+                      </CardContent>
+                    </Card>
+                    <Card className="border border-amber-200 bg-amber-50/40">
+                      <CardContent className="pt-4">
+                        <div className="text-xs text-amber-800">Platform Komisyonu (%5)</div>
+                        <div className="mt-1 text-xl font-bold text-amber-900 tabular-nums">
+                          {formatTrMoney(settlementsData?.summary.totalCommission ?? 0)}
+                        </div>
+                      </CardContent>
+                    </Card>
+                    <Card className="border border-emerald-200 bg-emerald-50/40">
+                      <CardContent className="pt-4">
+                        <div className="text-xs text-emerald-800">Net Sürücü Hakedişi (%95)</div>
+                        <div className="mt-1 text-xl font-bold text-emerald-900 tabular-nums">
+                          {formatTrMoney(settlementsData?.summary.totalNetPayout ?? 0)}
+                        </div>
+                      </CardContent>
+                    </Card>
+                    <Card className="border border-indigo-200 bg-indigo-50/40">
+                      <CardContent className="pt-4">
+                        <div className="text-xs text-indigo-800">Ödeme Bekleyen Hakediş</div>
+                        <div className="mt-1 text-xl font-bold text-indigo-900 tabular-nums">
+                          {formatTrMoney(settlementsData?.summary.pendingPayoutTotal ?? 0)}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  </div>
+
+                  <Card className="border border-border">
+                    <CardHeader>
+                      <CardTitle className="text-base flex items-center gap-2">
+                        <Banknote className="h-4 w-4 text-primary" />
+                        Otomatik Teslimat Mutabakat &amp; Hakediş Tablosu (
+                        {settlementsData?.rows.length ?? 0})
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="overflow-x-auto">
+                      {(settlementsData?.rows.length ?? 0) === 0 ? (
+                        <p className="py-6 text-center text-xs text-muted-foreground">
+                          Henüz PIN ile doğrulanmış teslimat mutabakat kaydı bulunmuyor.
+                        </p>
+                      ) : (
+                        <table className="w-full text-left text-sm border-collapse">
+                          <thead>
+                            <tr className="border-b text-xs text-muted-foreground">
+                              <th className="py-2 pr-3">Mutabakat Kodu</th>
+                              <th className="py-2 pr-3">Yük / Sefer</th>
+                              <th className="py-2 pr-3">Taşıyıcı</th>
+                              <th className="py-2 pr-3 text-right">Final Tutar</th>
+                              <th className="py-2 pr-3 text-right">%5 Komisyon</th>
+                              <th className="py-2 pr-3 text-right">%95 Net Hakediş</th>
+                              <th className="py-2 pr-3">Durum</th>
+                              <th className="py-2 pl-3 text-right">İşlem</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y">
+                            {(settlementsData?.rows ?? []).map((row) => (
+                              <tr key={row.id}>
+                                <td className="py-3 pr-3 font-mono text-xs font-semibold">
+                                  {row.settlementCode}
+                                </td>
+                                <td className="py-3 pr-3">
+                                  <div className="font-medium text-xs">{row.loadTitle}</div>
+                                  <div className="text-[11px] text-muted-foreground">
+                                    {row.customerName || '-'}
+                                  </div>
+                                </td>
+                                <td className="py-3 pr-3 text-xs">{row.carrierName || '-'}</td>
+                                <td className="py-3 pr-3 text-right font-semibold tabular-nums">
+                                  {formatTrMoney(row.finalPrice)}
+                                </td>
+                                <td className="py-3 pr-3 text-right text-amber-800 font-semibold tabular-nums">
+                                  {formatTrMoney(row.commissionAmount)}
+                                </td>
+                                <td className="py-3 pr-3 text-right text-emerald-700 font-bold tabular-nums">
+                                  {formatTrMoney(row.netPayoutAmount)}
+                                </td>
+                                <td className="py-3 pr-3">
+                                  <span
+                                    className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                      row.status === 'paid'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : row.status === 'disputed'
+                                          ? 'bg-red-100 text-red-800'
+                                          : 'bg-amber-100 text-amber-800'
+                                    }`}
+                                  >
+                                    {row.status === 'paid'
+                                      ? 'Ödendi'
+                                      : row.status === 'disputed'
+                                        ? 'İncelemede'
+                                        : 'Bekliyor'}
+                                  </span>
+                                </td>
+                                <td className="py-3 pl-3 text-right">
+                                  {row.status !== 'paid' ? (
+                                    <Button
+                                      size="sm"
+                                      variant="default"
+                                      className="h-7 px-2.5 text-xs"
+                                      onClick={() => handleSettlementStatus(row.id, 'paid')}
+                                    >
+                                      Ödendi İşaretle
+                                    </Button>
+                                  ) : (
+                                    <span className="text-[11px] text-muted-foreground">
+                                      {row.paidAt
+                                        ? new Date(row.paidAt).toLocaleDateString('tr-TR')
+                                        : 'Tamamlandı'}
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
                     </CardContent>
                   </Card>
                 </div>

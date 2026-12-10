@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -16,6 +17,7 @@ import {
   notifications,
   offers,
   roleAuditLog,
+  settlements,
   trips,
   users,
   vehicles,
@@ -47,6 +49,338 @@ async function pushNotification(
   } catch (err) {
     console.error('Failed to push notification:', err);
   }
+}
+
+const PLATFORM_COMMISSION_RATE = 0.05; // %5 platform komisyonu
+const ANTI_SNIPING_THRESHOLD_MS = 60_000; // Son 60 saniye
+const ANTI_SNIPING_EXTENSION_MS = 60_000; // +60 saniye uzatma
+const DELIVERY_PROXIMITY_RADIUS_M = 500; // 500 metre GPS yakınlık yarıçapı
+
+function generateDistinctPinPair(): { pickupPin: string; deliveryPin: string } {
+  const pickupPin = String(crypto.randomInt(100000, 1000000));
+  let deliveryPin = String(crypto.randomInt(100000, 1000000));
+  while (deliveryPin === pickupPin) {
+    deliveryPin = String(crypto.randomInt(100000, 1000000));
+  }
+  return { pickupPin, deliveryPin };
+}
+
+function extractSixDigitPinFromInput(
+  rawInput: string,
+  expectedStage: 'PICKUP' | 'DELIVERY',
+  expectedLoadId: string
+): string | null {
+  const trimmed = rawInput.trim();
+  if (/^\d{6}$/.test(trimmed)) return trimmed;
+  // QR payload format: YUKDEPOSU:PICKUP:<loadId>:<6-digit-pin>
+  const qrMatch = /^YUKDEPOSU:(PICKUP|DELIVERY):([0-9a-fA-F-]+):(\d{6})$/.exec(trimmed);
+  if (qrMatch) {
+    if (qrMatch[1] !== expectedStage || qrMatch[2].toLowerCase() !== expectedLoadId.toLowerCase()) {
+      return null;
+    }
+    return qrMatch[3];
+  }
+  return null;
+}
+
+function timingSafePinMatch(expected: string | null | undefined, candidate: string | null): boolean {
+  if (!expected || !candidate) return false;
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(candidate, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function haversineDistanceMeters(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function normalizeVehicleCategory(v?: string | null): string {
+  const raw = (v ?? '').trim().toLowerCase();
+  if (!raw) return '';
+  if (raw === 'kapali_van' || raw === 'panelvan') return 'panelvan';
+  if (raw === 'kamyon_kucuk' || raw === 'kamyon_orta' || raw === 'kamyon_buyuk' || raw === 'kamyon') {
+    return 'kamyon';
+  }
+  if (raw === 'kamyonet' || raw === 'pickup') return 'kamyonet';
+  return raw;
+}
+
+function vehicleMatchesLoadCriteria(
+  veh: {
+    vehicleType?: string | null;
+    brandModel?: string | null;
+    loadCapacityKg?: number | null;
+    loadLengthCm?: number | null;
+    loadWidthCm?: number | null;
+    loadHeightCm?: number | null;
+  },
+  load: {
+    vehicleType: string;
+    weightKg?: number | null;
+    lengthCm?: number | null;
+    widthCm?: number | null;
+    heightCm?: number | null;
+  }
+): { ok: boolean; reason?: string } {
+  const reqType = (load.vehicleType || '').trim().toLowerCase();
+  if (reqType && reqType !== 'hepsi') {
+    const vehType = (veh.vehicleType || '').trim().toLowerCase();
+    const vehText = `${vehType} ${(veh.brandModel || '').toLowerCase()}`;
+    const exactOrFamilyMatch =
+      vehType === reqType ||
+      normalizeVehicleCategory(vehType) === normalizeVehicleCategory(reqType) ||
+      (vehType === '' && vehText.includes(normalizeVehicleCategory(reqType)));
+
+    if (!exactOrFamilyMatch) {
+      return {
+        ok: false,
+        reason: `Araç tipi uyuşmuyor (İstenen: ${load.vehicleType}, kayıtlı araç tipi: ${veh.vehicleType || 'belirtilmemiş'}).`,
+      };
+    }
+  }
+
+  if (
+    typeof load.weightKg === 'number' &&
+    load.weightKg > 0 &&
+    typeof veh.loadCapacityKg === 'number' &&
+    veh.loadCapacityKg > 0 &&
+    veh.loadCapacityKg < load.weightKg
+  ) {
+    return {
+      ok: false,
+      reason: `Araç tonaj kapasitesi (${veh.loadCapacityKg} kg) yük ağırlığından (${load.weightKg} kg) düşük.`,
+    };
+  }
+
+  if (
+    typeof load.lengthCm === 'number' &&
+    load.lengthCm > 0 &&
+    typeof veh.loadLengthCm === 'number' &&
+    veh.loadLengthCm > 0 &&
+    veh.loadLengthCm < load.lengthCm
+  ) {
+    return {
+      ok: false,
+      reason: `Araç kasa uzunluğu (${veh.loadLengthCm} cm) yük uzunluğundan (${load.lengthCm} cm) kısa.`,
+    };
+  }
+
+  if (
+    typeof load.widthCm === 'number' &&
+    load.widthCm > 0 &&
+    typeof veh.loadWidthCm === 'number' &&
+    veh.loadWidthCm > 0 &&
+    veh.loadWidthCm < load.widthCm
+  ) {
+    return {
+      ok: false,
+      reason: `Araç kasa genişliği (${veh.loadWidthCm} cm) yük genişliğinden (${load.widthCm} cm) dar.`,
+    };
+  }
+
+  if (
+    typeof load.heightCm === 'number' &&
+    load.heightCm > 0 &&
+    typeof veh.loadHeightCm === 'number' &&
+    veh.loadHeightCm > 0 &&
+    veh.loadHeightCm < load.heightCm
+  ) {
+    return {
+      ok: false,
+      reason: `Araç kasa yüksekliği (${veh.loadHeightCm} cm) yük yüksekliğinden (${load.heightCm} cm) alçak.`,
+    };
+  }
+
+  return { ok: true };
+}
+
+function getMinimumNextBid(currentLowest: number): { minStep: number; maxAllowedBid: number } {
+  const minStep = Math.max(50, Math.ceil(currentLowest * 0.02));
+  return {
+    minStep,
+    maxAllowedBid: Math.max(1, currentLowest - minStep),
+  };
+}
+
+async function checkCarrierBidEligibility(
+  user: typeof users.$inferSelect,
+  load: typeof loadRequests.$inferSelect,
+  selectedVehicleId?: string | null
+): Promise<{
+  eligible: boolean;
+  reason?: string;
+  missingDocs: string[];
+  matchedVehicle: (typeof vehicles.$inferSelect) | null;
+}> {
+  if (user.role === 'admin') {
+    return { eligible: true, missingDocs: [], matchedVehicle: null };
+  }
+
+  const missingDocs: string[] = [];
+  const allDocsApproved =
+    user.documentsVerified === 1 ||
+    (user.srcApproved === 1 && user.psikoteknikApproved === 1 && user.ruhsatK1K2Approved === 1);
+
+  if (!allDocsApproved) {
+    if (user.srcApproved !== 1) missingDocs.push('SRC');
+    if (user.psikoteknikApproved !== 1) missingDocs.push('Psikoteknik');
+    if (user.ruhsatK1K2Approved !== 1) missingDocs.push('Ruhsat / K1-K2');
+    return {
+      eligible: false,
+      missingDocs,
+      matchedVehicle: null,
+      reason: `Teklif verebilmek için evraklarınızın (${missingDocs.join(', ')}) Admin tarafından onaylanmış olması gerekir.`,
+    };
+  }
+
+  const myVehicles = await db
+    .select()
+    .from(vehicles)
+    .where(eq(vehicles.carrierId, user.id));
+
+  if (myVehicles.length === 0) {
+    return {
+      eligible: false,
+      missingDocs: [],
+      matchedVehicle: null,
+      reason:
+        'Teklif verebilmek için Filom sayfasından yükün araç tipi ve tonaj/hacim kriterine uygun en az bir araç tanımlamanız gerekir.',
+    };
+  }
+
+  const pool = selectedVehicleId
+    ? myVehicles.filter((v) => v.id === selectedVehicleId)
+    : myVehicles;
+
+  if (selectedVehicleId && pool.length === 0) {
+    return {
+      eligible: false,
+      missingDocs: [],
+      matchedVehicle: null,
+      reason: 'Seçilen araç filonuzda bulunamadı.',
+    };
+  }
+
+  let firstFailureReason = 'Filonuzdaki araçlar bu yükün araç tipi veya tonaj/hacim kriterine uymuyor.';
+  for (const v of pool) {
+    const check = vehicleMatchesLoadCriteria(v, load);
+    if (check.ok) {
+      return { eligible: true, missingDocs: [], matchedVehicle: v };
+    }
+    if (check.reason) firstFailureReason = check.reason;
+  }
+
+  return {
+    eligible: false,
+    missingDocs: [],
+    matchedVehicle: null,
+    reason: firstFailureReason,
+  };
+}
+
+async function triggerDeliverySettlementInTx(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  load: typeof loadRequests.$inferSelect,
+  deliveredAt: Date
+): Promise<{
+  created: boolean;
+  settlement: (typeof settlements.$inferSelect) | null;
+}> {
+  const existingSettlement = await tx
+    .select()
+    .from(settlements)
+    .where(eq(settlements.requestId, load.id))
+    .limit(1);
+
+  if (existingSettlement[0]) {
+    return { created: false, settlement: existingSettlement[0] };
+  }
+
+  const contractRows = await tx
+    .select()
+    .from(contracts)
+    .where(eq(contracts.requestId, load.id))
+    .limit(1);
+
+  const acceptedOfferRows = !contractRows[0]
+    ? await tx
+        .select()
+        .from(offers)
+        .where(and(eq(offers.requestId, load.id), eq(offers.status, 'accepted')))
+        .limit(1)
+    : [];
+
+  const finalPrice =
+    load.finalPrice ?? contractRows[0]?.price ?? acceptedOfferRows[0]?.price ?? 0;
+
+  if (finalPrice <= 0) {
+    return { created: false, settlement: null };
+  }
+
+  const commissionAmount = Math.round(finalPrice * PLATFORM_COMMISSION_RATE * 100) / 100;
+  const netPayoutAmount = Math.round((finalPrice - commissionAmount) * 100) / 100;
+  const settlementCode = generateEntityCode('STL', load.id);
+  const requestCode = resolveEntityCode(load.requestCode, 'TLP', load.id);
+
+  const insertedSettlement = await tx
+    .insert(settlements)
+    .values({
+      settlementCode,
+      requestId: load.id,
+      requestCode,
+      customerId: load.customerId,
+      carrierId: load.assignedCarrierId ?? null,
+      finalPrice,
+      commissionRate: PLATFORM_COMMISSION_RATE,
+      commissionAmount,
+      netPayoutAmount,
+      status: 'pending_payout',
+      deliveredAt,
+      notes: `Teslimat doğrulaması ile otomatik %5 komisyon ve %95 net hakediş oluşturuldu (${load.title}).`,
+    })
+    .returning();
+
+  const existingInv = await tx
+    .select({ id: invoices.id })
+    .from(invoices)
+    .where(eq(invoices.requestId, load.id))
+    .limit(1);
+
+  if (!existingInv[0]) {
+    const inv = await tx
+      .insert(invoices)
+      .values({
+        requestId: load.id,
+        carrierId: load.assignedCarrierId ?? null,
+        customerId: load.customerId,
+        amount: finalPrice,
+        source: 'auto_delivery',
+        notes: `Teslimat tamamlama otomatik faturası (${settlementCode}): ${load.title}`,
+      })
+      .returning();
+
+    await tx.insert(adminLedger).values({
+      requestId: load.id,
+      invoiceId: inv[0].id,
+      carrierId: load.assignedCarrierId ?? null,
+      amount: commissionAmount,
+      description: `%5 platform komisyonu · Mutabakat ${settlementCode} (${load.title})`,
+    });
+  }
+
+  return { created: true, settlement: insertedSettlement[0] ?? null };
 }
 
 export const apiRouter = Router();
@@ -1043,7 +1377,7 @@ apiRouter.get('/dashboard/summary', requireAuth, async (req: AuthRequest, res) =
         activeShipments: activeShipments.length,
         completedJobs: allLoads.filter(
           (l) =>
-            l.status === 'completed' &&
+            (l.status === 'delivered' || l.status === 'completed') &&
             (me.role === 'admin' ||
               l.customerId === me.id ||
               l.assignedCarrierId === me.id ||
@@ -1142,7 +1476,7 @@ apiRouter.get('/loads', requireAuth, async (req: AuthRequest, res) => {
     if (scope === 'active') {
       rows = rows.filter((r) => r.status === 'assigned' || r.status === 'in_transit');
     } else if (scope === 'completed') {
-      rows = rows.filter((r) => r.status === 'completed');
+      rows = rows.filter((r) => r.status === 'delivered' || r.status === 'completed');
     }
 
     if (vehicleFilter) {
@@ -1188,8 +1522,9 @@ apiRouter.get('/loads', requireAuth, async (req: AuthRequest, res) => {
         const pendingPrices = loadOffers
           .filter((o) => o.status === 'pending' || o.status === 'accepted')
           .map((o) => o.counterPrice ?? o.price);
+        const { pickupPin: _p, deliveryPin: _d, ...safeLoad } = r;
         return {
-          ...r,
+          ...safeLoad,
           customerName: userMap.get(r.customerId)?.fullName ?? 'Müşteri',
           carrierName: r.assignedCarrierId
             ? userMap.get(r.assignedCarrierId)?.fullName ?? 'Taşıyıcı'
@@ -1207,6 +1542,8 @@ apiRouter.get('/loads', requireAuth, async (req: AuthRequest, res) => {
 
 const createLoadSchema = z.object({
   title: z.string().trim().min(3).max(150),
+  cargoType: z.string().trim().max(100).nullable().optional(),
+  targetDate: z.string().trim().max(40).nullable().optional(),
   description: z.string().trim().max(1000).optional(),
   vehicleType: z.string().trim().min(1).max(60),
   pickupAddress: z.string().trim().min(3).max(300),
@@ -1219,6 +1556,7 @@ const createLoadSchema = z.object({
   lengthCm: z.number().nonnegative().nullable().optional(),
   widthCm: z.number().nonnegative().nullable().optional(),
   heightCm: z.number().nonnegative().nullable().optional(),
+  auctionDurationMinutes: z.number().int().min(5).max(10080).optional().default(30),
 });
 
 apiRouter.post('/loads', requireAuth, async (req: AuthRequest, res) => {
@@ -1230,13 +1568,17 @@ apiRouter.post('/loads', requireAuth, async (req: AuthRequest, res) => {
   }
 
   try {
-        const requestCode = generateEntityCode('TLP');
+    const requestCode = generateEntityCode('TLP');
+    const durationMinutes = parsed.data.auctionDurationMinutes ?? 30;
+    const auctionEndsAt = new Date(Date.now() + durationMinutes * 60_000);
     const created = await db
       .insert(loadRequests)
       .values({
         requestCode,
         customerId: req.dbUser!.id,
         title: parsed.data.title,
+        cargoType: parsed.data.cargoType ?? null,
+        targetDate: parsed.data.targetDate ?? null,
         description: parsed.data.description || null,
         vehicleType: parsed.data.vehicleType,
         pickupAddress: parsed.data.pickupAddress,
@@ -1249,6 +1591,9 @@ apiRouter.post('/loads', requireAuth, async (req: AuthRequest, res) => {
         lengthCm: parsed.data.lengthCm ?? null,
         widthCm: parsed.data.widthCm ?? null,
         heightCm: parsed.data.heightCm ?? null,
+        auctionDurationMinutes: durationMinutes,
+        auctionEndsAt,
+        auctionExtendedCount: 0,
         status: 'open',
       })
       .returning();
@@ -1401,9 +1746,71 @@ apiRouter.get('/loads/:id', requireAuth, async (req: AuthRequest, res) => {
       };
     }
 
+    const settlementRows = isParticipant
+      ? await db
+          .select()
+          .from(settlements)
+          .where(eq(settlements.requestId, id))
+          .limit(1)
+      : [];
+
+    // Rank active bids lowest-first for live auction standings
+    const rankedActiveOffers = offerRows
+      .filter((o) => o.status === 'pending' || o.status === 'accepted')
+      .map((o) => ({
+        ...o,
+        effectivePrice: o.counterPrice ?? o.price,
+      }))
+      .sort((a, b) => {
+        if (a.effectivePrice !== b.effectivePrice) return a.effectivePrice - b.effectivePrice;
+        return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      });
+
+    const lowestActiveOffer = rankedActiveOffers[0]?.effectivePrice ?? null;
+    const minBidRule =
+      lowestActiveOffer !== null ? getMinimumNextBid(lowestActiveOffer) : null;
+
+    const myRankIdx = rankedActiveOffers.findIndex((o) => o.carrierId === me.id);
+    const myStanding =
+      myRankIdx >= 0
+        ? {
+            rank: myRankIdx + 1,
+            totalBids: rankedActiveOffers.length,
+            myOfferId: rankedActiveOffers[myRankIdx].id,
+            myPrice: rankedActiveOffers[myRankIdx].effectivePrice,
+            leaderAmount: lowestActiveOffer,
+          }
+        : null;
+
+    const carrierEligibility =
+      me.role === 'tasiyici' || me.role === 'driver'
+        ? await checkCarrierBidEligibility(me, load)
+        : null;
+
+    // PIN visibility boundary: ONLY shipper (customer) or admin sees PINs, and deliveryPin unlocks when in_transit
+    const isCustomerOrAdmin = me.role === 'admin' || load.customerId === me.id;
+    const canViewPickupPin =
+      isCustomerOrAdmin &&
+      (load.status === 'assigned' ||
+        load.status === 'in_transit' ||
+        load.status === 'delivered' ||
+        load.status === 'completed');
+    const canViewDeliveryPin =
+      isCustomerOrAdmin &&
+      (load.status === 'in_transit' ||
+        load.status === 'delivered' ||
+        load.status === 'completed');
+
+    const { pickupPin, deliveryPin, ...loadWithoutPins } = load;
+
     res.json({
       load: {
-        ...load,
+        ...loadWithoutPins,
+        pickupPin: canViewPickupPin ? pickupPin : null,
+        deliveryPin: canViewDeliveryPin ? deliveryPin : null,
+        lowestOffer: lowestActiveOffer,
+        minNextAllowedBid: minBidRule?.maxAllowedBid ?? null,
+        minDecrementStep: minBidRule?.minStep ?? null,
         customerName: userMap.get(load.customerId)?.fullName ?? 'Müşteri',
         carrierName: load.assignedCarrierId
           ? userMap.get(load.assignedCarrierId)?.fullName ?? 'Taşıyıcı'
@@ -1416,13 +1823,29 @@ apiRouter.get('/loads/:id', requireAuth, async (req: AuthRequest, res) => {
             ? userMap.get(load.assignedCarrierId)?.phone ?? null
             : null,
       },
-      offers: visibleOffers.map((o, idx) => ({
-        ...o,
-        rank: idx + 1,
-        carrierName: userMap.get(o.carrierId)?.fullName ?? 'Taşıyıcı',
-        carrierCompany: userMap.get(o.carrierId)?.companyName ?? null,
-      })),
+      offers: visibleOffers.map((o, idx) => {
+        const effectivePrice = o.counterPrice ?? o.price;
+        return {
+          ...o,
+          rank: idx + 1,
+          isBestPrice:
+            lowestActiveOffer !== null &&
+            effectivePrice === lowestActiveOffer &&
+            (o.status === 'pending' || o.status === 'accepted'),
+          carrierName: userMap.get(o.carrierId)?.fullName ?? 'Taşıyıcı',
+          carrierCompany: userMap.get(o.carrierId)?.companyName ?? null,
+        };
+      }),
+      myStanding,
+      carrierEligibility: carrierEligibility
+        ? {
+            eligible: carrierEligibility.eligible,
+            reason: carrierEligibility.reason ?? null,
+            missingDocs: carrierEligibility.missingDocs,
+          }
+        : null,
       contract: contractRows[0] ?? null,
+      settlement: settlementRows[0] ?? null,
       messages: messageRows.map((m) => ({
         ...m,
         senderName: m.senderId ? userMap.get(m.senderId)?.fullName ?? 'Kullanıcı' : 'Sistem',
@@ -1437,7 +1860,7 @@ apiRouter.get('/loads/:id', requireAuth, async (req: AuthRequest, res) => {
 });
 
 const statusUpdateSchema = z.object({
-  status: z.enum(['open', 'assigned', 'in_transit', 'completed', 'cancelled']),
+  status: z.enum(['open', 'assigned', 'in_transit', 'delivered', 'completed', 'cancelled']),
   recipientName: z.string().trim().max(120).optional(),
   recipientPhone: z.string().trim().max(40).optional(),
   recipientRole: z.string().trim().max(60).optional(),
@@ -1474,31 +1897,37 @@ apiRouter.patch('/loads/:id/status', requireAuth, async (req: AuthRequest, res) 
       return res.status(403).json({ error: 'Bu ilanı güncelleme yetkiniz yok.' });
     }
 
+    const isFinalDelivery =
+      parsed.data.status === 'delivered' || parsed.data.status === 'completed';
+    const wasAlreadyDelivered =
+      load.status === 'delivered' || load.status === 'completed';
+
     const updatedLoad = await db.transaction(async (tx) => {
+      const now = new Date();
       const updated = await tx
         .update(loadRequests)
         .set({
           status: parsed.data.status,
-          ...(parsed.data.status === 'completed'
+          ...(isFinalDelivery
             ? {
-                deliveredAt: new Date(),
-                recipientName: parsed.data.recipientName || null,
-                recipientPhone: parsed.data.recipientPhone || null,
-                recipientRole: parsed.data.recipientRole || null,
+                deliveredAt: load.deliveredAt ?? now,
+                recipientName: parsed.data.recipientName || load.recipientName || null,
+                recipientPhone: parsed.data.recipientPhone || load.recipientPhone || null,
+                recipientRole: parsed.data.recipientRole || load.recipientRole || null,
               }
             : {}),
-          updatedAt: new Date(),
+          updatedAt: now,
         })
         .where(eq(loadRequests.id, id))
         .returning();
 
-      if (parsed.data.status === 'completed' || parsed.data.status === 'in_transit') {
-        const bridgeStatus = parsed.data.status === 'completed' ? 'tamamlandı' : 'aktif';
+      if (isFinalDelivery || parsed.data.status === 'in_transit') {
+        const bridgeStatus = isFinalDelivery ? 'tamamlandı' : 'aktif';
         await tx
           .update(assignments)
           .set({
             status: bridgeStatus,
-            updatedAt: new Date(),
+            updatedAt: now,
           })
           .where(eq(assignments.requestId, id));
 
@@ -1506,78 +1935,36 @@ apiRouter.patch('/loads/:id/status', requireAuth, async (req: AuthRequest, res) 
           .update(trips)
           .set({
             status: bridgeStatus,
-            updatedAt: new Date(),
+            updatedAt: now,
           })
           .where(eq(trips.requestId, id));
       } else if (parsed.data.status === 'cancelled') {
         await tx
           .update(trips)
-          .set({ status: 'iptal', updatedAt: new Date() })
+          .set({ status: 'iptal', updatedAt: now })
           .where(eq(trips.requestId, id));
       }
 
       if (
         load.assignedVehicleId &&
         (parsed.data.status === 'in_transit' ||
-          parsed.data.status === 'completed' ||
+          isFinalDelivery ||
           parsed.data.status === 'cancelled')
       ) {
         await tx
           .update(vehicles)
           .set({
             status: parsed.data.status === 'in_transit' ? 'seferde' : 'boşta',
-            updatedAt: new Date(),
+            updatedAt: now,
           })
           .where(eq(vehicles.id, load.assignedVehicleId));
       }
 
-      if (parsed.data.status === 'completed' && load.status !== 'completed') {
-        const existingInv = await tx
-          .select({ id: invoices.id })
-          .from(invoices)
-          .where(eq(invoices.requestId, id))
-          .limit(1);
-
-        if (!existingInv[0]) {
-          const contractRows = await tx
-            .select()
-            .from(contracts)
-            .where(eq(contracts.requestId, id))
-            .limit(1);
-
-          const acceptedOfferRows = !contractRows[0]
-            ? await tx
-                .select()
-                .from(offers)
-                .where(and(eq(offers.requestId, id), eq(offers.status, 'accepted')))
-                .limit(1)
-            : [];
-
-          const agreedAmount =
-            contractRows[0]?.price ?? acceptedOfferRows[0]?.price ?? 0;
-
-          if (agreedAmount > 0) {
-            const inv = await tx
-              .insert(invoices)
-              .values({
-                requestId: load.id,
-                carrierId: load.assignedCarrierId ?? null,
-                customerId: load.customerId,
-                amount: agreedAmount,
-                source: 'auto_delivery',
-                notes: `Teslimat tamamlama otomatik faturası: ${load.title}`,
-              })
-              .returning();
-
-            const commission = Math.round(agreedAmount * 0.1 * 100) / 100;
-            await tx.insert(adminLedger).values({
-              requestId: load.id,
-              invoiceId: inv[0].id,
-              carrierId: load.assignedCarrierId ?? null,
-              amount: commission,
-              description: `%10 platform komisyonu (${load.title})`,
-            });
-          }
+      let settlementNote = '';
+      if (isFinalDelivery && !wasAlreadyDelivered) {
+        const stlResult = await triggerDeliverySettlementInTx(tx, updated[0], now);
+        if (stlResult.settlement) {
+          settlementNote = ` · %5 Komisyon: ₺${stlResult.settlement.commissionAmount.toLocaleString('tr-TR')}, Net Hakediş: ₺${stlResult.settlement.netPayoutAmount.toLocaleString('tr-TR')}`;
         }
       }
 
@@ -1585,12 +1972,11 @@ apiRouter.patch('/loads/:id/status', requireAuth, async (req: AuthRequest, res) 
         requestId: load.id,
         senderId: me.id,
         kind: 'status_card',
-        content:
-          parsed.data.status === 'completed'
-            ? `Teslimat tamamlandı${parsed.data.recipientName ? ` · Teslim Alan: ${parsed.data.recipientName}` : ''}. Otomatik fatura ve %10 komisyon işlendi.`
-            : parsed.data.status === 'in_transit'
-            ? 'Yük teslim alındı ve sevkiyat yola çıktı.'
-            : `Sevkiyat durumu güncellendi: ${parsed.data.status}`,
+        content: isFinalDelivery
+          ? `Teslimat tamamlandı${parsed.data.recipientName ? ` · Teslim Alan: ${parsed.data.recipientName}` : ''}${settlementNote}.`
+          : parsed.data.status === 'in_transit'
+          ? 'Yük teslim alındı ve sevkiyat yola çıktı.'
+          : `Sevkiyat durumu güncellendi: ${parsed.data.status}`,
       });
 
       return updated[0];
@@ -1612,8 +1998,307 @@ apiRouter.patch('/loads/:id/status', requireAuth, async (req: AuthRequest, res) 
   }
 });
 
+// Stage 1: Pickup Verification (QR or 6-digit pickupPin -> status: in_transit)
+const verifyPickupSchema = z.object({
+  pin: z.string().trim().min(6).max(160),
+  lat: z.number().finite().nullable().optional(),
+  lng: z.number().finite().nullable().optional(),
+});
+
+apiRouter.post('/loads/:id/verify-pickup', requireAuth, async (req: AuthRequest, res) => {
+  const id = String(req.params.id);
+  const me = req.dbUser!;
+  const parsed = verifyPickupSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Geçerli bir 6 haneli Yükleme PIN kodu veya QR kod girin.' });
+  }
+
+  try {
+    const existing = await db
+      .select()
+      .from(loadRequests)
+      .where(eq(loadRequests.id, id))
+      .limit(1);
+    const load = existing[0];
+    if (!load) return res.status(404).json({ error: 'İlan bulunamadı.' });
+
+    const isAssignedDriver =
+      load.assignedDriverUserId === me.id ||
+      (!!load.assignedDriverEmail &&
+        load.assignedDriverEmail.toLowerCase() === me.email.toLowerCase());
+
+    const canVerify =
+      me.role === 'admin' || load.assignedCarrierId === me.id || isAssignedDriver;
+    if (!canVerify) {
+      return res
+        .status(403)
+        .json({ error: 'Yükleme doğrulamasını yalnızca atanan taşıyıcı/sürücü veya admin yapabilir.' });
+    }
+
+    if (load.status !== 'assigned') {
+      return res
+        .status(400)
+        .json({ error: 'Yükleme doğrulaması yalnızca "Atandı" durumundaki yükler için yapılabilir.' });
+    }
+
+    const extractedPin = extractSixDigitPinFromInput(parsed.data.pin, 'PICKUP', load.id);
+    if (!timingSafePinMatch(load.pickupPin, extractedPin)) {
+      return res.status(400).json({ error: 'Hatalı Yükleme PIN / QR kodu. Göndericiden kodu teyit edin.' });
+    }
+
+    const now = new Date();
+    const updated = await db.transaction(async (tx) => {
+      const saved = await tx
+        .update(loadRequests)
+        .set({
+          status: 'in_transit',
+          pickupVerifiedAt: now,
+          pickupVerifiedLat: parsed.data.lat ?? null,
+          pickupVerifiedLng: parsed.data.lng ?? null,
+          updatedAt: now,
+        })
+        .where(eq(loadRequests.id, id))
+        .returning();
+
+      await tx
+        .update(assignments)
+        .set({ status: 'aktif', updatedAt: now })
+        .where(eq(assignments.requestId, id));
+
+      await tx
+        .update(trips)
+        .set({ status: 'aktif', updatedAt: now })
+        .where(eq(trips.requestId, id));
+
+      if (load.assignedVehicleId) {
+        await tx
+          .update(vehicles)
+          .set({ status: 'seferde', updatedAt: now })
+          .where(eq(vehicles.id, load.assignedVehicleId));
+      }
+
+      await tx.insert(jobMessages).values({
+        requestId: load.id,
+        senderId: me.id,
+        kind: 'status_card',
+        content:
+          '1. Aşama Yükleme QR/PIN doğrulandı. Sevkiyat "Yolda (in_transit)" konumuna geçti; alıcı için Teslimat PIN kodu ve canlı takip aktif edildi.',
+      });
+
+      return saved[0];
+    });
+
+    await pushNotification(
+      load.customerId,
+      'Yük Teslim Alındı · Sevkiyat Yolda',
+      `"${load.title}" yükleme PIN kodu doğrulandı. Canlı takip ve 6 haneli Teslimat PIN kodunuz ekranınızda aktif.`,
+      '/talepler'
+    );
+
+    const { pickupPin: _p, deliveryPin: _d, ...safeUpdated } = updated;
+    res.json({ ok: true, load: safeUpdated });
+  } catch (err) {
+    console.error('Pickup verification failed:', err);
+    res.status(500).json({ error: 'Yükleme doğrulaması tamamlanamadı.' });
+  }
+});
+
+// Stage 2: Delivery Verification (QR or 6-digit deliveryPin + 500m GPS proximity + POD photo -> status: delivered + 5% settlement)
+const verifyDeliverySchema = z.object({
+  pin: z.string().trim().min(6).max(160),
+  lat: z.number().finite().nullable().optional(),
+  lng: z.number().finite().nullable().optional(),
+  podPhotoUrl: z.string().max(1_800_000).nullable().optional(),
+  recipientName: z.string().trim().max(120).optional(),
+  recipientPhone: z.string().trim().max(40).optional(),
+  recipientRole: z.string().trim().max(60).optional(),
+});
+
+apiRouter.post('/loads/:id/verify-delivery', requireAuth, async (req: AuthRequest, res) => {
+  const id = String(req.params.id);
+  const me = req.dbUser!;
+  const parsed = verifyDeliverySchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res
+      .status(400)
+      .json({ error: 'Geçerli bir 6 haneli Teslimat PIN kodu/QR kod veya POD verisi girin.' });
+  }
+
+  // Validate POD data URL scheme strictly to prevent unsafe URL injection
+  const podPhoto = parsed.data.podPhotoUrl?.trim() || null;
+  if (
+    podPhoto &&
+    !/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(podPhoto)
+  ) {
+    return res
+      .status(400)
+      .json({ error: 'Teslimat fotoğrafı (POD) yalnızca JPEG, PNG veya WebP formatında olmalıdır.' });
+  }
+
+  try {
+    const existing = await db
+      .select()
+      .from(loadRequests)
+      .where(eq(loadRequests.id, id))
+      .limit(1);
+    const load = existing[0];
+    if (!load) return res.status(404).json({ error: 'İlan bulunamadı.' });
+
+    const isAssignedDriver =
+      load.assignedDriverUserId === me.id ||
+      (!!load.assignedDriverEmail &&
+        load.assignedDriverEmail.toLowerCase() === me.email.toLowerCase());
+
+    const canVerify =
+      me.role === 'admin' || load.assignedCarrierId === me.id || isAssignedDriver;
+    if (!canVerify) {
+      return res
+        .status(403)
+        .json({ error: 'Teslimat doğrulamasını yalnızca atanan taşıyıcı/sürücü veya admin yapabilir.' });
+    }
+
+    if (load.status !== 'in_transit') {
+      return res
+        .status(400)
+        .json({ error: 'Teslimat doğrulaması yalnızca "Yolda (in_transit)" durumundaki yükler için yapılabilir.' });
+    }
+
+    const extractedPin = extractSixDigitPinFromInput(parsed.data.pin, 'DELIVERY', load.id);
+    if (!timingSafePinMatch(load.deliveryPin, extractedPin)) {
+      return res.status(400).json({ error: 'Hatalı Teslimat PIN / QR kodu. Alıcıdan kodu teyit edin.' });
+    }
+
+    let deliveryDistanceMeters: number | null = null;
+    let deliveryProximityWarning = 0;
+    if (
+      typeof parsed.data.lat === 'number' &&
+      typeof parsed.data.lng === 'number' &&
+      typeof load.deliveryLat === 'number' &&
+      typeof load.deliveryLng === 'number'
+    ) {
+      deliveryDistanceMeters = Math.round(
+        haversineDistanceMeters(
+          parsed.data.lat,
+          parsed.data.lng,
+          load.deliveryLat,
+          load.deliveryLng
+        )
+      );
+      deliveryProximityWarning = deliveryDistanceMeters > DELIVERY_PROXIMITY_RADIUS_M ? 1 : 0;
+    }
+
+    const now = new Date();
+    const result = await db.transaction(async (tx) => {
+      const saved = await tx
+        .update(loadRequests)
+        .set({
+          status: 'delivered',
+          deliveredAt: now,
+          deliveredLat: parsed.data.lat ?? null,
+          deliveredLng: parsed.data.lng ?? null,
+          deliveryDistanceMeters,
+          deliveryProximityWarning,
+          podPhotoUrl: podPhoto,
+          recipientName: parsed.data.recipientName || load.recipientName || null,
+          recipientPhone: parsed.data.recipientPhone || load.recipientPhone || null,
+          recipientRole: parsed.data.recipientRole || load.recipientRole || null,
+          updatedAt: now,
+        })
+        .where(eq(loadRequests.id, id))
+        .returning();
+
+      await tx
+        .update(assignments)
+        .set({ status: 'tamamlandı', updatedAt: now })
+        .where(eq(assignments.requestId, id));
+
+      await tx
+        .update(trips)
+        .set({ status: 'tamamlandı', updatedAt: now })
+        .where(eq(trips.requestId, id));
+
+      if (load.assignedVehicleId) {
+        await tx
+          .update(vehicles)
+          .set({ status: 'boşta', updatedAt: now })
+          .where(eq(vehicles.id, load.assignedVehicleId));
+      }
+
+      const stlResult = await triggerDeliverySettlementInTx(tx, saved[0], now);
+
+      const proximityText =
+        deliveryDistanceMeters !== null
+          ? deliveryProximityWarning === 1
+            ? ` · GPS Uyarısı: Teslimat noktasına ${deliveryDistanceMeters} m (500 m sınırının dışında)`
+            : ` · GPS Doğrulandı (${deliveryDistanceMeters} m)`
+          : '';
+      const settlementText = stlResult.settlement
+        ? ` · Mutabakat (${stlResult.settlement.settlementCode}): %5 Komisyon ₺${stlResult.settlement.commissionAmount.toLocaleString('tr-TR')}, Net Hakediş ₺${stlResult.settlement.netPayoutAmount.toLocaleString('tr-TR')}`
+        : '';
+
+      await tx.insert(jobMessages).values({
+        requestId: load.id,
+        senderId: me.id,
+        kind: 'status_card',
+        content: `2. Aşama Teslimat QR/PIN doğrulandı (delivered)${parsed.data.recipientName ? ` · Teslim Alan: ${parsed.data.recipientName}` : ''}${podPhoto ? ' · POD Fotoğrafı eklendi' : ''}${proximityText}${settlementText}.`,
+      });
+
+      return { load: saved[0], settlement: stlResult.settlement };
+    });
+
+    await Promise.all([
+      pushNotification(
+        load.customerId,
+        'Teslimat Mühürlendi (Teslim Edildi)',
+        `"${load.title}" 6 haneli Teslimat PIN kodu ile teslim edildi.`,
+        '/talepler'
+      ),
+      pushNotification(
+        load.assignedCarrierId,
+        'Hakediş Kaydı Oluşturuldu',
+        result.settlement
+          ? `"${load.title}" teslim edildi. Net hakedişiniz ₺${result.settlement.netPayoutAmount.toLocaleString('tr-TR')} (%5 komisyon sonrası) mutabakat kayıtlarına aktarıldı.`
+          : `"${load.title}" teslim edildi olarak işlendi.`,
+        '/talepler'
+      ),
+    ]);
+
+    const { pickupPin: _p, deliveryPin: _d, ...safeLoad } = result.load;
+    res.json({
+      ok: true,
+      load: safeLoad,
+      settlement: result.settlement,
+      deliveryDistanceMeters,
+      deliveryProximityWarning: deliveryProximityWarning === 1,
+    });
+  } catch (err) {
+    console.error('Delivery verification failed:', err);
+    res.status(500).json({ error: 'Teslimat doğrulaması tamamlanamadı.' });
+  }
+});
+
+apiRouter.get('/settlements', requireAuth, async (req: AuthRequest, res) => {
+  const me = req.dbUser!;
+  try {
+    const rows =
+      me.role === 'admin'
+        ? await db.select().from(settlements).orderBy(desc(settlements.createdAt))
+        : await db
+            .select()
+            .from(settlements)
+            .where(or(eq(settlements.customerId, me.id), eq(settlements.carrierId, me.id)))
+            .orderBy(desc(settlements.createdAt));
+
+    res.json(rows);
+  } catch (err) {
+    console.error('Failed to fetch settlements:', err);
+    res.status(500).json({ error: 'Mutabakat kayıtları alınamadı.' });
+  }
+});
+
 const createOfferSchema = z.object({
   price: z.number().positive(),
+  estimatedDelivery: z.string().trim().max(80).nullable().optional(),
   message: z.string().trim().max(500).optional(),
   vehicleId: z.string().uuid().nullable().optional(),
   vehiclePlate: z.string().trim().max(30).nullable().optional(),
@@ -1651,45 +2336,116 @@ apiRouter.post('/loads/:id/offers', requireAuth, async (req: AuthRequest, res) =
       return res.status(400).json({ error: 'Kendi ilanınıza teklif veremezsiniz.' });
     }
 
-    let resolvedVehicleId = parsed.data.vehicleId ?? null;
-    let resolvedVehiclePlate = parsed.data.vehiclePlate ?? null;
-    let resolvedVehicleBrandModel = parsed.data.vehicleBrandModel ?? null;
+    // 1. Auction Countdown Lock Check
+    const nowMs = Date.now();
+    const endsAtMs = load.auctionEndsAt ? new Date(load.auctionEndsAt).getTime() : null;
+    if (endsAtMs !== null && endsAtMs <= nowMs) {
+      return res
+        .status(400)
+        .json({ error: 'İhale süresi dolduğu için yeni teklif girişi otomatik olarak kilitlendi.' });
+    }
 
-    if (!resolvedVehicleId) {
-      const myVehs = await db
-        .select()
-        .from(vehicles)
-        .where(eq(vehicles.carrierId, me.id))
-        .limit(2);
-      if (myVehs.length === 1) {
-        resolvedVehicleId = myVehs[0].id;
-        resolvedVehiclePlate = myVehs[0].plate;
-        resolvedVehicleBrandModel = myVehs[0].brandModel;
+    // 2. Carrier Document Approval (SRC, Psikoteknik, Ruhsat/K1-K2) & Vehicle Type/Capacity Filter
+    const eligibility = await checkCarrierBidEligibility(me, load, parsed.data.vehicleId);
+    if (!eligibility.eligible) {
+      return res.status(403).json({
+        error: eligibility.reason || 'Bu ilana teklif verme yetkiniz bulunmuyor.',
+        missingDocs: eligibility.missingDocs,
+      });
+    }
+
+    // 3. Minimum Decrement Step Check (%2 or ₺50 below current lowest bid)
+    const existingOffers = await db
+      .select()
+      .from(offers)
+      .where(and(eq(offers.requestId, requestId), eq(offers.status, 'pending')));
+
+    const activePrices = existingOffers.map((o) => o.counterPrice ?? o.price);
+    const currentLowest = activePrices.length > 0 ? Math.min(...activePrices) : null;
+
+    if (currentLowest !== null) {
+      const { minStep, maxAllowedBid } = getMinimumNextBid(currentLowest);
+      if (parsed.data.price > maxAllowedBid) {
+        return res.status(400).json({
+          error: `Yeni teklif mevcut en düşük tekliften (₺${currentLowest.toLocaleString('tr-TR')}) en az %2 veya ₺50 (min ₺${minStep.toLocaleString('tr-TR')}) daha düşük olmalıdır. Verilebilecek en yüksek tutar: ₺${maxAllowedBid.toLocaleString('tr-TR')}.`,
+          maxAllowedBid,
+          minStep,
+        });
       }
     }
 
-    const created = await db
-      .insert(offers)
-      .values({
-        requestId,
-        carrierId: me.id,
-        vehicleId: resolvedVehicleId,
-        vehiclePlate: resolvedVehiclePlate,
-        vehicleBrandModel: resolvedVehicleBrandModel,
-        price: parsed.data.price,
-        message: parsed.data.message || null,
-        status: 'pending',
-      })
-      .returning();
+    const matchedVeh = eligibility.matchedVehicle;
+    const resolvedVehicleId = parsed.data.vehicleId ?? matchedVeh?.id ?? null;
+    const resolvedVehiclePlate = parsed.data.vehiclePlate ?? matchedVeh?.plate ?? null;
+    const resolvedVehicleBrandModel =
+      parsed.data.vehicleBrandModel ?? matchedVeh?.brandModel ?? null;
+
+    const isNewLowestBid = currentLowest === null || parsed.data.price < currentLowest;
+    let auctionExtended = false;
+    let newAuctionEndsAt: Date | null = load.auctionEndsAt ?? null;
+
+    const created = await db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(offers)
+        .values({
+          requestId,
+          carrierId: me.id,
+          vehicleId: resolvedVehicleId,
+          vehiclePlate: resolvedVehiclePlate,
+          vehicleBrandModel: resolvedVehicleBrandModel,
+          bidderRole: me.role === 'driver' ? 'driver' : 'company',
+          bidderRating: me.rating ?? 4.8,
+          estimatedDelivery: parsed.data.estimatedDelivery ?? null,
+          price: parsed.data.price,
+          message: parsed.data.message || null,
+          status: 'pending',
+        })
+        .returning();
+
+      // 4. Anti-Sniping Rule: <60s remaining + new lowest bid => auto extend +60s
+      if (
+        endsAtMs !== null &&
+        isNewLowestBid &&
+        endsAtMs - nowMs > 0 &&
+        endsAtMs - nowMs < ANTI_SNIPING_THRESHOLD_MS
+      ) {
+        auctionExtended = true;
+        newAuctionEndsAt = new Date(endsAtMs + ANTI_SNIPING_EXTENSION_MS);
+        await tx
+          .update(loadRequests)
+          .set({
+            auctionEndsAt: newAuctionEndsAt,
+            auctionExtendedCount: (load.auctionExtendedCount ?? 0) + 1,
+            lastExtensionAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(loadRequests.id, requestId));
+
+        await tx.insert(jobMessages).values({
+          requestId,
+          senderId: null,
+          kind: 'status_card',
+          content:
+            'Yeni teklif geldi, süre 1 dakika uzatıldı (Anti-Sniping kuralı: son 60 saniyede en düşük teklif).',
+        });
+      }
+
+      return inserted[0];
+    });
 
     await pushNotification(
       load.customerId,
-      'Yeni Taşıma Teklifi',
-      `"${load.title}" ilanınıza ${parsed.data.price.toLocaleString('tr-TR')} TL teklif geldi.`,
+      auctionExtended ? 'Son Dakika Teklifi · Süre +1 Dk Uzatıldı' : 'Yeni Taşıma Teklifi',
+      `"${load.title}" ilanınıza ₺${parsed.data.price.toLocaleString('tr-TR')} teklif geldi.${auctionExtended ? ' İhale süresi 1 dakika uzatıldı.' : ''}`,
       '/gelen-teklifler'
     );
 
-    res.status(201).json(created[0]);
+    res.status(201).json({
+      ...created,
+      auctionExtended,
+      newAuctionEndsAt,
+      extensionMessage: auctionExtended ? 'Yeni teklif geldi, süre 1 dakika uzatıldı' : null,
+    });
   } catch (err) {
     console.error('Failed to submit offer:', err);
     res.status(500).json({ error: 'Teklif gönderilemedi.' });
@@ -1859,8 +2615,10 @@ apiRouter.patch('/offers/:id', requireAuth, async (req: AuthRequest, res) => {
     const finalPrice = offer.counterPrice ?? offer.price;
     const requestCode = resolveEntityCode(load.requestCode, 'TLP', load.id);
     const tripCode = resolveEntityCode(load.tripCode, 'TRP', load.id);
+    const { pickupPin, deliveryPin } = generateDistinctPinPair();
 
-    // Accepting offer atomically: assign carrier, generate Trip_ID work order, reject others, generate contract
+    // Accepting offer atomically: assign carrier, generate dual 6-digit PINs (pickupPin & deliveryPin),
+    // generate Trip_ID work order, reject others, and create contract
     await db.transaction(async (tx) => {
       await tx
         .update(offers)
@@ -1877,6 +2635,10 @@ apiRouter.patch('/offers/:id', requireAuth, async (req: AuthRequest, res) => {
         .set({
           requestCode,
           tripCode,
+          acceptedBidId: offer.id,
+          finalPrice,
+          pickupPin,
+          deliveryPin,
           assignedCarrierId: offer.carrierId,
           ...(offer.vehicleId ? { assignedVehicleId: offer.vehicleId } : {}),
           ...(offer.vehiclePlate ? { assignedVehiclePlate: offer.vehiclePlate } : {}),
@@ -2054,32 +2816,100 @@ apiRouter.patch('/offers/:id/counter', requireAuth, async (req: AuthRequest, res
       return res.status(403).json({ error: 'Bu teklif için pazarlık yetkiniz yok.' });
     }
 
-    const updated = await db
-      .update(offers)
-      .set({
-        counterPrice: parsed.data.counterPrice,
-        counterBy: me.id,
-        updatedAt: new Date(),
-      })
-      .where(eq(offers.id, offerId))
-      .returning();
+    const isCarrierRenewing = offer.carrierId === me.id && load.customerId !== me.id;
+    const nowMs = Date.now();
+    const endsAtMs = load.auctionEndsAt ? new Date(load.auctionEndsAt).getTime() : null;
 
-    await db.insert(jobMessages).values({
-      requestId: load.id,
-      senderId: me.id,
-      kind: 'counter_offer',
-      content: `Karşı teklif iletildi: ${parsed.data.counterPrice.toLocaleString('tr-TR')} TL${parsed.data.note ? ` (${parsed.data.note})` : ''}`,
+    if (isCarrierRenewing) {
+      if (endsAtMs !== null && endsAtMs <= nowMs) {
+        return res
+          .status(400)
+          .json({ error: 'İhale süresi dolduğu için teklif yenileme otomatik olarak kilitlendi.' });
+      }
+
+      const activeOffers = await db
+        .select()
+        .from(offers)
+        .where(and(eq(offers.requestId, load.id), eq(offers.status, 'pending')));
+
+      const currentLowest = Math.min(...activeOffers.map((o) => o.counterPrice ?? o.price));
+      const { minStep, maxAllowedBid } = getMinimumNextBid(currentLowest);
+
+      if (parsed.data.counterPrice > maxAllowedBid) {
+        return res.status(400).json({
+          error: `Yenilenen teklif mevcut en düşük tekliften (₺${currentLowest.toLocaleString('tr-TR')}) en az %2 veya ₺50 (min ₺${minStep.toLocaleString('tr-TR')}) daha düşük olmalıdır. Verilebilecek en yüksek tutar: ₺${maxAllowedBid.toLocaleString('tr-TR')}.`,
+          maxAllowedBid,
+          minStep,
+        });
+      }
+    }
+
+    let auctionExtended = false;
+    let newAuctionEndsAt: Date | null = load.auctionEndsAt ?? null;
+
+    const updated = await db.transaction(async (tx) => {
+      const savedOffer = await tx
+        .update(offers)
+        .set({
+          counterPrice: parsed.data.counterPrice,
+          counterBy: me.id,
+          updatedAt: new Date(),
+        })
+        .where(eq(offers.id, offerId))
+        .returning();
+
+      await tx.insert(jobMessages).values({
+        requestId: load.id,
+        senderId: me.id,
+        kind: 'counter_offer',
+        content: `Karşı teklif iletildi: ${parsed.data.counterPrice.toLocaleString('tr-TR')} TL${parsed.data.note ? ` (${parsed.data.note})` : ''}`,
+      });
+
+      // Anti-Sniping on carrier renewal within final 60s
+      if (
+        isCarrierRenewing &&
+        endsAtMs !== null &&
+        endsAtMs - nowMs > 0 &&
+        endsAtMs - nowMs < ANTI_SNIPING_THRESHOLD_MS
+      ) {
+        auctionExtended = true;
+        newAuctionEndsAt = new Date(endsAtMs + ANTI_SNIPING_EXTENSION_MS);
+        await tx
+          .update(loadRequests)
+          .set({
+            auctionEndsAt: newAuctionEndsAt,
+            auctionExtendedCount: (load.auctionExtendedCount ?? 0) + 1,
+            lastExtensionAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(loadRequests.id, load.id));
+
+        await tx.insert(jobMessages).values({
+          requestId: load.id,
+          senderId: null,
+          kind: 'status_card',
+          content:
+            'Yeni teklif geldi, süre 1 dakika uzatıldı (Anti-Sniping kuralı: son 60 saniyede en düşük teklif).',
+        });
+      }
+
+      return savedOffer[0];
     });
 
     const recipient = me.id === load.customerId ? offer.carrierId : load.customerId;
     await pushNotification(
       recipient,
-      'Yeni Karşı Teklif',
-      `"${load.title}" için ${parsed.data.counterPrice.toLocaleString('tr-TR')} TL karşı teklif var.`,
+      auctionExtended ? 'Son Dakika Teklifi · Süre +1 Dk Uzatıldı' : 'Yeni Karşı Teklif',
+      `"${load.title}" için ₺${parsed.data.counterPrice.toLocaleString('tr-TR')} karşı teklif var.${auctionExtended ? ' İhale süresi 1 dakika uzatıldı.' : ''}`,
       me.id === load.customerId ? '/tekliflerim' : '/gelen-teklifler'
     );
 
-    res.json(updated[0]);
+    res.json({
+      ...updated,
+      auctionExtended,
+      newAuctionEndsAt,
+      extensionMessage: auctionExtended ? 'Yeni teklif geldi, süre 1 dakika uzatıldı' : null,
+    });
   } catch (err) {
     console.error('Failed to send counter offer:', err);
     res.status(500).json({ error: 'Karşı teklif gönderilemedi.' });
@@ -3404,7 +4234,9 @@ apiRouter.get('/admin/carriers', async (_req, res) => {
       carrierUsers.map((c) => {
         const inv = allInvoices.filter((i) => i.carrierId === c.id);
         const done = allRequests.filter(
-          (r) => r.assignedCarrierId === c.id && r.status === 'completed'
+          (r) =>
+            r.assignedCarrierId === c.id &&
+            (r.status === 'delivered' || r.status === 'completed')
         );
         const fleetCount = allVehicles.filter((v) => v.carrierId === c.id).length;
         return {
@@ -3734,5 +4566,170 @@ apiRouter.get('/admin/departments', async (_req, res) => {
   } catch (err) {
     console.error('Admin departments failed:', err);
     res.status(500).json({ error: 'Departmanlar alınamadı.' });
+  }
+});
+
+const documentVerificationSchema = z.object({
+  srcApproved: z.boolean().optional(),
+  psikoteknikApproved: z.boolean().optional(),
+  ruhsatK1K2Approved: z.boolean().optional(),
+  documentsVerified: z.boolean().optional(),
+});
+
+apiRouter.patch('/admin/users/:id/documents', async (req: AuthRequest, res) => {
+  const userId = Number(req.params.id);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    return res.status(400).json({ error: 'Geçersiz kullanıcı ID.' });
+  }
+  const parsed = documentVerificationSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Geçersiz evrak onay verisi.' });
+  }
+
+  try {
+    const existingRows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+    const current = existingRows[0];
+    if (!current) return res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+
+    const nextSrc =
+      parsed.data.srcApproved !== undefined
+        ? parsed.data.srcApproved
+          ? 1
+          : 0
+        : parsed.data.documentsVerified !== undefined
+          ? parsed.data.documentsVerified
+            ? 1
+            : 0
+          : current.srcApproved;
+    const nextPsiko =
+      parsed.data.psikoteknikApproved !== undefined
+        ? parsed.data.psikoteknikApproved
+          ? 1
+          : 0
+        : parsed.data.documentsVerified !== undefined
+          ? parsed.data.documentsVerified
+            ? 1
+            : 0
+          : current.psikoteknikApproved;
+    const nextRuhsat =
+      parsed.data.ruhsatK1K2Approved !== undefined
+        ? parsed.data.ruhsatK1K2Approved
+          ? 1
+          : 0
+        : parsed.data.documentsVerified !== undefined
+          ? parsed.data.documentsVerified
+            ? 1
+            : 0
+          : current.ruhsatK1K2Approved;
+
+    const nextVerified =
+      parsed.data.documentsVerified !== undefined
+        ? parsed.data.documentsVerified
+          ? 1
+          : 0
+        : nextSrc === 1 && nextPsiko === 1 && nextRuhsat === 1
+          ? 1
+          : 0;
+
+    const updated = await db
+      .update(users)
+      .set({
+        srcApproved: nextSrc,
+        psikoteknikApproved: nextPsiko,
+        ruhsatK1K2Approved: nextRuhsat,
+        documentsVerified: nextVerified,
+        documentsVerifiedAt: nextVerified === 1 ? new Date() : null,
+        documentsVerifiedBy: nextVerified === 1 ? req.dbUser!.id : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userId))
+      .returning();
+
+    await db.insert(roleAuditLog).values({
+      userId,
+      action: nextVerified === 1 ? 'admin_documents_verified' : 'admin_documents_updated',
+      role: current.role,
+      department: `SRC:${nextSrc} PSIKO:${nextPsiko} RUHSAT_K1K2:${nextRuhsat}`,
+      changedBy: req.dbUser!.id,
+    });
+
+    if (nextVerified === 1) {
+      await pushNotification(
+        userId,
+        'Evraklarınız Onaylandı',
+        'SRC, Psikoteknik ve Ruhsat/K1-K2 evraklarınız Admin tarafından onaylandı. Artık ters ihalelere teklif verebilirsiniz.',
+        '/talepler'
+      );
+    }
+
+    res.json(updated[0]);
+  } catch (err) {
+    console.error('Admin document verification failed:', err);
+    res.status(500).json({ error: 'Evrak onay durumu güncellenemedi.' });
+  }
+});
+
+apiRouter.get('/admin/settlements', async (_req, res) => {
+  try {
+    const [rows, allUsers, allLoads] = await Promise.all([
+      db.select().from(settlements).orderBy(desc(settlements.createdAt)),
+      db.select({ id: users.id, fullName: users.fullName, email: users.email, companyName: users.companyName }).from(users),
+      db.select({ id: loadRequests.id, title: loadRequests.title, requestCode: loadRequests.requestCode }).from(loadRequests),
+    ]);
+
+    const userMap = new Map(allUsers.map((u) => [u.id, u]));
+    const loadMap = new Map(allLoads.map((l) => [l.id, l]));
+
+    const totalFinalPrice = rows.reduce((s, r) => s + Number(r.finalPrice), 0);
+    const totalCommission = rows.reduce((s, r) => s + Number(r.commissionAmount), 0);
+    const totalNetPayout = rows.reduce((s, r) => s + Number(r.netPayoutAmount), 0);
+
+    res.json({
+      summary: {
+        count: rows.length,
+        totalFinalPrice: Math.round(totalFinalPrice * 100) / 100,
+        totalCommission: Math.round(totalCommission * 100) / 100,
+        totalNetPayout: Math.round(totalNetPayout * 100) / 100,
+      },
+      items: rows.map((r) => ({
+        ...r,
+        loadTitle: loadMap.get(r.requestId)?.title ?? 'Yük Sevkiyatı',
+        customerName: r.customerId ? userMap.get(r.customerId)?.fullName || userMap.get(r.customerId)?.email || 'Müşteri' : '-',
+        carrierName: r.carrierId
+          ? userMap.get(r.carrierId)?.companyName || userMap.get(r.carrierId)?.fullName || userMap.get(r.carrierId)?.email || 'Taşıyıcı'
+          : '-',
+      })),
+    });
+  } catch (err) {
+    console.error('Admin settlements failed:', err);
+    res.status(500).json({ error: 'Mutabakat kayıtları alınamadı.' });
+  }
+});
+
+const settlementStatusSchema = z.object({
+  status: z.enum(['pending_payout', 'paid', 'disputed']),
+});
+
+apiRouter.patch('/admin/settlements/:id/status', async (req, res) => {
+  const id = String(req.params.id);
+  const parsed = settlementStatusSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Geçersiz mutabakat durumu.' });
+  }
+  try {
+    const updated = await db
+      .update(settlements)
+      .set({
+        status: parsed.data.status,
+        paidAt: parsed.data.status === 'paid' ? new Date() : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(settlements.id, id))
+      .returning();
+    if (!updated[0]) return res.status(404).json({ error: 'Mutabakat kaydı bulunamadı.' });
+    res.json(updated[0]);
+  } catch (err) {
+    console.error('Admin settlement status update failed:', err);
+    res.status(500).json({ error: 'Mutabakat durumu güncellenemedi.' });
   }
 });

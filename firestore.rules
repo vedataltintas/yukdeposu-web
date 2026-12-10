@@ -115,6 +115,12 @@ service cloud.firestore {
              isOptionalString(data, 'taxOffice', 120) &&
              isOptionalString(data, 'address', 300) &&
              isOptionalString(data, 'department', 80) &&
+             (!('documentsVerified' in data) || data.documentsVerified is bool) &&
+             (!('srcApproved' in data) || data.srcApproved is bool) &&
+             (!('psikoteknikApproved' in data) || data.psikoteknikApproved is bool) &&
+             (!('ruhsatK1K2Approved' in data) || data.ruhsatK1K2Approved is bool) &&
+             isOptionalString(data, 'documentsVerifiedBy', 128) &&
+             (!('documentsVerifiedAt' in data) || isValidTimestampField(data.documentsVerifiedAt)) &&
              isValidTimestampField(data.createdAt) &&
              isValidTimestampField(data.updatedAt);
     }
@@ -169,12 +175,55 @@ service cloud.firestore {
              isOptionalNumber(data, 'pickupLng') &&
              isOptionalNumber(data, 'deliveryLat') &&
              isOptionalNumber(data, 'deliveryLng') &&
-             data.status in ['open', 'assigned', 'in_transit', 'completed', 'cancelled'] &&
+             data.status in ['open', 'assigned', 'in_transit', 'delivered', 'completed', 'cancelled'] &&
+             isOptionalPositiveNumber(data, 'auctionDurationMinutes') &&
+             isOptionalString(data, 'auctionEndsAt', 40) &&
+             isOptionalPositiveNumber(data, 'auctionExtendedCount') &&
+             isOptionalString(data, 'lastExtensionAt', 40) &&
+             isOptionalPositiveNumber(data, 'finalPrice') &&
+             isOptionalString(data, 'pickupPinHash', 128) &&
+             isOptionalString(data, 'deliveryPinHash', 128) &&
+             (!('pickupVerifiedAt' in data) || isValidTimestampField(data.pickupVerifiedAt)) &&
+             isOptionalNumber(data, 'pickupVerifiedLat') &&
+             isOptionalNumber(data, 'pickupVerifiedLng') &&
+             isOptionalNumber(data, 'deliveredLat') &&
+             isOptionalNumber(data, 'deliveredLng') &&
+             isOptionalPositiveNumber(data, 'deliveryDistanceMeters') &&
+             (!('deliveryProximityWarning' in data) || data.deliveryProximityWarning is bool) &&
+             isOptionalString(data, 'podPhotoUrl', 800000) &&
              isOptionalString(data, 'recipientName', 120) &&
              isOptionalString(data, 'recipientPhone', 40) &&
              isOptionalString(data, 'recipientRole', 80) &&
              (!('driverAcceptedAt' in data) || isValidTimestampField(data.driverAcceptedAt)) &&
              (!('deliveredAt' in data) || isValidTimestampField(data.deliveredAt)) &&
+             isValidTimestampField(data.createdAt) &&
+             isValidTimestampField(data.updatedAt);
+    }
+
+    function isValidVerificationPinDoc(data) {
+      return data.requestId is string && isValidId(data.requestId) &&
+             data.customerId is string && isValidId(data.customerId) &&
+             data.pickupPin is string && data.pickupPin.matches('^[0-9]{6}$') &&
+             data.deliveryPin is string && data.deliveryPin.matches('^[0-9]{6}$') &&
+             data.pickupPin != data.deliveryPin &&
+             isValidTimestampField(data.createdAt) &&
+             isValidTimestampField(data.updatedAt);
+    }
+
+    function isValidSettlement(data) {
+      return data.settlementCode is string && data.settlementCode.size() >= 3 && data.settlementCode.size() <= 40 &&
+             data.requestId is string && isValidId(data.requestId) &&
+             isOptionalString(data, 'requestCode', 40) &&
+             data.customerId is string && isValidId(data.customerId) &&
+             data.carrierId is string && isValidId(data.carrierId) &&
+             data.finalPrice is number && data.finalPrice > 0 &&
+             data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 0.5 &&
+             data.commissionAmount is number && data.commissionAmount >= 0 &&
+             data.netPayoutAmount is number && data.netPayoutAmount >= 0 &&
+             data.status in ['pending_payout', 'paid', 'disputed'] &&
+             (!('deliveredAt' in data) || isValidTimestampField(data.deliveredAt)) &&
+             (!('paidAt' in data) || isValidTimestampField(data.paidAt)) &&
+             isOptionalString(data, 'notes', 500) &&
              isValidTimestampField(data.createdAt) &&
              isValidTimestampField(data.updatedAt);
     }
@@ -596,7 +645,7 @@ service cloud.firestore {
                        incoming().status == 'open' &&
                        !('assignedCarrierId' in incoming()) &&
                        incoming().keys().hasAll(['customerId', 'customerName', 'title', 'weightKg', 'vehicleType', 'pickupAddress', 'deliveryAddress', 'status', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['requestCode', 'customerId', 'customerName', 'title', 'cargoType', 'targetDate', 'description', 'weightKg', 'lengthCm', 'widthCm', 'heightCm', 'vehicleType', 'pickupAddress', 'deliveryAddress', 'pickupLat', 'pickupLng', 'deliveryLat', 'deliveryLng', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['requestCode', 'customerId', 'customerName', 'title', 'cargoType', 'targetDate', 'description', 'weightKg', 'lengthCm', 'widthCm', 'heightCm', 'vehicleType', 'pickupAddress', 'deliveryAddress', 'pickupLat', 'pickupLng', 'deliveryLat', 'deliveryLng', 'auctionDurationMinutes', 'auctionEndsAt', 'auctionExtendedCount', 'status', 'createdAt', 'updatedAt']) &&
                        isValidLoadRequest(incoming());
       allow update: if isSignedIn() &&
                        isValidId(requestId) &&
@@ -606,22 +655,22 @@ service cloud.firestore {
                        (
                          isAdmin() ||
                          (
-                           !(existing().status in ['completed', 'cancelled']) &&
+                           !(existing().status in ['delivered', 'completed', 'cancelled']) &&
                            (
-                             // Action 1: Customer assigns carrier (and generates Trip_ID / acceptedBidId) on offer acceptance or cancels
+                             // Action 1: Customer assigns carrier (and generates Trip_ID / acceptedBidId / PIN hashes) on offer acceptance or cancels
                              (
                                request.auth.uid == existing().customerId &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedBidId', 'tripCode', 'assignedCarrierId', 'assignedCarrierName', 'assignedVehicleId', 'assignedVehicleCode', 'assignedVehiclePlate', 'assignedVehicleBrandModel', 'assignedDriverUserId', 'assignedDriverName', 'updatedAt'])
+                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedBidId', 'finalPrice', 'pickupPinHash', 'deliveryPinHash', 'tripCode', 'assignedCarrierId', 'assignedCarrierName', 'assignedVehicleId', 'assignedVehicleCode', 'assignedVehiclePlate', 'assignedVehicleBrandModel', 'assignedDriverUserId', 'assignedDriverName', 'updatedAt'])
                              ) ||
-                             // Action 2: Assigned carrier attaches vehicle/driver, updates transit, or completes delivery
+                             // Action 2: Assigned carrier attaches vehicle/driver, verifies pickup/delivery PIN+GPS+POD, or completes delivery
                              (
                                ('assignedCarrierId' in existing()) &&
                                request.auth.uid == existing().assignedCarrierId &&
                                incoming().assignedCarrierId == existing().assignedCarrierId &&
-                               incoming().status in ['assigned', 'in_transit', 'completed'] &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tripCode', 'assignedVehicleId', 'assignedVehicleCode', 'assignedVehiclePlate', 'assignedVehicleBrandModel', 'assignedDriverId', 'assignedDriverCode', 'assignedDriverUserId', 'assignedDriverEmail', 'assignedDriverPhoneNormalized', 'assignedDriverName', 'recipientName', 'recipientPhone', 'recipientRole', 'deliveredAt', 'updatedAt'])
+                               incoming().status in ['assigned', 'in_transit', 'delivered', 'completed'] &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tripCode', 'assignedVehicleId', 'assignedVehicleCode', 'assignedVehiclePlate', 'assignedVehicleBrandModel', 'assignedDriverId', 'assignedDriverCode', 'assignedDriverUserId', 'assignedDriverEmail', 'assignedDriverPhoneNormalized', 'assignedDriverName', 'pickupVerifiedAt', 'pickupVerifiedLat', 'pickupVerifiedLng', 'deliveredLat', 'deliveredLng', 'deliveryDistanceMeters', 'deliveryProximityWarning', 'podPhotoUrl', 'recipientName', 'recipientPhone', 'recipientRole', 'deliveredAt', 'updatedAt'])
                              ) ||
-                             // Action 3: Assigned driver accepts job, starts live GPS transit, or completes delivery
+                             // Action 3: Assigned driver accepts job, verifies pickup/delivery PIN+GPS+POD, or completes delivery
                              (
                                (
                                  (('assignedDriverUserId' in existing()) && request.auth.uid == existing().assignedDriverUserId) ||
@@ -630,13 +679,47 @@ service cloud.firestore {
                                ) &&
                                ('assignedCarrierId' in existing()) &&
                                incoming().assignedCarrierId == existing().assignedCarrierId &&
-                               incoming().status in ['assigned', 'in_transit', 'completed'] &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['assignedDriverUserId', 'driverAcceptedAt', 'status', 'recipientName', 'recipientPhone', 'recipientRole', 'deliveredAt', 'updatedAt'])
+                               incoming().status in ['assigned', 'in_transit', 'delivered', 'completed'] &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['assignedDriverUserId', 'driverAcceptedAt', 'status', 'pickupVerifiedAt', 'pickupVerifiedLat', 'pickupVerifiedLng', 'deliveredLat', 'deliveredLng', 'deliveryDistanceMeters', 'deliveryProximityWarning', 'podPhotoUrl', 'recipientName', 'recipientPhone', 'recipientRole', 'deliveredAt', 'updatedAt'])
+                             ) ||
+                             // Action 4: Anti-sniping +60s extension triggered by an eligible bidder during final 60s of an open auction
+                             (
+                               existing().status == 'open' &&
+                               incoming().status == 'open' &&
+                               canBidOnLoads() &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['auctionEndsAt', 'auctionExtendedCount', 'lastExtensionAt', 'updatedAt'])
                              )
                            )
                          )
                        );
       allow delete: if isAdmin();
+
+      // Strictly customer-only & admin-only subcollection for plaintext 6-digit pickup/delivery PINs
+      match /verification_pins/{pinDocId} {
+        allow get: if isSignedIn() && isValidId(requestId) && isValidId(pinDocId) && (
+          isAdmin() ||
+          (exists(/databases/$(database)/documents/load_requests/$(requestId)) &&
+           get(/databases/$(database)/documents/load_requests/$(requestId)).data.customerId == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (isAdmin() || resource.data.customerId == request.auth.uid);
+        allow create: if isSignedIn() &&
+                         isValidId(requestId) &&
+                         isValidId(pinDocId) &&
+                         incoming().requestId == requestId &&
+                         incoming().keys().hasAll(['requestId', 'customerId', 'pickupPin', 'deliveryPin', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['requestId', 'customerId', 'pickupPin', 'deliveryPin', 'createdAt', 'updatedAt']) &&
+                         isValidVerificationPinDoc(incoming()) &&
+                         exists(/databases/$(database)/documents/load_requests/$(requestId)) &&
+                         (
+                           isAdmin() ||
+                           (
+                             incoming().customerId == request.auth.uid &&
+                             get(/databases/$(database)/documents/load_requests/$(requestId)).data.customerId == request.auth.uid
+                           )
+                         );
+        allow update: if isAdmin() && isValidVerificationPinDoc(incoming());
+        allow delete: if isAdmin();
+      }
 
       match /messages/{messageId} {
         allow get: if isSignedIn() && isValidId(messageId) && (
@@ -1277,6 +1360,42 @@ service cloud.firestore {
                        incoming().updatedBy == request.auth.uid &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['payloadJson', 'updatedBy', 'updatedAt']);
       allow delete: if false;
+    }
+
+    match /settlements/{settlementId} {
+      allow get: if isSignedIn() && isValidId(settlementId) && (
+        isAdmin() ||
+        existing().carrierId == request.auth.uid ||
+        existing().customerId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.carrierId == request.auth.uid ||
+        resource.data.customerId == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+                       isValidId(settlementId) &&
+                       incoming().keys().hasAll(['settlementCode', 'requestId', 'customerId', 'carrierId', 'finalPrice', 'commissionRate', 'commissionAmount', 'netPayoutAmount', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['settlementCode', 'requestId', 'requestCode', 'customerId', 'carrierId', 'finalPrice', 'commissionRate', 'commissionAmount', 'netPayoutAmount', 'status', 'deliveredAt', 'paidAt', 'notes', 'createdAt', 'updatedAt']) &&
+                       isValidSettlement(incoming()) &&
+                       (
+                         isAdmin() ||
+                         (
+                           exists(/databases/$(database)/documents/load_requests/$(incoming().requestId)) &&
+                           (
+                             get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedCarrierId == request.auth.uid ||
+                             (('assignedDriverUserId' in get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data) && get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedDriverUserId == request.auth.uid) ||
+                             (hasVerifiedTokenEmail() && ('assignedDriverEmail' in get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data) && get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedDriverEmail == request.auth.token.email) ||
+                             (hasVerifiedTokenPhone() && ('assignedDriverPhoneNormalized' in get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data) && get(/databases/$(database)/documents/load_requests/$(incoming().requestId)).data.assignedDriverPhoneNormalized == request.auth.token.phone_number)
+                           )
+                         )
+                       );
+      allow update: if isAdmin() &&
+                       isValidId(settlementId) &&
+                       isValidSettlement(incoming()) &&
+                       incoming().requestId == existing().requestId &&
+                       incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin();
     }
   }
 }

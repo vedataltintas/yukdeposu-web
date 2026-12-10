@@ -1,4 +1,4 @@
-export type EntityCodePrefix = 'DRV' | 'VEH' | 'TLP' | 'TRP' | 'ASN';
+export type EntityCodePrefix = 'DRV' | 'VEH' | 'TLP' | 'TRP' | 'ASN' | 'STL';
 export type VehicleStatus = 'boşta' | 'seferde';
 export type AssignmentBridgeStatus = 'bekliyor' | 'aktif' | 'tamamlandı';
 export type TripStatus = 'bekliyor' | 'aktif' | 'tamamlandı' | 'iptal';
