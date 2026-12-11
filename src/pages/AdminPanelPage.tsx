@@ -1179,7 +1179,9 @@ export function AdminPanelPage() {
                                   {d.licensePhotoUrl && (
                                     <img
                                       src={d.licensePhotoUrl}
-                                      alt={`${d.fullName} ehliyet`}
+                                      alt={`${d.fullName} sürücü ehliyet belgesi`}
+                                      loading="lazy"
+                                      decoding="async"
                                       className="h-9 w-12 rounded border object-cover shrink-0"
                                     />
                                   )}

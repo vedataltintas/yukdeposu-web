@@ -19,7 +19,6 @@ import {
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
 } from '@/components/ui/card';
 import {
   Dialog,
@@ -453,10 +452,15 @@ export function AuthPage() {
           </div>
           <img
             src="/assets/aistudio/yukdeposu-png_8b5c41fe.png"
-            alt="Yük Deposu — yukdeposu.com"
+            alt="Yük Deposu — Türkiye Dijital Yük Borsası Giriş Logosu"
+            width={80}
+            height={80}
+            decoding="async"
             className="mx-auto h-20 w-auto rounded-lg object-contain shadow-sm"
           />
-          <CardTitle className="text-2xl">{dict.auth.title}</CardTitle>
+          <h1 className="text-2xl font-semibold leading-none tracking-tight">
+            {dict.auth.title}
+          </h1>
           <CardDescription>{dict.auth.subtitle}</CardDescription>
         </CardHeader>
 

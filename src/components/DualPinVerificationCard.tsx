@@ -794,7 +794,13 @@ export const DualPinVerificationCard: React.FC<DualPinVerificationCardProps> = (
               <div className="mt-2 flex items-center gap-3">
                 <img
                   src={podPhotoUrl}
-                  alt="POD"
+                  alt={
+                    lang === 'tr'
+                      ? 'Yük Deposu teslimat kanıtı fotoğrafı (POD) önizlemesi'
+                      : 'Yük Deposu Proof of Delivery (POD) photo preview'
+                  }
+                  loading="lazy"
+                  decoding="async"
                   className="h-16 w-24 rounded-md border border-slate-200 object-cover"
                 />
                 <button
@@ -888,7 +894,13 @@ export const DualPinVerificationCard: React.FC<DualPinVerificationCardProps> = (
                 </p>
                 <img
                   src={load.podPhotoUrl}
-                  alt="Proof of Delivery"
+                  alt={
+                    lang === 'tr'
+                      ? 'Doğrulanmış nakliye teslimat kanıtı fotoğrafı (POD)'
+                      : 'Verified freight Proof of Delivery (POD) photo'
+                  }
+                  loading="lazy"
+                  decoding="async"
                   className="max-h-44 rounded-lg border border-emerald-200 object-contain bg-white"
                 />
               </div>

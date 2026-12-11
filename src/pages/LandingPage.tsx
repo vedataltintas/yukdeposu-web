@@ -18,6 +18,16 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { LeadForm } from '@/components/LeadForm';
+import { SeoHead } from '@/components/SeoHead';
+import { RegionalCorridorsSection } from '@/components/RegionalCorridorsSection';
+import { SeoFaqSection } from '@/components/SeoFaqSection';
+import {
+  DEFAULT_SEO_DESCRIPTION,
+  DEFAULT_SEO_TITLE,
+  buildFaqJsonLd,
+  buildOrganizationAndWebSiteJsonLd,
+  buildServiceJsonLd,
+} from '@/lib/seo-data';
 import { statusLabel, vehicleLabel } from '@/lib/constants';
 import { isDriverRole } from '@/lib/identifiers';
 import { useAuth } from '@/hooks/useAuth';
@@ -61,6 +71,17 @@ export function LandingPage() {
 
   return (
     <>
+      <SeoHead
+        title={DEFAULT_SEO_TITLE}
+        description={DEFAULT_SEO_DESCRIPTION}
+        canonicalPath="/"
+        robots="index, follow"
+        jsonLd={[
+          buildOrganizationAndWebSiteJsonLd(),
+          buildServiceJsonLd(),
+          buildFaqJsonLd(lang),
+        ]}
+      />
       <section className="gradient-hero relative overflow-hidden bg-[#010c1e] text-brand-foreground">
         <div
           aria-hidden="true"
@@ -68,7 +89,9 @@ export function LandingPage() {
         >
           <img
             src="/assets/aistudio/global-lojistik_e5fd7101.png"
-            alt=""
+            alt="Yük Deposu Türkiye dijital yük borsası — karayolu, denizyolu, demiryolu ve havayolu lojistik ağı"
+            fetchPriority="high"
+            decoding="async"
             className="h-full w-full object-cover object-center opacity-95"
           />
           <div className="absolute inset-0 bg-gradient-to-b from-[#010c1e]/35 via-[#010c1e]/30 to-[#010c1e]/65" />
@@ -182,7 +205,7 @@ export function LandingPage() {
             {openLoads.slice(0, 6).map((item) => {
               const isOpen = item.status === 'open';
               return (
-                <div
+                <article
                   key={item.id}
                   className="flex flex-col justify-between rounded-xl border border-border bg-card p-5 shadow-card space-y-3"
                 >
@@ -226,7 +249,7 @@ export function LandingPage() {
                       )}
                     </div>
                   )}
-                </div>
+                </article>
               );
             })}
           </div>
@@ -308,19 +331,23 @@ export function LandingPage() {
               ),
             },
           ].map((f) => (
-            <div
+            <article
               key={f.title}
               className="rounded-xl border border-border bg-card p-6 shadow-card transition-shadow hover:shadow-brand"
             >
               <div className="gradient-brand mb-4 flex h-12 w-12 items-center justify-center rounded-lg shadow-brand">
-                <f.icon className="h-6 w-6 text-brand-foreground" />
+                <f.icon className="h-6 w-6 text-brand-foreground" aria-hidden="true" />
               </div>
               <h3 className="text-lg font-semibold">{f.title}</h3>
               <p className="mt-2 text-sm text-muted-foreground">{f.desc}</p>
-            </div>
+            </article>
           ))}
         </div>
       </section>
+
+      <RegionalCorridorsSection />
+
+      <SeoFaqSection />
 
       <section className="container mx-auto px-4 py-20">
         <div className="gradient-hero relative overflow-hidden rounded-3xl px-6 py-16 text-center text-brand-foreground md:px-12">

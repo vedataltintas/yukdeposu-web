@@ -638,7 +638,9 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
       <div className="container mx-auto max-w-3xl px-4 py-8">
         <Card>
           <CardHeader>
-            <CardTitle>{t('Yeni Yük İlanı Oluştur', 'Create New Load Request')}</CardTitle>
+            <h1 className="text-xl font-semibold leading-none tracking-tight">
+              {t('Yeni Yük İlanı Oluştur', 'Create New Load Request')}
+            </h1>
             <CardDescription>
               {t(
                 'Taşınmasını istediğiniz yükün detaylarını ve güzergâhını girin.',

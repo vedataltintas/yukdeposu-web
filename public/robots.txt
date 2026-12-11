@@ -1,0 +1,26 @@
+# Yük Deposu (yukdeposu.com) — Robots Policy
+User-agent: *
+Allow: /
+Allow: /ihale
+Allow: /nakliye/
+Allow: /nakliyeci-kayit
+Allow: /nasil-calisir
+Allow: /hakkimizda
+Allow: /iletisim
+
+# Private user, carrier & admin areas
+Disallow: /admin
+Disallow: /dashboard
+Disallow: /profile
+Disallow: /settings
+Disallow: /panel
+Disallow: /yeni-ilan
+Disallow: /ilanlarim
+Disallow: /gelen-teklifler
+Disallow: /tekliflerim
+Disallow: /sozlesmeler
+Disallow: /tasiyici
+Disallow: /konum
+Disallow: /api/
+
+Sitemap: https://yukdeposu.com/sitemap.xml

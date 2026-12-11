@@ -1385,7 +1385,9 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                             {d.licensePhotoUrl && (
                               <img
                                 src={d.licensePhotoUrl}
-                                alt={`${d.fullName} license`}
+                                alt={`${d.fullName} — ${t('sürücü ehliyet belgesi', 'driver license document')}`}
+                                loading="lazy"
+                                decoding="async"
                                 className="h-10 w-14 rounded border object-cover shrink-0"
                               />
                             )}
@@ -2185,6 +2187,8 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                     <img
                       src={selectedDriver.licensePhotoUrl}
                       alt={`${selectedDriver.fullName} ${t('ehliyet fotoğrafı', 'license photo')}`}
+                      loading="lazy"
+                      decoding="async"
                       className="max-h-44 w-full object-contain"
                     />
                   </div>

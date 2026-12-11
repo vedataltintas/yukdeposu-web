@@ -7,6 +7,8 @@ import { LanguageProvider, useLanguage } from '@/hooks/useLanguage';
 import { Navbar } from '@/components/Navbar';
 import { MobileBottomNav } from '@/components/MobileBottomNav';
 import { WhatsAppButton } from '@/components/WhatsAppButton';
+import { SiteFooter } from '@/components/SiteFooter';
+import { SeoProvider, RouteSeoManager } from '@/components/SeoHead';
 import { LandingPage } from '@/pages/LandingPage';
 import { AuthPage } from '@/pages/AuthPage';
 import { DashboardPage } from '@/pages/DashboardPage';
@@ -16,6 +18,7 @@ import { ContractsPage } from '@/pages/ContractsPage';
 import { CarrierFleetPage } from '@/pages/CarrierFleetPage';
 import { AdminPanelPage } from '@/pages/AdminPanelPage';
 import { ReverseAuctionPage } from '@/pages/ReverseAuctionPage';
+import { CorridorLandingPage, CorporateSeoPage } from '@/pages/SeoInfoPage';
 import {
   getNetworkStatus,
   initNativeShell,
@@ -73,17 +76,27 @@ export default function App() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <LanguageProvider>
-        <AuthProvider>
-          <BrowserRouter>
-            <div className="min-h-dvh flex flex-col bg-background text-foreground">
-              {isOffline && <OfflineAlertBanner />}
-              <Navbar />
-              <main className="flex-1">
-                <Routes>
-                  <Route path="/" element={<LandingPage />} />
-                  <Route path="/auth" element={<AuthPage />} />
-                  <Route path="/ihale" element={<ReverseAuctionPage />} />
+      <SeoProvider>
+        <LanguageProvider>
+          <AuthProvider>
+            <BrowserRouter>
+              <RouteSeoManager />
+              <div className="min-h-dvh flex flex-col bg-background text-foreground">
+                {isOffline && <OfflineAlertBanner />}
+                <Navbar />
+                <main className="flex-1">
+                  <Routes>
+                    <Route path="/" element={<LandingPage />} />
+                    <Route path="/auth" element={<AuthPage />} />
+                    <Route path="/ihale" element={<ReverseAuctionPage />} />
+                    <Route path="/nakliye/:slug" element={<CorridorLandingPage />} />
+                    <Route path="/hakkimizda" element={<CorporateSeoPage mode="about" />} />
+                    <Route path="/nasil-calisir" element={<CorporateSeoPage mode="how-it-works" />} />
+                    <Route path="/iletisim" element={<CorporateSeoPage mode="contact" />} />
+                    <Route
+                      path="/nakliyeci-kayit"
+                      element={<CorporateSeoPage mode="carrier-register" />}
+                    />
                   <Route
                     path="/panel"
                     element={
@@ -166,14 +179,16 @@ export default function App() {
                   />
                   <Route path="*" element={<Navigate to="/" replace />} />
                 </Routes>
-              </main>
-              <WhatsAppButton />
-              <MobileBottomNav />
-            </div>
-            <Toaster richColors position="top-right" />
-          </BrowserRouter>
-        </AuthProvider>
-      </LanguageProvider>
+                </main>
+                <SiteFooter />
+                <WhatsAppButton />
+                <MobileBottomNav />
+              </div>
+              <Toaster richColors position="top-right" />
+            </BrowserRouter>
+          </AuthProvider>
+        </LanguageProvider>
+      </SeoProvider>
     </QueryClientProvider>
   );
 }
