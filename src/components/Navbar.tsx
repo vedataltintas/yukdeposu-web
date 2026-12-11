@@ -18,6 +18,7 @@ import {
   Bell,
   User,
   Gavel,
+  FileCheck2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -188,6 +189,11 @@ export function Navbar() {
         <Button variant="ghost" size="sm" className={itemClass} asChild>
           <Link to="/ihale" onClick={closeMenu}>
             <Gavel className="h-4 w-4" /> {t('Ters İhale', 'Auction')}
+          </Link>
+        </Button>
+        <Button variant="ghost" size="sm" className={itemClass} asChild>
+          <Link to="/surucu-belgeleri" onClick={closeMenu}>
+            <FileCheck2 className="h-4 w-4" /> {t('Sürücü Belgeleri', 'Driver Docs')}
           </Link>
         </Button>
         {user && (

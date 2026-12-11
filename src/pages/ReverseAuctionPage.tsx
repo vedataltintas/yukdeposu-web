@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Award,
   Bell,
@@ -16,6 +17,7 @@ import {
   PlusCircle,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   Star,
   TrendingDown,
   Truck,
@@ -34,6 +36,7 @@ import {
 import { ServiceContractTemplateCard } from '@/components/ServiceContractTemplateCard';
 import { LOAD_VEHICLE_TYPES, statusLabel, vehicleLabel } from '@/lib/constants';
 import { downloadContractPdf } from '@/lib/contract-pdf';
+import { evaluateFleetAssignmentCompliance } from '@/lib/fleet-compliance';
 import { getLiveRankMessage, getRankBadgeClasses } from '@/lib/identifiers';
 import {
   formatTurkishDateTime,
@@ -68,6 +71,7 @@ function roleDisplayLabel(u: AuctionUser, lang: 'tr' | 'en'): string {
 
 export function ReverseAuctionPage() {
   const { lang, t } = useLanguage();
+  const navigate = useNavigate();
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
 
   const [state, setState] = useState<ReverseAuctionState>(() => loadReverseAuctionState());
@@ -307,13 +311,11 @@ export function ReverseAuctionPage() {
     try {
       const next = acceptLoadBid(state, loadId, bidId);
       setState(next);
-      const createdContract = next.contracts.find((c) => c.requestId === loadId);
-      if (createdContract) {
-        setActiveContractId(createdContract.id);
-      }
+      saveReverseAuctionState(next);
       toast.success(
-        'Teklif kabul edildi! İlan atandı ve kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için otomatik açıldı.'
+        'Teklif onaylandı! Emanet (Escrow) ödeme sayfasına yönlendiriliyorsunuz.'
       );
+      navigate(`/odeme/${encodeURIComponent(loadId)}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('İşlem başarısız.', 'Action failed.'));
     }
@@ -998,7 +1000,7 @@ export function ReverseAuctionPage() {
                                       onClick={() => handleAcceptBid(selectedLoad.id, bid.id)}
                                     >
                                       <Check className="h-4 w-4" />
-                                      {t('Teklifi Kabul Et', 'Accept Bid')}
+                                      {t('Onayla ve Ödemeye Geç', 'Approve & Checkout')}
                                     </Button>
                                   ) : isAccepted ? (
                                     <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
@@ -1478,66 +1480,121 @@ export function ReverseAuctionPage() {
                               </Button>
                             </div>
                           ) : (
-                            <div className="rounded-xl border border-primary/25 bg-primary/5 p-4 space-y-3">
-                              <div className="text-sm font-semibold text-foreground">
-                                {t('Araç ve Sürücü Ata', 'Assign Vehicle and Driver')}
-                              </div>
-                              <div className="grid gap-3 md:grid-cols-3">
-                                <div className="space-y-1">
-                                  <Label>{t('Şirket Aracı (Plaka)', 'Company Vehicle (Plate)')}</Label>
-                                  <select
-                                    value={assignVehicleMap[load.id] ?? ''}
-                                    onChange={(e) =>
-                                      setAssignVehicleMap((prev) => ({
-                                        ...prev,
-                                        [load.id]: e.target.value,
-                                      }))
+                            (() => {
+                              const pickedVeh = companyVehicles.find((v) => v.id === assignVehicleMap[load.id]) || null;
+                              const pickedDrv = companyDrivers.find((d) => d.id === assignDriverMap[load.id]) || null;
+                              const compliance = evaluateFleetAssignmentCompliance({
+                                driver: pickedDrv
+                                  ? {
+                                      srcApproved: pickedDrv.srcApproved,
+                                      psikoteknikApproved: pickedDrv.psikoteknikApproved,
+                                      documentsVerified: Boolean(
+                                        pickedDrv.srcApproved && pickedDrv.psikoteknikApproved
+                                      ),
                                     }
-                                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-                                  >
-                                    <option value="">{t('Araç seçin...', 'Select vehicle...')}</option>
-                                    {companyVehicles.map((v) => (
-                                      <option key={v.id} value={v.id}>
-                                        {v.plate_number} · {v.model} ({v.status})
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-
-                                <div className="space-y-1">
-                                  <Label>{t('Şirket Sürücüsü', 'Company Driver')}</Label>
-                                  <select
-                                    value={assignDriverMap[load.id] ?? ''}
-                                    onChange={(e) =>
-                                      setAssignDriverMap((prev) => ({
-                                        ...prev,
-                                        [load.id]: e.target.value,
-                                      }))
+                                  : null,
+                                vehicle: pickedVeh
+                                  ? {
+                                      plate: pickedVeh.plate_number,
+                                      brandModel: pickedVeh.model,
+                                      vehicleType: pickedVeh.vehicle_type,
+                                      loadCapacityKg: pickedVeh.capacity_kg ?? null,
                                     }
-                                    className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-                                  >
-                                    <option value="">{t('Sürücü seçin...', 'Select driver...')}</option>
-                                    {companyDrivers.map((d) => (
-                                      <option key={d.id} value={d.id}>
-                                        {d.name} · {d.phone}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
+                                  : null,
+                                load: {
+                                  vehicleType: load.vehicle_type,
+                                  weightKg: load.weight,
+                                },
+                              });
+                              const isBlocked = Boolean((pickedVeh || pickedDrv) && !compliance.allowed);
+                              return (
+                                <div className="rounded-xl border border-primary/25 bg-primary/5 p-4 space-y-3">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="text-sm font-semibold text-foreground">
+                                      {t('Araç ve Sürücü Ata', 'Assign Vehicle and Driver')}
+                                    </div>
+                                    <span className="text-[11px] font-medium text-muted-foreground">
+                                      {t('Gerekli Araç:', 'Required:')} {vehicleLabel(load.vehicle_type, lang)} ·{' '}
+                                      {load.weight.toLocaleString(numLocale)} kg
+                                    </span>
+                                  </div>
+                                  <div className="grid gap-3 md:grid-cols-3">
+                                    <div className="space-y-1">
+                                      <Label>{t('Şirket Aracı (Plaka)', 'Company Vehicle (Plate)')}</Label>
+                                      <select
+                                        value={assignVehicleMap[load.id] ?? ''}
+                                        onChange={(e) =>
+                                          setAssignVehicleMap((prev) => ({
+                                            ...prev,
+                                            [load.id]: e.target.value,
+                                          }))
+                                        }
+                                        className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                                      >
+                                        <option value="">{t('Araç seçin...', 'Select vehicle...')}</option>
+                                        {companyVehicles.map((v) => (
+                                          <option key={v.id} value={v.id}>
+                                            {v.plate_number} · {v.model}
+                                            {v.capacity_kg ? ` (${v.capacity_kg.toLocaleString(numLocale)} kg)` : ''} ({v.status})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
 
-                                <div className="flex items-end">
-                                  <Button
-                                    type="button"
-                                    variant="hero"
-                                    className="w-full whitespace-nowrap"
-                                    onClick={() => handleCompanyAssign(load.id)}
-                                  >
-                                    <CheckCircle2 className="h-4 w-4" />
-                                    {t('Eşleştir ve Sürücüye Gönder', 'Pair & Notify Driver')}
-                                  </Button>
+                                    <div className="space-y-1">
+                                      <Label>{t('Şirket Sürücüsü (SRC / Psikoteknik)', 'Company Driver (SRC / Psychotech)')}</Label>
+                                      <select
+                                        value={assignDriverMap[load.id] ?? ''}
+                                        onChange={(e) =>
+                                          setAssignDriverMap((prev) => ({
+                                            ...prev,
+                                            [load.id]: e.target.value,
+                                          }))
+                                        }
+                                        className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                                      >
+                                        <option value="">{t('Sürücü seçin...', 'Select driver...')}</option>
+                                        {companyDrivers.map((d) => {
+                                          const docsOk = Boolean(d.srcApproved && d.psikoteknikApproved);
+                                          return (
+                                            <option key={d.id} value={d.id}>
+                                              {d.name} · {docsOk ? '✓ SRC & Psikoteknik Onaylı' : '⚠ SRC/Psikoteknik Eksik'}
+                                            </option>
+                                          );
+                                        })}
+                                      </select>
+                                    </div>
+
+                                    <div className="flex items-end">
+                                      <Button
+                                        type="button"
+                                        variant="hero"
+                                        disabled={!pickedVeh || !pickedDrv || isBlocked}
+                                        className="w-full whitespace-nowrap"
+                                        onClick={() => handleCompanyAssign(load.id)}
+                                      >
+                                        <CheckCircle2 className="h-4 w-4" />
+                                        {t('Eşleştir ve Sürücüye Gönder', 'Pair & Notify Driver')}
+                                      </Button>
+                                    </div>
+                                  </div>
+
+                                  {isBlocked && (
+                                    <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-900 space-y-1">
+                                      <div className="flex items-center gap-1.5 font-bold text-rose-800">
+                                        <ShieldAlert className="h-4 w-4 shrink-0 text-rose-600" />
+                                        {t('Atama Kilitlendi — Kurumsal Uyumluluk Uyarısı', 'Assignment Locked — Compliance Warning')}
+                                      </div>
+                                      {compliance.errors.map((errText, idx) => (
+                                        <p key={idx} className="pl-5 font-medium">
+                                          • {errText}
+                                        </p>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
-                              </div>
-                            </div>
+                              );
+                            })()
                           )}
                         </CardContent>
                       </Card>

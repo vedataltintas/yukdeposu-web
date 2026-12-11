@@ -228,6 +228,13 @@ const ROUTE_SEO_DEFAULTS: Record<string, SeoConfig> = {
     canonicalPath: '/nakliyeci-kayit',
     robots: 'index, follow',
   },
+  '/surucu-belgeleri': {
+    title: 'Sürücü Kaydı İstenen Belgeler | SRC, Psikoteknik, Ruhsat ve K1-K2 - Yük Deposu',
+    description:
+      'Yük Deposu sürücü ve nakliyeci kaydı için istenen zorunlu belgeler: Ehliyet, SRC 3/4, Psikoteknik raporu, Araç Ruhsatı, K1-K2 yetki belgesi, sigorta ve IBAN bilgileri.',
+    canonicalPath: '/surucu-belgeleri',
+    robots: 'index, follow',
+  },
   '/panel': {
     title: 'Operasyon Paneli | Yük Deposu',
     description: 'Yük Deposu kullanıcı operasyon ve sevkiyat yönetim paneli.',
@@ -276,6 +283,12 @@ const ROUTE_SEO_DEFAULTS: Record<string, SeoConfig> = {
     canonicalPath: '/tasiyici',
     robots: 'noindex, nofollow',
   },
+  '/filo/atama': {
+    title: 'Filo Şoför ve Araç Atama | Yük Deposu',
+    description: 'SRC/Psikoteknik ve araç kapasite uyumluluk doğrulamalı filo görev ataması.',
+    canonicalPath: '/filo/atama',
+    robots: 'noindex, nofollow',
+  },
   '/konum': {
     title: 'Canlı Konum Paylaşımı | Yük Deposu',
     description: 'Aktif sevkiyatınız için canlı GPS konum paylaşımını yönetin.',
@@ -292,6 +305,15 @@ export const RouteSeoManager: React.FC = () => {
       return {
         title: 'Yönetim Paneli | Yük Deposu',
         description: 'Yük Deposu kurumsal yönetim ve operasyon paneli.',
+        canonicalPath: pathname,
+        robots: 'noindex, nofollow',
+      };
+    }
+
+    if (pathname.startsWith('/odeme/') || pathname.startsWith('/checkout/')) {
+      return {
+        title: 'Emanet (Escrow) Ödeme | Yük Deposu',
+        description: 'Yük Deposu BDDK 6493 uyumlu güvenli emanet ödeme ve PIN aktivasyon ekranı.',
         canonicalPath: pathname,
         robots: 'noindex, nofollow',
       };

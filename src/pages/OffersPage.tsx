@@ -114,10 +114,11 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
     );
   }
 
-  const handleDecision = async (id: string, status: 'accepted' | 'rejected') => {
+  const handleDecision = async (id: string, status: 'accepted' | 'rejected', fallbackRequestId?: string) => {
     try {
       const result = await apiFetch<{
         ok?: boolean;
+        requestId?: string;
         tripCode?: string | null;
         contractId?: string | null;
       }>(`/api/offers/${id}`, {
@@ -127,15 +128,16 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
       toast.success(
         status === 'accepted'
           ? result?.tripCode
-            ? `Teklif kabul edildi (Trip_ID: ${result.tripCode}). Kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için açılıyor.`
-            : 'Teklif kabul edildi. Kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için açılıyor.'
+            ? `Teklif onaylandı (Trip_ID: ${result.tripCode}). Emanet (Escrow) ödeme sayfasına yönlendiriliyorsunuz.`
+            : 'Teklif onaylandı. Emanet (Escrow) ödeme sayfasına yönlendiriliyorsunuz.'
           : t('Teklif reddedildi.', 'Offer rejected.')
       );
       qc.invalidateQueries({ queryKey: ['offers'] });
       qc.invalidateQueries({ queryKey: ['loads'] });
       qc.invalidateQueries({ queryKey: ['contracts'] });
-      if (status === 'accepted' && result?.contractId) {
-        navigate(`/sozlesmeler?contract=${encodeURIComponent(result.contractId)}`);
+      const targetLoadId = result?.requestId || fallbackRequestId;
+      if (status === 'accepted' && targetLoadId) {
+        navigate(`/odeme/${encodeURIComponent(targetLoadId)}`);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('İşlem başarısız.', 'Action failed.'));
@@ -305,15 +307,15 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
                               size="sm"
                               variant={o.isBestPrice ? 'hero' : 'default'}
                               className="whitespace-nowrap"
-                              onClick={() => handleDecision(o.id, 'accepted')}
+                              onClick={() => handleDecision(o.id, 'accepted', o.requestId)}
                             >
                               <Check className="h-4 w-4" />
-                              {t('Teklifi Kabul Et', 'Accept Bid')}
+                              {t('Onayla ve Ödemeye Geç', 'Approve & Checkout')}
                             </Button>
                             <Button
                               size="sm"
                               variant="outline"
-                              onClick={() => handleDecision(o.id, 'rejected')}
+                              onClick={() => handleDecision(o.id, 'rejected', o.requestId)}
                             >
                               <X className="h-4 w-4" /> {t('Reddet', 'Reject')}
                             </Button>

@@ -42,6 +42,11 @@ interface TenderHybridPaymentCardProps {
   customerTaxNo?: string;
   carrierUid?: string | null;
   carrierName?: string | null;
+  onPaymentSuccess?: (info: {
+    method: 'kredi_karti' | 'havale_eft';
+    reference: string;
+    provider: string;
+  }) => Promise<void> | void;
 }
 
 export function TenderHybridPaymentCard({
@@ -53,6 +58,7 @@ export function TenderHybridPaymentCard({
   customerTaxNo,
   carrierUid,
   carrierName,
+  onPaymentSuccess,
 }: TenderHybridPaymentCardProps) {
   const { t } = useLanguage();
   const [method, setMethod] = useState<'kredi_karti' | 'havale_eft'>('kredi_karti');
@@ -172,6 +178,13 @@ export function TenderHybridPaymentCard({
       });
       saveBddkFinanceState({ ...state, auditLogs: [audit, ...state.auditLogs] });
       setExistingEntry(entry);
+      if (onPaymentSuccess) {
+        await onPaymentSuccess({
+          method: 'kredi_karti',
+          reference: entry.musteriDekontRef || `${provider.toUpperCase()}-3DS-****${cardLast4}`,
+          provider,
+        });
+      }
       toast.success(
         t(
           `Kredi kartı tahsilatı (${provider.toUpperCase()} %95/%5 Split) alındı. Tutar teslimat onayına kadar emanet havuzunda güvendedir.`,
@@ -227,10 +240,17 @@ export function TenderHybridPaymentCard({
       });
       saveBddkFinanceState({ ...state, auditLogs: [audit, ...state.auditLogs] });
       setExistingEntry(entry);
+      if (onPaymentSuccess) {
+        await onPaymentSuccess({
+          method: 'havale_eft',
+          reference: entry.musteriDekontRef || `EFT-${ihaleKodu}`,
+          provider: 'banka_havale',
+        });
+      }
       toast.success(
         t(
-          'Banka havalesi dekontunuz alındı. İlan durumu "Muhasebe Havale Onayı Bekliyor" olarak güncellendi.',
-          'Bank transfer receipt received. Payment status updated to "Awaiting Accounting Approval".'
+          'Banka havalesi dekontunuz alındı. Tutar emanet havuzuna işlendi ve 6 haneli Yükleme Kodu oluşturuldu.',
+          'Bank transfer receipt received. Escrow activated and 6-digit Pickup PIN generated.'
         )
       );
     } finally {

@@ -1,4 +1,5 @@
 import { sortBidsReverseAuction } from '@/lib/identifiers';
+import { evaluateFleetAssignmentCompliance } from '@/lib/fleet-compliance';
 import {
   DEFAULT_SERVICE_CONTRACT_HTML,
   computeContractSha256,
@@ -29,6 +30,8 @@ export interface AuctionUser {
   address: string;
   city: string;
   vehicleSummary?: string;
+  srcApproved?: boolean;
+  psikoteknikApproved?: boolean;
 }
 
 export interface AuctionVehicle {
@@ -37,6 +40,7 @@ export interface AuctionVehicle {
   plate_number: string;
   vehicle_type: string;
   model: string;
+  capacity_kg?: number;
   assigned_driver_id: string | null;
   status: 'boşta' | 'seferde';
 }
@@ -60,6 +64,12 @@ export interface AuctionLoad {
   started_at: string | null;
   completed_at: string | null;
   created_at: string;
+  payment_status?: 'pending_payment' | 'escrow_held';
+  payment_method?: string | null;
+  payment_reference?: string | null;
+  paid_at?: string | null;
+  pickup_pin?: string | null;
+  delivery_pin?: string | null;
 }
 
 export interface AuctionBid {
@@ -310,6 +320,8 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       taxId: 'TCKN: 19283746501',
       address: 'Tuzla / İstanbul',
       city: 'İstanbul',
+      srcApproved: true,
+      psikoteknikApproved: true,
     },
     {
       id: 'usr-drv-emp-2',
@@ -322,6 +334,8 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       taxId: 'TCKN: 47291038462',
       address: 'Pendik / İstanbul',
       city: 'İstanbul',
+      srcApproved: true,
+      psikoteknikApproved: false,
     },
     {
       id: 'usr-drv-emp-3',
@@ -334,6 +348,8 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       taxId: 'TCKN: 51829304718',
       address: 'Kahramankazan / Ankara',
       city: 'Ankara',
+      srcApproved: true,
+      psikoteknikApproved: true,
     },
   ];
 
@@ -344,6 +360,7 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       plate_number: '34 MRM 104',
       vehicle_type: 'tir',
       model: 'Mercedes Actros 1848 · Tenteli Tır',
+      capacity_kg: 24000,
       assigned_driver_id: null,
       status: 'boşta',
     },
@@ -353,6 +370,7 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       plate_number: '34 MRM 285',
       vehicle_type: 'kamyon',
       model: 'Ford F-MAX · 10 Teker Kamyon',
+      capacity_kg: 10000,
       assigned_driver_id: null,
       status: 'boşta',
     },
@@ -362,6 +380,7 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       plate_number: '34 MRM 912',
       vehicle_type: 'kamyonet',
       model: 'Iveco Daily Frigo · Kamyonet',
+      capacity_kg: 3500,
       assigned_driver_id: 'usr-drv-emp-2',
       status: 'boşta',
     },
@@ -371,6 +390,7 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       plate_number: '06 TRS 551',
       vehicle_type: 'tir',
       model: 'Scania R450 · Tenteli Tır',
+      capacity_kg: 24000,
       assigned_driver_id: 'usr-drv-emp-3',
       status: 'boşta',
     },
@@ -594,10 +614,27 @@ export function loadReverseAuctionState(): ReverseAuctionState {
       return createInitialReverseAuctionState();
     }
     const fallback = createInitialReverseAuctionState();
+    const fallbackUsersById = new Map(fallback.users.map((u) => [u.id, u]));
+    const fallbackVehiclesById = new Map(fallback.vehicles.map((v) => [v.id, v]));
+    const hydratedUsers = parsed.users.map((u) => {
+      const def = fallbackUsersById.get(u.id);
+      return {
+        ...u,
+        srcApproved: u.srcApproved ?? def?.srcApproved ?? true,
+        psikoteknikApproved: u.psikoteknikApproved ?? def?.psikoteknikApproved ?? true,
+      };
+    });
+    const hydratedVehicles = (Array.isArray(parsed.vehicles) ? parsed.vehicles : fallback.vehicles).map((v) => {
+      const def = fallbackVehiclesById.get(v.id);
+      return {
+        ...v,
+        capacity_kg: v.capacity_kg ?? def?.capacity_kg,
+      };
+    });
     return {
       activeUserId: parsed.activeUserId || fallback.activeUserId,
-      users: parsed.users,
-      vehicles: Array.isArray(parsed.vehicles) ? parsed.vehicles : fallback.vehicles,
+      users: hydratedUsers,
+      vehicles: hydratedVehicles,
       loads: parsed.loads,
       bids: Array.isArray(parsed.bids) ? parsed.bids : fallback.bids,
       alerts: Array.isArray(parsed.alerts) ? parsed.alerts : fallback.alerts,
@@ -781,6 +818,9 @@ export function acceptLoadBid(
           accepted_bid_id: bidId,
           assigned_driver_id: autoDriverId,
           driver_notified_at: autoDriverId ? now : null,
+          payment_status: 'pending_payment',
+          pickup_pin: null,
+          delivery_pin: null,
         }
       : l
   );
@@ -960,6 +1000,28 @@ export function assignFleetToWonLoad(
   if (!load || !vehicle || !driver) {
     throw new Error('İlan, araç veya sürücü bilgisi eksik.');
   }
+
+  const compliance = evaluateFleetAssignmentCompliance({
+    driver: {
+      srcApproved: driver.srcApproved,
+      psikoteknikApproved: driver.psikoteknikApproved,
+      documentsVerified: Boolean(driver.srcApproved && driver.psikoteknikApproved),
+    },
+    vehicle: {
+      plate: vehicle.plate_number,
+      brandModel: vehicle.model,
+      vehicleType: vehicle.vehicle_type,
+      loadCapacityKg: vehicle.capacity_kg ?? null,
+    },
+    load: {
+      vehicleType: load.vehicle_type,
+      weightKg: load.weight,
+    },
+  });
+  if (!compliance.allowed) {
+    throw new Error(compliance.errors[0] || 'Atama uyumluluk kontrolünden geçemedi.');
+  }
+
   const now = new Date().toISOString();
 
   const nextVehicles = state.vehicles.map((v) =>
@@ -995,6 +1057,39 @@ export function assignFleetToWonLoad(
     loads: nextLoads,
     alerts: [nextAlert, ...state.alerts],
   };
+}
+
+export function confirmAuctionLoadPayment(
+  state: ReverseAuctionState,
+  loadId: string,
+  params: { method: string; reference: string }
+): { state: ReverseAuctionState; pickupPin: string; deliveryPin: string } {
+  const randomPin = () => String(100000 + Math.floor(Math.random() * 900000));
+  const pickupPin = randomPin();
+  let deliveryPin = randomPin();
+  while (deliveryPin === pickupPin) {
+    deliveryPin = randomPin();
+  }
+  const now = new Date().toISOString();
+  const nextState: ReverseAuctionState = {
+    ...state,
+    loads: state.loads.map((l) =>
+      l.id === loadId
+        ? {
+            ...l,
+            status: l.status === 'open' ? 'assigned' : l.status,
+            payment_status: 'escrow_held',
+            payment_method: params.method,
+            payment_reference: params.reference,
+            paid_at: now,
+            pickup_pin: pickupPin,
+            delivery_pin: deliveryPin,
+          }
+        : l
+    ),
+  };
+  saveReverseAuctionState(nextState);
+  return { state: nextState, pickupPin, deliveryPin };
 }
 
 export function driverStartShipment(

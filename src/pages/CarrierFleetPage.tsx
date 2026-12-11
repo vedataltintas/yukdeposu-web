@@ -23,6 +23,7 @@ import {
   Smartphone,
   Pencil,
   Save,
+  ShieldAlert,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -39,7 +40,8 @@ import { MapTracker } from '@/components/MapTracker';
 import { RoleDispatchPanel } from '@/components/RoleDispatchPanel';
 import { CarrierFinanceProfileCard } from '@/components/CarrierFinanceProfileCard';
 import { apiFetch } from '@/lib/api';
-import { statusLabel, vehicleLabel } from '@/lib/constants';
+import { LOAD_VEHICLE_TYPES, statusLabel, vehicleLabel } from '@/lib/constants';
+import { evaluateFleetAssignmentCompliance } from '@/lib/fleet-compliance';
 import { isDriverRole } from '@/lib/identifiers';
 import { getCurrentGpsPosition } from '@/lib/native-shell';
 import { useAuth } from '@/hooks/useAuth';
@@ -51,6 +53,7 @@ interface FleetVehicle {
   vehicleCode?: string;
   plate: string;
   brandModel: string | null;
+  vehicleType?: string | null;
   status?: 'boşta' | 'seferde';
   loadCapacityKg: number | null;
   chassisNo?: string | null;
@@ -70,6 +73,9 @@ interface FleetDriver {
   pairedAt?: string | null;
   licensePhotoUrl: string | null;
   vehicleId: string | null;
+  srcApproved?: boolean;
+  psikoteknikApproved?: boolean;
+  documentsVerified?: boolean;
 }
 
 interface FleetJob {
@@ -80,7 +86,10 @@ interface FleetJob {
   pickupAddress: string;
   deliveryAddress: string;
   weightKg?: number | null;
+  vehicleType?: string | null;
+  paymentStatus?: string | null;
   status: string;
+  assignedVehiclePlate?: string | null;
   assignedDriverId?: string | null;
   assignedDriverUserId?: string | null;
   assignedDriverEmail?: string | null;
@@ -214,13 +223,14 @@ async function compressImageToDataUrl(file: File): Promise<string> {
   });
 }
 
-export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'location' }) {
+export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'location' | 'assign' }) {
   const { role, dbUser } = useAuth();
   const { lang, t } = useLanguage();
   const qc = useQueryClient();
 
   const [plate, setPlate] = useState('');
   const [brandModel, setBrandModel] = useState('');
+  const [vehicleType, setVehicleType] = useState('kamyon_orta');
   const [capacityKg, setCapacityKg] = useState('');
   const [chassisNo, setChassisNo] = useState('');
   const [trackerDeviceNo, setTrackerDeviceNo] = useState('');
@@ -252,17 +262,18 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
   const [selectedDriverId, setSelectedDriverId] = useState<string | null>(null);
 
   const isDriver = isDriverRole(role);
+  const isFleetOrAssign = mode === 'fleet' || mode === 'assign';
 
   const { data, isLoading } = useQuery({
     queryKey: ['carrier-fleet'],
     queryFn: () => apiFetch<FleetResponse>('/api/carrier/fleet'),
-    enabled: mode === 'fleet' && !isDriver,
+    enabled: isFleetOrAssign && !isDriver,
   });
 
   const { data: driverTasks = [], isLoading: driverTasksLoading } = useQuery({
     queryKey: ['driver-assignments'],
     queryFn: () => apiFetch<DriverAssignmentItem[]>('/api/driver/assignments'),
-    enabled: mode === 'fleet' && isDriver,
+    enabled: isFleetOrAssign && isDriver,
   });
 
   const handleAddVehicle = async (e: React.FormEvent) => {
@@ -275,6 +286,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
           body: JSON.stringify({
             plate,
             brandModel,
+            vehicleType,
             loadCapacityKg: capacityKg ? Number(capacityKg) : null,
             chassisNo: chassisNo.trim() || null,
             trackerDeviceNo: trackerDeviceNo.trim() || null,
@@ -1113,17 +1125,48 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
 
   return (
     <div className="container mx-auto px-4 py-8 space-y-8">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">
-          {t('Taşıyıcı Filo & Görev Yönetimi', 'Carrier Fleet & Dispatch Management')}
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          {t(
-            'Araçlarınızı, sürücülerinizi (ehliyet fotoğrafı dahil) yönetin, işlere atama yapın ve teslimatları tamamlayın.',
-            'Manage vehicles and drivers (including license photos), assign them to loads, and complete deliveries.'
-          )}
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">
+            {mode === 'assign'
+              ? t('Filo Şoför & Araç Atama Merkezi', 'Fleet Driver & Vehicle Assignment Center')
+              : t('Taşıyıcı Filo & Görev Yönetimi', 'Carrier Fleet & Dispatch Management')}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {mode === 'assign'
+              ? t(
+                  'Kazanılan yüklere yalnızca SRC/Psikoteknik onaylı sürücü ve yükün araç tipi / tonaj kapasitesine uygun araç atayabilirsiniz.',
+                  'Assign only SRC/Psychotech verified drivers and capacity-compatible vehicles to won loads.'
+                )
+              : t(
+                  'Araçlarınızı, sürücülerinizi (ehliyet fotoğrafı dahil) yönetin, işlere atama yapın ve teslimatları tamamlayın.',
+                  'Manage vehicles and drivers (including license photos), assign them to loads, and complete deliveries.'
+                )}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant={mode === 'assign' ? 'default' : 'outline'} asChild>
+            <Link to="/filo/atama">{t('Şoför & Araç Atama', 'Driver & Vehicle Assign')}</Link>
+          </Button>
+          <Button size="sm" variant={mode === 'fleet' ? 'default' : 'outline'} asChild>
+            <Link to="/tasiyici">{t('Tüm Filo Paneli', 'Full Fleet Panel')}</Link>
+          </Button>
+        </div>
       </div>
+
+      {mode === 'assign' && !isLoading && (
+        <div className="rounded-xl border border-primary/30 bg-primary/5 p-3.5 text-xs text-foreground flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium">
+            {t(
+              'Otomatik Kurumsal Uyumluluk Aktif: SRC 3/4 + Psikoteknik belge kontrolü ve araç sınıfı/tonaj kapasite doğrulaması atama anında uygulanır.',
+              'Automated Compliance Active: SRC 3/4 + Psychotech document check and vehicle type/tonnage validation are enforced on assignment.'
+            )}
+          </span>
+          <a href="#fleet-assignment-board" className="font-semibold text-primary underline">
+            {t('Atama Listesine Git ↓', 'Jump to Assignments ↓')}
+          </a>
+        </div>
+      )}
 
       <RoleDispatchPanel allowCarrier />
 
@@ -1154,13 +1197,24 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
               </CardHeader>
               <CardContent className="space-y-4">
                 <form onSubmit={handleAddVehicle} className="space-y-2">
-                  <div className="grid gap-2 sm:grid-cols-3">
+                  <div className="grid gap-2 sm:grid-cols-4">
                     <Input
                       required
                       value={plate}
                       onChange={(e) => setPlate(e.target.value)}
                       placeholder={t('Plaka (34 ABC 12)', 'Plate (34 ABC 12)')}
                     />
+                    <select
+                      value={vehicleType}
+                      onChange={(e) => setVehicleType(e.target.value)}
+                      className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                    >
+                      {LOAD_VEHICLE_TYPES.filter((vt) => vt.value !== 'hepsi').map((vt) => (
+                        <option key={vt.value} value={vt.value}>
+                          {lang === 'en' ? vt.labelEn : vt.label}
+                        </option>
+                      ))}
+                    </select>
                     <Input
                       value={brandModel}
                       onChange={(e) => setBrandModel(e.target.value)}
@@ -1689,16 +1743,16 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
             </CardContent>
           </Card>
 
-          <Card>
+          <Card id="fleet-assignment-board" className={mode === 'assign' ? 'border-primary shadow-sm ring-1 ring-primary/20' : ''}>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <ClipboardCheck className="h-5 w-5 text-primary" />{' '}
-                {t('Atanan Görevler & Teslimat', 'Assigned Jobs & Delivery')} ({data?.jobs.length ?? 0})
+                {t('Atanan Görevler — Şoför & Araç Uyumluluk Ataması', 'Assigned Jobs — Driver & Vehicle Compliance Assignment')} ({data?.jobs.length ?? 0})
               </CardTitle>
               <CardDescription>
                 {t(
-                  'Size atanan taşıma işlerine araç ve sürücü atayın, sevkiyatı başlatın ve teslimat tamamlandığında alıcı bilgileriyle faturayı otomatik oluşturun.',
-                  'Assign vehicles and drivers to your jobs, start transit, and complete delivery with recipient details to trigger auto-invoicing.'
+                  'Seçilen sürücünün SRC 3/4 ve Psikoteknik onayı ile seçilen aracın tipi ve tonaj kapasitesi yük kriterleriyle otomatik doğrulanır.',
+                  'Selected driver SRC/Psychotech approvals and vehicle type/capacity are automatically validated against load requirements.'
                 )}
               </CardDescription>
             </CardHeader>
@@ -1714,6 +1768,32 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                     const currentTrip = tripByRequestId.get(job.id);
                     const selectedVeh = assignVehicle[job.id] ?? currentAssign?.vehicleId ?? '';
                     const selectedDrv = assignDriver[job.id] ?? currentAssign?.driverId ?? '';
+                    const pickedVehicleObj = data.vehicles.find((v) => v.id === selectedVeh) ?? null;
+                    const pickedDriverObj = data.drivers.find((d) => d.id === selectedDrv) ?? null;
+                    const compliance = evaluateFleetAssignmentCompliance({
+                      driver: pickedDriverObj
+                        ? {
+                            srcApproved: pickedDriverObj.srcApproved,
+                            psikoteknikApproved: pickedDriverObj.psikoteknikApproved,
+                            documentsVerified: pickedDriverObj.documentsVerified,
+                          }
+                        : null,
+                      vehicle: pickedVehicleObj
+                        ? {
+                            plate: pickedVehicleObj.plate,
+                            brandModel: pickedVehicleObj.brandModel,
+                            vehicleType: pickedVehicleObj.vehicleType,
+                            loadCapacityKg: pickedVehicleObj.loadCapacityKg,
+                          }
+                        : null,
+                      load: {
+                        vehicleType: job.vehicleType,
+                        weightKg: job.weightKg,
+                      },
+                    });
+                    const isComplianceBlocked = Boolean(
+                      (pickedDriverObj || pickedVehicleObj) && !compliance.allowed
+                    );
 
                     return (
                       <div key={job.id} className="p-4 space-y-3">
@@ -1734,6 +1814,17 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                                 <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium text-foreground">
                                   {t('Talep ID', 'Request ID')}:{' '}
                                   {job.requestCode || currentAssign?.requestCode}
+                                </span>
+                              )}
+                              {job.vehicleType && (
+                                <span className="rounded bg-blue-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
+                                  {vehicleLabel(job.vehicleType, lang)}
+                                  {job.weightKg ? ` · ${job.weightKg.toLocaleString(numLocale)} kg` : ''}
+                                </span>
+                              )}
+                              {job.assignedVehiclePlate && (
+                                <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700">
+                                  Plaka: {job.assignedVehiclePlate}
                                 </span>
                               )}
                               {currentAssign?.bridgeStatus && (
@@ -1783,53 +1874,83 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                         </div>
 
                         {job.status !== 'completed' && job.status !== 'cancelled' && (
-                          <div className="grid gap-2 sm:grid-cols-3 items-center">
-                            <select
-                              value={selectedVeh}
-                              onChange={(e) =>
-                                setAssignVehicle((prev) => ({
-                                  ...prev,
-                                  [job.id]: e.target.value,
-                                }))
-                              }
-                              className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
-                            >
-                              <option value="">{t('Araç Seçin...', 'Select Vehicle...')}</option>
-                              {data.vehicles.map((v) => (
-                                <option key={v.id} value={v.id}>
-                                  {v.vehicleCode ? `[${v.vehicleCode}] ` : ''}
-                                  {v.plate} {v.brandModel ? `(${v.brandModel})` : ''}
-                                </option>
-                              ))}
-                            </select>
+                          <div className="space-y-2.5">
+                            <div className="grid gap-2 sm:grid-cols-3 items-center">
+                              <select
+                                value={selectedVeh}
+                                onChange={(e) =>
+                                  setAssignVehicle((prev) => ({
+                                    ...prev,
+                                    [job.id]: e.target.value,
+                                  }))
+                                }
+                                className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                              >
+                                <option value="">{t('Araç Seçin...', 'Select Vehicle...')}</option>
+                                {data.vehicles.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.vehicleCode ? `[${v.vehicleCode}] ` : ''}
+                                    {v.plate}
+                                    {v.vehicleType ? ` · ${vehicleLabel(v.vehicleType, lang)}` : ''}
+                                    {v.brandModel ? ` (${v.brandModel})` : ''}
+                                    {v.loadCapacityKg ? ` · ${v.loadCapacityKg.toLocaleString(numLocale)} kg` : ''}
+                                  </option>
+                                ))}
+                              </select>
 
-                            <select
-                              value={selectedDrv}
-                              onChange={(e) =>
-                                setAssignDriver((prev) => ({
-                                  ...prev,
-                                  [job.id]: e.target.value,
-                                }))
-                              }
-                              className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
-                            >
-                              <option value="">{t('Sürücü Seçin...', 'Select Driver...')}</option>
-                              {data.drivers.map((d) => (
-                                <option key={d.id} value={d.id}>
-                                  {d.driverCode ? `[${d.driverCode}] ` : ''}
-                                  {d.fullName}
-                                </option>
-                              ))}
-                            </select>
+                              <select
+                                value={selectedDrv}
+                                onChange={(e) =>
+                                  setAssignDriver((prev) => ({
+                                    ...prev,
+                                    [job.id]: e.target.value,
+                                  }))
+                                }
+                                className="h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                              >
+                                <option value="">{t('Sürücü Seçin...', 'Select Driver...')}</option>
+                                {data.drivers.map((d) => {
+                                  const isApproved = Boolean(
+                                    d.documentsVerified || (d.srcApproved && d.psikoteknikApproved)
+                                  );
+                                  return (
+                                    <option key={d.id} value={d.id}>
+                                      {d.driverCode ? `[${d.driverCode}] ` : ''}
+                                      {d.fullName} · {isApproved ? '✓ SRC/Psikoteknik Onaylı' : '⚠ SRC/Psikoteknik Eksik'}
+                                    </option>
+                                  );
+                                })}
+                              </select>
 
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => handleAssignJob(job.id)}
-                            >
-                              {t('Göreve Ata / Güncelle', 'Assign / Update')}
-                            </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={isComplianceBlocked ? 'outline' : 'default'}
+                                disabled={(!selectedVeh && !selectedDrv) || isComplianceBlocked}
+                                onClick={() => handleAssignJob(job.id)}
+                              >
+                                {isComplianceBlocked
+                                  ? t('Atama Kilitli', 'Assignment Locked')
+                                  : t('Göreve Ata / Güncelle', 'Assign / Update')}
+                              </Button>
+                            </div>
+
+                            {isComplianceBlocked && (
+                              <div className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-900 space-y-1">
+                                <div className="flex items-center gap-1.5 font-bold text-rose-800">
+                                  <ShieldAlert className="h-4 w-4 shrink-0 text-rose-600" />
+                                  {t(
+                                    'Atama Engellendi — Kurumsal Belge / Kapasite Kontrolü',
+                                    'Assignment Blocked — Compliance / Capacity Check'
+                                  )}
+                                </div>
+                                {compliance.errors.map((errMsg, idx) => (
+                                  <p key={idx} className="pl-5 font-medium">
+                                    • {errMsg}
+                                  </p>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         )}
 

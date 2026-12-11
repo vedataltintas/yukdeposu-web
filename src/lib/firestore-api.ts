@@ -37,6 +37,7 @@ import {
   toAssignmentBridgeStatus,
   toVehicleStatus,
 } from './identifiers';
+import { evaluateFleetAssignmentCompliance } from './fleet-compliance';
 import { isNewLoadBroadcastNotification } from './notifications';
 import {
   DEFAULT_SERVICE_CONTRACT_HTML,
@@ -991,6 +992,10 @@ export async function firestoreApiFetch<T>(
       taxNo: (existing?.taxNo as string | null) ?? null,
       taxOffice: (existing?.taxOffice as string | null) ?? null,
       address: (existing?.address as string | null) ?? null,
+      documentsVerified: Boolean(existing?.documentsVerified),
+      srcApproved: Boolean(existing?.srcApproved),
+      psikoteknikApproved: Boolean(existing?.psikoteknikApproved),
+      ruhsatK1K2Approved: Boolean(existing?.ruhsatK1K2Approved),
     } as unknown as T;
   }
 
@@ -1908,10 +1913,12 @@ export async function firestoreApiFetch<T>(
     const minNextAllowedBid = lowestOffer !== null ? getMinimumNextAllowedBid(lowestOffer) : null;
 
     // Fetch customer/admin-only plaintext PINs from strictly guarded subcollection
+    // PIN codes remain locked while paymentStatus is 'pending_payment'
     let visiblePickupPin: string | null = null;
     let visibleDeliveryPin: string | null = null;
+    const isPaymentPending = l.paymentStatus === 'pending_payment';
     const isCustomerOrAdminViewer = isAdmin || String(l.customerId ?? '') === uid;
-    if (isCustomerOrAdminViewer && statusStr !== 'open' && statusStr !== 'cancelled') {
+    if (isCustomerOrAdminViewer && !isPaymentPending && statusStr !== 'open' && statusStr !== 'cancelled') {
       try {
         const pinSnap = await getDoc(doc(db, 'load_requests', requestId, 'verification_pins', 'codes'));
         if (pinSnap.exists()) {
@@ -2005,6 +2012,10 @@ export async function firestoreApiFetch<T>(
           typeof l.auctionExtendedCount === 'number' ? l.auctionExtendedCount : 0,
         lastExtensionAt: typeof l.lastExtensionAt === 'string' ? l.lastExtensionAt : null,
         finalPrice: typeof l.finalPrice === 'number' ? l.finalPrice : null,
+        paymentStatus: (l.paymentStatus as string | null) ?? null,
+        paymentMethod: (l.paymentMethod as string | null) ?? null,
+        paymentReference: (l.paymentReference as string | null) ?? null,
+        paidAt: toIsoOrNull(l.paidAt),
         pickupPin: visiblePickupPin,
         deliveryPin: visibleDeliveryPin,
         pickupVerifiedAt: toIsoOrNull(l.pickupVerifiedAt),
@@ -2522,6 +2533,11 @@ export async function firestoreApiFetch<T>(
     if (!isAssignedOperator) {
       throw new Error('Yükleme doğrulamasını yalnızca atanan sürücü/taşıyıcı yapabilir.');
     }
+    if (load.paymentStatus === 'pending_payment') {
+      throw new Error(
+        'Ödeme emanet hesabına (Escrow) alınmadan yükleme (Pickup) PIN kodu aktif edilmez.'
+      );
+    }
     if (load.status !== 'assigned') {
       throw new Error('Yükleme doğrulaması yalnızca atanmış (assigned) seferlerde yapılabilir.');
     }
@@ -2588,6 +2604,98 @@ export async function firestoreApiFetch<T>(
       return { ok: true, status: 'in_transit' } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `load_requests/${requestId}`, auth);
+    }
+  }
+
+  // POST /api/loads/:id/checkout-confirm — Escrow payment confirmation & Pickup/Delivery PIN unlock
+  const checkoutConfirmMatch = pathname.match(/^\/api\/loads\/([^/]+)\/checkout-confirm$/);
+  if (checkoutConfirmMatch && method === 'POST') {
+    const { auth, db, user } = await requireSignedIn();
+    const uid = user.uid;
+    const requestId = decodeURIComponent(checkoutConfirmMatch[1]);
+    const isAdmin = await checkIsAdmin(uid);
+
+    const loadRef = doc(db, 'load_requests', requestId);
+    const loadSnap = await getDoc(loadRef);
+    if (!loadSnap.exists()) throw new Error('İlan bulunamadı.');
+    const load = loadSnap.data();
+
+    if (!isAdmin && String(load.customerId ?? '') !== uid) {
+      throw new Error('Bu ilanın ödemesini yalnızca ilan sahibi müşteri onaylayabilir.');
+    }
+    if (load.status === 'cancelled' || load.status === 'completed') {
+      throw new Error('İptal edilmiş veya tamamlanmış bir sefer için ödeme başlatılamaz.');
+    }
+
+    const paymentMethodRaw = String(body.paymentMethod ?? 'kredi_karti');
+    const paymentMethod = paymentMethodRaw === 'havale_eft' ? 'havale_eft' : 'kredi_karti';
+    const paymentReference =
+      cleanString(body.paymentReference, 120) ??
+      `ESC-${requestId.slice(0, 6).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+
+    const { pickupPin, deliveryPin } = generateDistinctPinPairBrowser();
+    const [pickupPinHash, deliveryPinHash] = await Promise.all([
+      hashVerificationPin(requestId, 'PICKUP', pickupPin),
+      hashVerificationPin(requestId, 'DELIVERY', deliveryPin),
+    ]);
+
+    const pinDocRef = doc(db, 'load_requests', requestId, 'verification_pins', 'codes');
+    const existingPinSnap = await getDoc(pinDocRef).catch(() => null);
+
+    const batch = writeBatch(db);
+    batch.update(
+      loadRef,
+      omitUndefined({
+        status: load.status === 'open' ? 'assigned' : String(load.status ?? 'assigned'),
+        paymentStatus: 'escrow_held',
+        paymentMethod,
+        paymentReference,
+        paidAt: serverTimestamp(),
+        pickupPinHash,
+        deliveryPinHash,
+        updatedAt: serverTimestamp(),
+      })
+    );
+
+    if (existingPinSnap?.exists()) {
+      batch.update(pinDocRef, {
+        pickupPin,
+        deliveryPin,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(pinDocRef, {
+        requestId,
+        customerId: String(load.customerId),
+        pickupPin,
+        deliveryPin,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    try {
+      await batch.commit();
+      if (load.assignedCarrierId) {
+        await pushNotification(
+          String(load.assignedCarrierId),
+          uid,
+          'Ödeme Emanete Alındı · Yükleme (Pickup) Hazır',
+          `${String(load.title ?? requestId)} seferi için ödeme emanet hesabına alındı. Göndericiden 6 haneli Yükleme Kodunu alarak seferi başlatabilirsiniz.`,
+          '/tasiyici'
+        );
+      }
+      return {
+        ok: true,
+        paymentStatus: 'escrow_held',
+        status: 'assigned',
+        paymentMethod,
+        paymentReference,
+        pickupPin,
+        deliveryPin,
+      } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `load_requests/${requestId}`, auth);
     }
   }
 
@@ -2714,7 +2822,7 @@ export async function firestoreApiFetch<T>(
         commissionRate,
         commissionAmount,
         netPayoutAmount,
-        status: 'pending_payout',
+        status: 'pending_reconciliation',
         deliveredAt: serverTimestamp(),
         notes: `Teslimat PIN ile doğrulandı${
           distanceMeters !== undefined ? ` (${distanceMeters} m)` : ''
@@ -3319,20 +3427,14 @@ export async function firestoreApiFetch<T>(
       : undefined;
     const isIndependentWinner = isDriverRole(offer.bidderRole as string | undefined);
 
-    // Generate two distinct 6-digit verification PINs & store hashes on load_requests + plaintext ONLY in customer-guarded subcollection
-    const { pickupPin, deliveryPin } = generateDistinctPinPairBrowser();
-    const [pickupPinHash, deliveryPinHash] = await Promise.all([
-      hashVerificationPin(requestId, 'PICKUP', pickupPin),
-      hashVerificationPin(requestId, 'DELIVERY', deliveryPin),
-    ]);
     const finalPrice = Number(offer.price ?? 0) > 0 ? Number(offer.price) : undefined;
 
+    // PIN codes stay locked until checkout escrow payment is confirmed (/api/loads/:id/checkout-confirm)
     const loadUpdate: Record<string, unknown> = omitUndefined({
       status: 'assigned',
+      paymentStatus: 'pending_payment',
       acceptedBidId: offerId,
       finalPrice,
-      pickupPinHash,
-      deliveryPinHash,
       tripCode,
       assignedCarrierId: String(offer.carrierId),
       assignedCarrierName: String(offer.carrierName ?? 'Taşıyıcı'),
@@ -3349,15 +3451,6 @@ export async function firestoreApiFetch<T>(
     if (offer.vehiclePlate) loadUpdate.assignedVehiclePlate = String(offer.vehiclePlate);
     if (offer.vehicleBrandModel) loadUpdate.assignedVehicleBrandModel = String(offer.vehicleBrandModel);
     batch.update(loadRef, loadUpdate);
-
-    batch.set(doc(db, 'load_requests', requestId, 'verification_pins', 'codes'), {
-      requestId,
-      customerId: String(load.customerId),
-      pickupPin,
-      deliveryPin,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
 
     // Create bridge assignment record (assignments) and dedicated trip record (trips) upon tender award
     const assignmentCode = generateEntityCode('ASN', requestId);
@@ -3549,7 +3642,14 @@ export async function firestoreApiFetch<T>(
         `[${tripCode} / ${requestCode}] ${load.title} ihalesini kazandınız. Kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için hazırlandı.`,
         `/sozlesmeler?contract=${encodeURIComponent(requestId)}`
       );
-      return { ok: true, tripCode, requestCode, contractId: requestId } as unknown as T;
+      return {
+        ok: true,
+        requestId,
+        tripCode,
+        requestCode,
+        contractId: requestId,
+        paymentStatus: 'pending_payment',
+      } as unknown as T;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `offers/${offerId}`, auth);
     }
@@ -3868,6 +3968,22 @@ export async function firestoreApiFetch<T>(
         jobTitleMap.set(d.id, String(d.data().title ?? 'Taşıma Sözleşmesi'));
       }
 
+      const carrierProfile = await getCurrentProfile(uid);
+      const driverUserIds = Array.from(
+        new Set(
+          driversSnap.docs
+            .map((d) => d.data().driverUserId)
+            .filter((v): v is string => typeof v === 'string' && v.length > 0)
+        )
+      );
+      const driverProfileEntries = await Promise.all(
+        driverUserIds.map(async (duid) => {
+          const snap = await getDoc(doc(db, 'users', duid)).catch(() => null);
+          return [duid, snap?.exists() ? snap.data() : null] as const;
+        })
+      );
+      const driverProfileMap = new Map(driverProfileEntries);
+
       return {
         vehicles: vehiclesSnap.docs.map((d) => {
           const vd = d.data();
@@ -3877,6 +3993,8 @@ export async function firestoreApiFetch<T>(
             vehicleCode: vCode,
             plate: String(vd.plate_number ?? vd.plate ?? ''),
             brandModel: (vd.model as string | null) ?? (vd.brandModel as string | null) ?? null,
+            vehicleType:
+              (vd.vehicle_type as string | null) ?? (vd.vehicleType as string | null) ?? null,
             status: toVehicleStatus(vd.status as string | undefined),
             chassisNo: (vd.chassisNo as string | null) ?? null,
             trackerDeviceNo: (vd.trackerDeviceNo as string | null) ?? null,
@@ -3884,20 +4002,38 @@ export async function firestoreApiFetch<T>(
               typeof vd.loadCapacityKg === 'number' ? vd.loadCapacityKg : null,
           };
         }),
-        drivers: driversSnap.docs.map((d) => ({
-          id: d.id,
-          driverCode: resolveEntityCode(d.data().driverCode, 'DRV', d.id),
-          fullName: String(d.data().fullName ?? ''),
-          phone: (d.data().phone as string | null) ?? null,
-          phoneNormalized: (d.data().phoneNormalized as string | null) ?? null,
-          pairedDeviceId: (d.data().pairedDeviceId as string | null) ?? null,
-          pairedAt: toIsoOrNull(d.data().pairedAt),
-          licenseNo: (d.data().licenseNo as string | null) ?? null,
-          driverEmail: (d.data().driverEmail as string | null) ?? null,
-          driverUserId: (d.data().driverUserId as string | null) ?? null,
-          licensePhotoUrl: (d.data().licenseImageUri as string | null) ?? null,
-          vehicleId: (d.data().vehicleId as string | null) ?? null,
-        })),
+        drivers: driversSnap.docs.map((d) => {
+          const dd = d.data();
+          const linkedUser =
+            typeof dd.driverUserId === 'string' ? driverProfileMap.get(dd.driverUserId) : null;
+          const fallbackProfile =
+            linkedUser ?? (dd.driverUserId === uid ? carrierProfile : null);
+          const srcApproved = Boolean(
+            dd.srcApproved ?? fallbackProfile?.srcApproved ?? fallbackProfile?.documentsVerified
+          );
+          const psikoteknikApproved = Boolean(
+            dd.psikoteknikApproved ??
+              fallbackProfile?.psikoteknikApproved ??
+              fallbackProfile?.documentsVerified
+          );
+          return {
+            id: d.id,
+            driverCode: resolveEntityCode(dd.driverCode, 'DRV', d.id),
+            fullName: String(dd.fullName ?? ''),
+            phone: (dd.phone as string | null) ?? null,
+            phoneNormalized: (dd.phoneNormalized as string | null) ?? null,
+            pairedDeviceId: (dd.pairedDeviceId as string | null) ?? null,
+            pairedAt: toIsoOrNull(dd.pairedAt),
+            licenseNo: (dd.licenseNo as string | null) ?? null,
+            driverEmail: (dd.driverEmail as string | null) ?? null,
+            driverUserId: (dd.driverUserId as string | null) ?? null,
+            licensePhotoUrl: (dd.licenseImageUri as string | null) ?? null,
+            vehicleId: (dd.vehicleId as string | null) ?? null,
+            srcApproved,
+            psikoteknikApproved,
+            documentsVerified: srcApproved && psikoteknikApproved,
+          };
+        }),
         jobs: jobsSnap.docs.map((d) => ({
           id: d.id,
           requestCode: resolveEntityCode(d.data().requestCode, 'TLP', d.id),
@@ -3905,8 +4041,11 @@ export async function firestoreApiFetch<T>(
           title: String(d.data().title ?? ''),
           pickupAddress: String(d.data().pickupAddress ?? ''),
           deliveryAddress: String(d.data().deliveryAddress ?? ''),
+          vehicleType: (d.data().vehicleType as string | null) ?? null,
           weightKg: typeof d.data().weightKg === 'number' ? d.data().weightKg : null,
+          paymentStatus: (d.data().paymentStatus as string | null) ?? null,
           status: String(d.data().status ?? 'assigned'),
+          assignedVehiclePlate: (d.data().assignedVehiclePlate as string | null) ?? null,
           assignedDriverId: (d.data().assignedDriverId as string | null) ?? null,
           assignedDriverUserId: (d.data().assignedDriverUserId as string | null) ?? null,
           assignedDriverEmail: (d.data().assignedDriverEmail as string | null) ?? null,
@@ -4010,6 +4149,7 @@ export async function firestoreApiFetch<T>(
     const ref = doc(collection(db, 'vehicles'));
     const vehicleCode = generateEntityCode('VEH', ref.id);
     const model = cleanString(body.brandModel ?? body.model, 100);
+    const vehicleType = cleanString(body.vehicleType ?? body.vehicle_type, 50);
     const chassisNo = cleanString(body.chassisNo, 64)?.toUpperCase();
     const trackerDeviceNo = cleanString(body.trackerDeviceNo, 64)?.toUpperCase();
     const status = toVehicleStatus(body.status as string | undefined);
@@ -4024,6 +4164,7 @@ export async function firestoreApiFetch<T>(
           plate_number: plate,
           model,
           brandModel: model,
+          vehicle_type: vehicleType,
           status,
           chassisNo,
           trackerDeviceNo,
@@ -4153,6 +4294,52 @@ export async function firestoreApiFetch<T>(
     const load = loadSnap.data();
     const vehicle = vehicleSnap?.exists() ? vehicleSnap.data() : null;
     const driver = driverSnap?.exists() ? driverSnap.data() : null;
+    const isAdmin = await checkIsAdmin(uid);
+
+    // Enforce Driver SRC/Psikoteknik approval & Vehicle Type/Capacity compatibility
+    if (!isAdmin) {
+      let driverUserDoc: DocumentData | null = null;
+      if (driver && typeof driver.driverUserId === 'string' && driver.driverUserId) {
+        const duSnap = await getDoc(doc(db, 'users', driver.driverUserId)).catch(() => null);
+        driverUserDoc = duSnap?.exists() ? duSnap.data() : null;
+      }
+      const compliance = evaluateFleetAssignmentCompliance({
+        driver: driver
+          ? {
+              fullName: cleanString(driver.fullName, 120),
+              srcApproved: Boolean(
+                driver.srcApproved ?? driverUserDoc?.srcApproved ?? driverUserDoc?.documentsVerified
+              ),
+              psikoteknikApproved: Boolean(
+                driver.psikoteknikApproved ??
+                  driverUserDoc?.psikoteknikApproved ??
+                  driverUserDoc?.documentsVerified
+              ),
+              documentsVerified: Boolean(driverUserDoc?.documentsVerified),
+            }
+          : null,
+        vehicle: vehicle
+          ? {
+              plate: cleanString(vehicle.plate_number ?? vehicle.plate, 30),
+              vehicleType: cleanString(vehicle.vehicle_type ?? vehicle.vehicleType, 50),
+              brandModel: cleanString(vehicle.model ?? vehicle.brandModel, 100),
+              loadCapacityKg:
+                typeof vehicle.loadCapacityKg === 'number' ? vehicle.loadCapacityKg : null,
+            }
+          : null,
+        load: {
+          vehicleType: cleanString(load.vehicleType, 50),
+          weightKg: typeof load.weightKg === 'number' ? load.weightKg : null,
+        },
+      });
+      if (!compliance.allowed) {
+        throw new Error(
+          compliance.driverError ||
+            compliance.vehicleError ||
+            'Seçilen sürücü veya araç bu yük için uygun değil.'
+        );
+      }
+    }
 
     const assignRef = doc(db, 'assignments', requestId);
     const tripRef = doc(db, 'trips', requestId);
@@ -5170,6 +5357,10 @@ export async function firestoreApiFetch<T>(
         .map((d) => {
           const s = d.data();
           const loadDoc = loadMap.get(String(s.requestId ?? ''));
+          const carrierUser = s.carrierId ? userMap.get(String(s.carrierId)) : undefined;
+          const deliveredIso = toIsoOrNull(s.deliveredAt) ?? toIso(s.createdAt);
+          const dueMs = new Date(deliveredIso).getTime() + 40 * 24 * 60 * 60 * 1000;
+          const daysLeft = Math.max(0, Math.ceil((dueMs - Date.now()) / (24 * 60 * 60 * 1000)));
           return {
             id: d.id,
             settlementCode: String(s.settlementCode ?? ''),
@@ -5182,14 +5373,20 @@ export async function firestoreApiFetch<T>(
               : null,
             carrierId: String(s.carrierId ?? ''),
             carrierName: s.carrierId
-              ? String(userMap.get(String(s.carrierId))?.fullName ?? s.carrierId)
+              ? String(carrierUser?.fullName ?? s.carrierId)
               : null,
+            carrierCompanyName: (carrierUser?.companyName as string | null) ?? null,
+            carrierTaxNo: (carrierUser?.taxNo as string | null) ?? null,
+            carrierEmail: (carrierUser?.email as string | null) ?? null,
+            carrierPhone: (carrierUser?.phone as string | null) ?? null,
             finalPrice: Number(s.finalPrice ?? 0),
             commissionRate: Number(s.commissionRate ?? 0.05),
             commissionAmount: Number(s.commissionAmount ?? 0),
             netPayoutAmount: Number(s.netPayoutAmount ?? 0),
-            status: String(s.status ?? 'pending_payout'),
+            status: String(s.status ?? 'pending_reconciliation'),
             deliveredAt: toIsoOrNull(s.deliveredAt),
+            reconciliationDueAt: new Date(dueMs).toISOString(),
+            reconciliationDaysLeft: daysLeft,
             paidAt: toIsoOrNull(s.paidAt),
             notes: (s.notes as string | null) ?? null,
             createdAt: toIso(s.createdAt),
@@ -5201,7 +5398,7 @@ export async function firestoreApiFetch<T>(
       const totalCommission = rows.reduce((sum, r) => sum + r.commissionAmount, 0);
       const totalNetPayout = rows.reduce((sum, r) => sum + r.netPayoutAmount, 0);
       const pendingPayoutTotal = rows
-        .filter((r) => r.status === 'pending_payout')
+        .filter((r) => r.status === 'pending_payout' || r.status === 'pending_reconciliation')
         .reduce((sum, r) => sum + r.netPayoutAmount, 0);
 
       return {
@@ -5220,7 +5417,7 @@ export async function firestoreApiFetch<T>(
     if (adminStlPatchMatch && method === 'PATCH') {
       const settlementId = decodeURIComponent(adminStlPatchMatch[1]);
       const nextStatus = String(body.status ?? '');
-      if (!['pending_payout', 'paid', 'disputed'].includes(nextStatus)) {
+      if (!['pending_payout', 'pending_reconciliation', 'paid', 'disputed'].includes(nextStatus)) {
         throw new Error('Geçersiz mutabakat durumu.');
       }
       const stlRef = doc(db, 'settlements', settlementId);

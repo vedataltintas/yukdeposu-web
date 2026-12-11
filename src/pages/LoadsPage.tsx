@@ -106,6 +106,10 @@ interface LoadItem {
   auctionExtendedCount?: number;
   lastExtensionAt?: string | null;
   finalPrice?: number | null;
+  paymentStatus?: string | null;
+  paymentMethod?: string | null;
+  paymentReference?: string | null;
+  paidAt?: string | null;
   pickupPin?: string | null;
   deliveryPin?: string | null;
   pickupVerifiedAt?: string | null;
@@ -221,7 +225,9 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
     return 'all';
   };
 
-  const [selectedId, setSelectedId] = useState<string | null>(() => searchParams.get('load'));
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => searchParams.get('selected') || searchParams.get('load')
+  );
   const [mapModalLoad, setMapModalLoad] = useState<LoadItem | null>(null);
   const [contractModalOpen, setContractModalOpen] = useState(false);
   const [signingContract, setSigningContract] = useState(false);
@@ -237,7 +243,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
   const canBidRole = canPlaceBidProfile(dbUser);
 
   const scopeParam = searchParams.get('scope');
-  const loadParam = searchParams.get('load');
+  const loadParam = searchParams.get('selected') || searchParams.get('load');
 
   useEffect(() => {
     if (scopeParam) {
@@ -509,6 +515,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
     try {
       const result = await apiFetch<{
         ok?: boolean;
+        requestId?: string;
         tripCode?: string | null;
         contractId?: string | null;
       }>(
@@ -521,15 +528,16 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
       toast.success(
         status === 'accepted'
           ? result?.tripCode
-            ? `Teklif kabul edildi (Trip_ID: ${result.tripCode}). Kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için açıldı.`
-            : 'Teklif kabul edildi. Kişiselleştirilmiş Hizmet Sözleşmesi dijital onayınız için açıldı.'
+            ? `Teklif onaylandı (Trip_ID: ${result.tripCode}). Emanet (Escrow) ödeme sayfasına yönlendiriliyorsunuz.`
+            : 'Teklif onaylandı. Emanet (Escrow) ödeme sayfasına yönlendiriliyorsunuz.'
           : t('Teklif reddedildi.', 'Offer rejected.')
       );
       await qc.invalidateQueries({ queryKey: ['load-detail', selectedId] });
       qc.invalidateQueries({ queryKey: ['loads'] });
       qc.invalidateQueries({ queryKey: ['contracts'] });
-      if (status === 'accepted') {
-        setContractModalOpen(true);
+      const targetLoadId = result?.requestId || selectedId;
+      if (status === 'accepted' && targetLoadId) {
+        navigate(`/odeme/${encodeURIComponent(targetLoadId)}`);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('İşlem başarısız.', 'Action failed.'));
@@ -1348,25 +1356,27 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                 )}
 
                 {detail.load.status !== 'open' && detail.load.status !== 'cancelled' && (
-                  <DualPinVerificationCard
-                    load={detail.load}
-                    settlement={detail.settlement}
-                    isCustomerOrAdmin={
-                      dbUser?.role === 'admin' || detail.load.customerId === dbUser?.id
-                    }
-                    isAssignedCarrierOrDriver={
-                      dbUser?.role === 'admin' ||
-                      detail.load.assignedCarrierId === dbUser?.id ||
-                      detail.load.assignedDriverUserId === dbUser?.id
-                    }
-                    lang={lang === 'en' ? 'en' : 'tr'}
-                    onVerified={(msg) => {
-                      toast.success(msg);
-                      qc.invalidateQueries({ queryKey: ['load-detail', selectedId] });
-                      qc.invalidateQueries({ queryKey: ['loads'] });
-                    }}
-                    onError={(msg) => toast.error(msg)}
-                  />
+                  <div id="pin-verification">
+                    <DualPinVerificationCard
+                      load={detail.load}
+                      settlement={detail.settlement}
+                      isCustomerOrAdmin={
+                        dbUser?.role === 'admin' || detail.load.customerId === dbUser?.id
+                      }
+                      isAssignedCarrierOrDriver={
+                        dbUser?.role === 'admin' ||
+                        detail.load.assignedCarrierId === dbUser?.id ||
+                        detail.load.assignedDriverUserId === dbUser?.id
+                      }
+                      lang={lang === 'en' ? 'en' : 'tr'}
+                      onVerified={(msg) => {
+                        toast.success(msg);
+                        qc.invalidateQueries({ queryKey: ['load-detail', selectedId] });
+                        qc.invalidateQueries({ queryKey: ['loads'] });
+                      }}
+                      onError={(msg) => toast.error(msg)}
+                    />
+                  </div>
                 )}
 
                 {(dbUser?.role === 'admin' ||
@@ -1704,8 +1714,8 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                                   >
                                     <Check className="h-3.5 w-3.5" />
                                     {customerCountered
-                                      ? t('Karşı Teklifi Onayla', 'Accept Counter-Offer')
-                                      : t('Teklifi Kabul Et', 'Accept Bid')}
+                                      ? t('Karşı Teklifi Onayla ve Öde', 'Approve Counter & Checkout')
+                                      : t('Onayla ve Ödemeye Geç', 'Approve & Checkout')}
                                   </Button>
                                 )}
                                 {o.status === 'pending' &&

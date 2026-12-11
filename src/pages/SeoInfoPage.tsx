@@ -340,6 +340,16 @@ export function CorporateSeoPage({ mode }: CorporateSeoPageProps) {
                 className="border-white/30 bg-[#010c1e]/55 text-white hover:bg-white/20"
                 asChild
               >
+                <Link to="/surucu-belgeleri">
+                  {t('İstenen Sürücü Belgeleri', 'Required Driver Documents')}
+                </Link>
+              </Button>
+              <Button
+                size="lg"
+                variant="outline"
+                className="border-white/30 bg-[#010c1e]/55 text-white hover:bg-white/20"
+                asChild
+              >
                 <Link to="/ihale">{t('Açık Yük İhalelerini İncele', 'Browse Open Auctions')}</Link>
               </Button>
             </div>

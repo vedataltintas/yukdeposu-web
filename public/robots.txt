@@ -4,6 +4,7 @@ Allow: /
 Allow: /ihale
 Allow: /nakliye/
 Allow: /nakliyeci-kayit
+Allow: /surucu-belgeleri
 Allow: /nasil-calisir
 Allow: /hakkimizda
 Allow: /iletisim

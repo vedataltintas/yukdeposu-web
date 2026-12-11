@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { doc, setDoc } from 'firebase/firestore';
 import {
@@ -57,19 +58,88 @@ import {
 } from '@/lib/enterprise-admin-store';
 import { getFirestoreDbOrNull } from '@/lib/firebase';
 import { resolveClientAuditIp, type ContractTemplateRecord } from '@/lib/service-contract';
+import {
+  loadAllDriverDocSubmissions,
+  type DriverDocumentSubmission,
+} from '@/lib/driver-doc-submissions';
+import {
+  findCarrierSubMerchantProfile,
+  formatIbanDisplay,
+  loadBddkFinanceState,
+} from '@/lib/bddk-finance-store';
 
 type LiveOpsSubTab = 'users' | 'carriers' | 'customers' | 'invoices' | 'ledger' | 'settlements' | 'leads';
+
+function resolveAdminSectionFromPath(pathname: string): AdminModuleKey {
+  const clean = pathname.replace(/^\/admin\/?/, '').replace(/\/$/, '').toLowerCase();
+  if (clean === 'evrak-onay' || clean === 'belge-onay' || clean === 'kyc') return 'kyc';
+  if (clean === 'rbac') return 'rbac';
+  if (clean === 'legal') return 'legal';
+  if (clean === 'disputes') return 'disputes';
+  if (clean === 'finans' || clean === 'finance' || clean === 'mutabakat') return 'finance';
+  if (clean === 'cms') return 'cms';
+  if (clean === 'audit') return 'audit';
+  if (clean === 'dispatch') return 'dispatch';
+  if (clean === 'livemap') return 'livemap';
+  if (clean === 'loads') return 'loads';
+  if (clean === 'carriers_customers' || clean === 'uyeler') return 'carriers_customers';
+  return 'executive';
+}
+
+function sectionToAdminPath(key: AdminModuleKey): string {
+  if (key === 'executive') return '/admin';
+  if (key === 'kyc') return '/admin/evrak-onay';
+  if (key === 'finance') return '/admin/finans';
+  return `/admin/${key}`;
+}
 
 export function AdminPanelPage() {
   const { role } = useAuth();
   const { t } = useLanguage();
   const qc = useQueryClient();
+  const location = useLocation();
+  const navigate = useNavigate();
 
-  const [section, setSection] = useState<AdminModuleKey>('executive');
-  const [financeView, setFinanceView] = useState<'bddk' | 'escrow'>('bddk');
+  const [section, setSectionState] = useState<AdminModuleKey>(() =>
+    resolveAdminSectionFromPath(location.pathname)
+  );
+  const [financeView, setFinanceView] = useState<'settlements' | 'bddk' | 'escrow'>('settlements');
+  const [settlementReceiptMap, setSettlementReceiptMap] = useState<Record<string, string>>({});
   const [liveOpsTab, setLiveOpsTab] = useState<LiveOpsSubTab>('users');
+  const [kycLiveFilter, setKycLiveFilter] = useState<'drivers' | 'uploaded' | 'all'>('drivers');
+  const [docSubmissions, setDocSubmissions] = useState<Record<string, DriverDocumentSubmission>>(
+    () => loadAllDriverDocSubmissions()
+  );
+  const [previewDocImage, setPreviewDocImage] = useState<{ title: string; url: string } | null>(
+    null
+  );
   const [selectedCarrierId, setSelectedCarrierId] = useState<string | null>(null);
   const [clientIp, setClientIp] = useState<string>('Doğrulanmış Oturum');
+
+  const setSection = useCallback(
+    (next: AdminModuleKey) => {
+      setSectionState(next);
+      const targetPath = sectionToAdminPath(next);
+      if (location.pathname !== targetPath) {
+        navigate(targetPath);
+      }
+    },
+    [location.pathname, navigate]
+  );
+
+  useEffect(() => {
+    setSectionState(resolveAdminSectionFromPath(location.pathname));
+  }, [location.pathname]);
+
+  useEffect(() => {
+    const syncSubs = () => setDocSubmissions(loadAllDriverDocSubmissions());
+    window.addEventListener('driver-doc-submissions-updated', syncSubs);
+    window.addEventListener('storage', syncSubs);
+    return () => {
+      window.removeEventListener('driver-doc-submissions-updated', syncSubs);
+      window.removeEventListener('storage', syncSubs);
+    };
+  }, []);
 
   // Kurumsal Süper Yönetici Durumu (Yerel kalıcı + kritik denetim kayıtları Firestore'a yazılır)
   const [enterpriseState, setEnterpriseState] = useState<EnterpriseAdminState>(() =>
@@ -345,7 +415,12 @@ export function AdminPanelPage() {
           requestCode: string | null;
           loadTitle: string;
           customerName: string | null;
+          carrierId?: string | null;
           carrierName: string | null;
+          carrierCompanyName?: string | null;
+          carrierTaxNo?: string | null;
+          carrierEmail?: string | null;
+          carrierPhone?: string | null;
           finalPrice: number;
           commissionRate: number;
           commissionAmount: number;
@@ -353,6 +428,8 @@ export function AdminPanelPage() {
           status: string;
           deliveredAt: string | null;
           paidAt: string | null;
+          reconciliationDueAt?: string | null;
+          reconciliationDaysLeft?: number | null;
           notes: string | null;
           createdAt: string;
         }>;
@@ -364,7 +441,9 @@ export function AdminPanelPage() {
           pendingPayoutTotal: number;
         };
       }>('/api/admin/settlements'),
-    enabled: role === 'admin' && section === 'carriers_customers' && liveOpsTab === 'settlements',
+    enabled:
+      role === 'admin' &&
+      (section === 'finance' || (section === 'carriers_customers' && liveOpsTab === 'settlements')),
   });
 
   // Canlı Fatura & Kasa Formları
@@ -453,21 +532,27 @@ export function AdminPanelPage() {
 
   const handleSettlementStatus = async (
     settlementId: string,
-    status: 'pending_payout' | 'paid' | 'disputed'
+    status: 'pending_reconciliation' | 'pending_payout' | 'paid' | 'disputed',
+    receiptNote?: string
   ) => {
     try {
+      const cleanNote = receiptNote?.trim();
       await apiFetch(`/api/admin/settlements/${settlementId}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({
+          status,
+          ...(cleanNote ? { notes: `Dekont/Ref: ${cleanNote}` } : {}),
+        }),
       });
       handleRecordAudit({
         module: 'Mutabakat & Hakediş',
-        actionSummary: `${activeStaff.fullName}, ${settlementId} mutabakat kaydını "${status}" durumuna aldı.`,
+        actionSummary: `${activeStaff.fullName}, ${settlementId} mutabakat kaydını "${status}" durumuna aldı.${cleanNote ? ` (${cleanNote})` : ''}`,
         targetRef: settlementId,
       });
+      setSettlementReceiptMap((prev) => ({ ...prev, [settlementId]: '' }));
       toast.success(
         status === 'paid'
-          ? t('Hakediş ödemesi tamamlandı olarak işaretlendi.', 'Settlement marked as paid.')
+          ? t('Hakediş ödemesi onaylandı ve dekont işlendi.', 'Settlement payout approved and receipt recorded.')
           : t('Mutabakat durumu güncellendi.', 'Settlement status updated.')
       );
       qc.invalidateQueries({ queryKey: ['admin-settlements'] });
@@ -588,7 +673,7 @@ export function AdminPanelPage() {
     },
     {
       key: 'kyc',
-      label: t('6. KYC & Filo Denetim', '6. KYC & Fleet Audit'),
+      label: t('6. Evrak Onay & KYC', '6. Document Approval & KYC'),
       icon: FileCheck2,
       badge: pendingKycCount,
       badgeTone: 'bg-amber-500 text-white',
@@ -798,7 +883,7 @@ export function AdminPanelPage() {
             />
           )}
 
-          {/* MODÜL 5: BDDK 6493 MUHASEBE & FİNANS DEPARTMANI + HAVUZ HESABI (ESCROW) */}
+          {/* MODÜL 5: BİRLEŞTİRİLMİŞ ADMİN FİNANS, CANLI HAKEDİŞ & 40 GÜNLÜK MUTABAKAT (/admin/finans) */}
           {section === 'finance' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2 shadow-xs">
@@ -806,10 +891,18 @@ export function AdminPanelPage() {
                   <Button
                     type="button"
                     size="sm"
+                    variant={financeView === 'settlements' ? 'default' : 'ghost'}
+                    onClick={() => setFinanceView('settlements')}
+                  >
+                    Canlı Hakediş &amp; 40 Günlük Mutabakat ({settlementsData?.rows.length ?? 0})
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
                     variant={financeView === 'bddk' ? 'default' : 'ghost'}
                     onClick={() => setFinanceView('bddk')}
                   >
-                    BDDK 6493 Muhasebe, %95/%5 Split &amp; 40 Günlük Mutabakat
+                    BDDK 6493 Muhasebe &amp; Banka Defteri (CSV/XLSX/PDF)
                   </Button>
                   <Button
                     type="button"
@@ -820,9 +913,235 @@ export function AdminPanelPage() {
                     Emanet Havuzu (Escrow) &amp; Cari Ekstre
                   </Button>
                 </div>
+                <span className="text-[11px] font-mono text-muted-foreground px-2">
+                  /admin/finans
+                </span>
               </div>
 
-              {financeView === 'bddk' ? (
+              {financeView === 'settlements' && (() => {
+                const bddkState = loadBddkFinanceState();
+                const rows = settlementsData?.rows ?? [];
+                return (
+                  <div className="space-y-5">
+                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                      <Card className="border border-border">
+                        <CardContent className="pt-4">
+                          <div className="text-xs text-muted-foreground">Toplam Teslimat Hacmi</div>
+                          <div className="mt-1 text-xl font-bold tabular-nums">
+                            {formatTrMoney(settlementsData?.summary.totalVolume ?? 0)}
+                          </div>
+                        </CardContent>
+                      </Card>
+                      <Card className="border border-amber-200 bg-amber-50/40">
+                        <CardContent className="pt-4">
+                          <div className="text-xs text-amber-800">Platform Komisyonu (%5)</div>
+                          <div className="mt-1 text-xl font-bold text-amber-900 tabular-nums">
+                            {formatTrMoney(settlementsData?.summary.totalCommission ?? 0)}
+                          </div>
+                        </CardContent>
+                      </Card>
+                      <Card className="border border-emerald-200 bg-emerald-50/40">
+                        <CardContent className="pt-4">
+                          <div className="text-xs text-emerald-800">Net Taşıyıcı Hakedişi (%95)</div>
+                          <div className="mt-1 text-xl font-bold text-emerald-900 tabular-nums">
+                            {formatTrMoney(settlementsData?.summary.totalNetPayout ?? 0)}
+                          </div>
+                        </CardContent>
+                      </Card>
+                      <Card className="border border-indigo-200 bg-indigo-50/40">
+                        <CardContent className="pt-4">
+                          <div className="text-xs text-indigo-800">Mutabakat / Ödeme Bekleyen</div>
+                          <div className="mt-1 text-xl font-bold text-indigo-900 tabular-nums">
+                            {formatTrMoney(settlementsData?.summary.pendingPayoutTotal ?? 0)}
+                          </div>
+                        </CardContent>
+                      </Card>
+                    </div>
+
+                    <Card className="border border-border">
+                      <CardHeader className="pb-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <CardTitle className="text-base flex items-center gap-2">
+                            <Banknote className="h-4 w-4 text-primary" />
+                            Canlı Firestore Hakediş &amp; 40 Günlük Banka Mutabakat Tablosu ({rows.length})
+                          </CardTitle>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setFinanceView('bddk')}
+                          >
+                            CSV / XLSX / PDF Defterine Git
+                          </Button>
+                        </div>
+                      </CardHeader>
+                      <CardContent className="overflow-x-auto">
+                        {rows.length === 0 ? (
+                          <p className="py-8 text-center text-xs text-muted-foreground">
+                            Henüz PIN ile doğrulanmış canlı teslimat hakediş kaydı bulunmuyor. Teslimat 2. Aşama PIN ile tamamlandığında %95/%5 hakediş otomatik buraya düşer.
+                          </p>
+                        ) : (
+                          <table className="w-full text-left text-sm border-collapse">
+                            <thead>
+                              <tr className="border-b text-xs text-muted-foreground">
+                                <th className="py-2 pr-3">Mutabakat / Yük</th>
+                                <th className="py-2 pr-3">Taşıyıcı · Onaylı IBAN &amp; VKN/TC</th>
+                                <th className="py-2 pr-3 text-right">Brüt / %5 / %95 Net</th>
+                                <th className="py-2 pr-3">40 Günlük Valör</th>
+                                <th className="py-2 pr-3">Durum</th>
+                                <th className="py-2 pl-3 text-right">Ödeme / Dekont İşlemi</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y">
+                              {rows.map((row) => {
+                                const subProfile = findCarrierSubMerchantProfile(
+                                  bddkState,
+                                  row.carrierId,
+                                  row.carrierCompanyName || row.carrierName
+                                );
+                                const ibanText = subProfile?.iban
+                                  ? formatIbanDisplay(subProfile.iban)
+                                  : 'IBAN doğrulaması bekleniyor';
+                                const taxText =
+                                  subProfile?.vergiNoVeyaTckn || row.carrierTaxNo || 'VKN/TC kayıtlı değil';
+                                const daysLeft =
+                                  typeof row.reconciliationDaysLeft === 'number'
+                                    ? row.reconciliationDaysLeft
+                                    : 40;
+                                return (
+                                  <tr key={row.id} className="align-top">
+                                    <td className="py-3 pr-3">
+                                      <div className="font-mono text-xs font-bold text-slate-900">
+                                        {row.settlementCode}
+                                      </div>
+                                      <div className="font-medium text-xs text-slate-800 mt-0.5">
+                                        {row.loadTitle}
+                                      </div>
+                                      <div className="text-[11px] text-muted-foreground">
+                                        {row.requestCode || row.requestId} · {row.customerName || '-'}
+                                      </div>
+                                    </td>
+                                    <td className="py-3 pr-3 text-xs space-y-0.5">
+                                      <div className="font-semibold text-slate-900">
+                                        {row.carrierCompanyName || row.carrierName || '-'}
+                                      </div>
+                                      <div className="font-mono text-[11px] text-slate-700">
+                                        IBAN: {ibanText}
+                                      </div>
+                                      <div className="text-[11px] text-muted-foreground">
+                                        VKN/TC: {taxText}
+                                      </div>
+                                    </td>
+                                    <td className="py-3 pr-3 text-right text-xs tabular-nums space-y-0.5">
+                                      <div className="font-semibold text-slate-900">
+                                        {formatTrMoney(row.finalPrice)}
+                                      </div>
+                                      <div className="text-amber-800">
+                                        %5: {formatTrMoney(row.commissionAmount)}
+                                      </div>
+                                      <div className="text-emerald-700 font-bold">
+                                        %95 Net: {formatTrMoney(row.netPayoutAmount)}
+                                      </div>
+                                    </td>
+                                    <td className="py-3 pr-3 text-xs">
+                                      {row.status === 'paid' ? (
+                                        <span className="inline-flex rounded bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                          Mutabık · Kapandı
+                                        </span>
+                                      ) : (
+                                        <div className="space-y-0.5">
+                                          <span
+                                            className={`inline-flex rounded px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                              daysLeft <= 5
+                                                ? 'bg-rose-100 text-rose-800'
+                                                : 'bg-indigo-50 text-indigo-800'
+                                            }`}
+                                          >
+                                            Kalan {daysLeft} gün
+                                          </span>
+                                          {row.reconciliationDueAt && (
+                                            <div className="text-[10px] text-muted-foreground">
+                                              Vade:{' '}
+                                              {new Date(row.reconciliationDueAt).toLocaleDateString(
+                                                'tr-TR'
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-3 pr-3">
+                                      <span
+                                        className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                          row.status === 'paid'
+                                            ? 'bg-emerald-100 text-emerald-800'
+                                            : row.status === 'disputed'
+                                              ? 'bg-red-100 text-red-800'
+                                              : 'bg-amber-100 text-amber-800'
+                                        }`}
+                                      >
+                                        {row.status === 'paid'
+                                          ? 'Ödendi (paid)'
+                                          : row.status === 'disputed'
+                                            ? 'İncelemede'
+                                            : 'Mutabakat Bekliyor'}
+                                      </span>
+                                      {row.notes && (
+                                        <div className="mt-1 text-[10px] text-muted-foreground max-w-[180px] truncate">
+                                          {row.notes}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-3 pl-3 text-right">
+                                      {row.status !== 'paid' ? (
+                                        <div className="flex flex-col items-end gap-1.5">
+                                          <Input
+                                            value={settlementReceiptMap[row.id] ?? ''}
+                                            onChange={(e) =>
+                                              setSettlementReceiptMap((prev) => ({
+                                                ...prev,
+                                                [row.id]: e.target.value,
+                                              }))
+                                            }
+                                            placeholder="Dekont / EFT Ref No"
+                                            className="h-7 w-40 text-xs"
+                                          />
+                                          <Button
+                                            size="sm"
+                                            variant="default"
+                                            className="h-7 px-2.5 text-xs whitespace-nowrap"
+                                            onClick={() =>
+                                              handleSettlementStatus(
+                                                row.id,
+                                                'paid',
+                                                settlementReceiptMap[row.id]
+                                              )
+                                            }
+                                          >
+                                            Ödemeyi Onayla / Dekont İşle
+                                          </Button>
+                                        </div>
+                                      ) : (
+                                        <span className="text-[11px] font-medium text-emerald-700">
+                                          {row.paidAt
+                                            ? new Date(row.paidAt).toLocaleDateString('tr-TR')
+                                            : 'Tamamlandı'}
+                                        </span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        )}
+                      </CardContent>
+                    </Card>
+                  </div>
+                );
+              })()}
+
+              {financeView === 'bddk' && (
                 <AdminBddkAccountingModule
                   actorName={activeStaff?.fullName ?? 'Süper Yönetici'}
                   actorDepartment={activeDepartmentName}
@@ -830,7 +1149,9 @@ export function AdminPanelPage() {
                   canApprove={staffHasPermission(activeStaff, 'finance', 'approve')}
                   onForwardAudit={handleRecordAudit}
                 />
-              ) : (
+              )}
+
+              {financeView === 'escrow' && (
                 <AdminFinanceEscrow
                   state={enterpriseState}
                   activeStaff={activeStaff}
@@ -841,14 +1162,271 @@ export function AdminPanelPage() {
             </div>
           )}
 
-          {/* MODÜL 6: KULLANICI, FİLO VE BELGE DOĞRULAMA (KYC) & KARA LİSTE */}
+          {/* MODÜL 6: KULLANICI, FİLO VE BELGE DOĞRULAMA (KYC) & CANLI EVRAK ONAY KUYRUĞU */}
           {section === 'kyc' && (
-            <AdminKycFleetBlacklist
-              state={enterpriseState}
-              activeStaff={activeStaff}
-              onUpdateState={handleUpdateState}
-              onRecordAudit={handleRecordAudit}
-            />
+            <div className="space-y-6">
+              <Card className="border border-primary/30 shadow-xs">
+                <CardHeader className="border-b border-border pb-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <CardTitle className="flex items-center gap-2 text-lg">
+                        <FileCheck2 className="h-5 w-5 text-primary" />
+                        Yüklenen Sürücü &amp; Taşıyıcı Belgeleri — Canlı Onay Kuyruğu
+                      </CardTitle>
+                      <p className="text-xs text-muted-foreground">
+                        Sürücü ve nakliyecilerin <strong>/surucu-belgeleri</strong> ekranından yüklediği dosyaları inceleyin; SRC, Psikoteknik ve Ruhsat/K1-K2 onaylarını tek tıkla Firestore üzerinde güncelleyin.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1 rounded-lg bg-muted p-1 text-xs">
+                      {[
+                        { key: 'drivers' as const, label: 'Sürücü & Taşıyıcılar' },
+                        { key: 'uploaded' as const, label: 'Dosya Yükleyenler' },
+                        { key: 'all' as const, label: `Tüm Üyeler (${usersList.length})` },
+                      ].map((tab) => (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          onClick={() => setKycLiveFilter(tab.key)}
+                          className={`rounded-md px-2.5 py-1 font-medium whitespace-nowrap transition-colors ${
+                            kycLiveFilter === tab.key
+                              ? 'bg-card text-foreground shadow-xs'
+                              : 'text-muted-foreground hover:text-foreground'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-4 overflow-x-auto">
+                  {(() => {
+                    const filteredUsers = usersList.filter((u) => {
+                      const hasSub = Object.keys(docSubmissions[u.id]?.files ?? {}).length > 0;
+                      if (kycLiveFilter === 'uploaded') return hasSub;
+                      if (kycLiveFilter === 'drivers') {
+                        return ['tasiyici', 'company', 'surucu', 'driver'].includes(u.role) || hasSub;
+                      }
+                      return true;
+                    });
+
+                    const guestSub = docSubmissions.guest;
+                    const hasGuestFiles = Object.keys(guestSub?.files ?? {}).length > 0;
+
+                    if (filteredUsers.length === 0 && !hasGuestFiles) {
+                      return (
+                        <p className="py-6 text-center text-xs text-muted-foreground">
+                          Bu filtrede kayıtlı sürücü/taşıyıcı veya yüklenmiş belge paketi bulunmuyor.
+                        </p>
+                      );
+                    }
+
+                    return (
+                      <table className="w-full text-left text-sm border-collapse">
+                        <thead>
+                          <tr className="border-b text-xs text-muted-foreground">
+                            <th className="py-2.5 pr-4">Sürücü / Taşıyıcı</th>
+                            <th className="py-2.5 pr-4">Yüklenen Belgeler</th>
+                            <th className="py-2.5 pr-4">Admin Evrak Onayı (Firestore)</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {hasGuestFiles && guestSub && (
+                            <tr className="bg-amber-500/5">
+                              <td className="py-3 pr-4 align-top">
+                                <div className="font-medium">{guestSub.fullName}</div>
+                                <div className="text-xs text-muted-foreground">
+                                  Misafir yükleme · Hesap açılmadı
+                                </div>
+                              </td>
+                              <td className="py-3 pr-4 align-top">
+                                <div className="flex flex-wrap gap-1.5">
+                                  {Object.values(guestSub.files).map((f) => (
+                                    <button
+                                      key={f.docId}
+                                      type="button"
+                                      onClick={() =>
+                                        f.previewDataUrl
+                                          ? setPreviewDocImage({
+                                              title: `${f.docTitle} (${f.fileName})`,
+                                              url: f.previewDataUrl,
+                                            })
+                                          : toast.info(`${f.docTitle}: ${f.fileName} (${f.fileSizeKb} KB)`)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] font-medium hover:border-primary"
+                                    >
+                                      <FileText className="h-3 w-3 text-primary" />
+                                      <span>{f.docCode}</span>
+                                      <span className="max-w-[140px] truncate text-muted-foreground">
+                                        {f.fileName}
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </td>
+                              <td className="py-3 pr-4 align-top text-xs text-amber-700 dark:text-amber-400">
+                                Üye kaydı tamamlandığında onay butonları açılır.
+                              </td>
+                            </tr>
+                          )}
+
+                          {filteredUsers.map((u) => {
+                            const sub = docSubmissions[u.id];
+                            const submittedFiles = Object.values(sub?.files ?? {});
+                            const allDocsOk = Boolean(
+                              u.documentsVerified ||
+                                (u.srcApproved && u.psikoteknikApproved && u.ruhsatK1K2Approved)
+                            );
+                            return (
+                              <tr key={u.id}>
+                                <td className="py-3 pr-4 align-top">
+                                  <div className="font-medium text-foreground">
+                                    {u.fullName || 'İsimsiz Üye'}
+                                  </div>
+                                  <div className="text-xs text-muted-foreground">{u.email}</div>
+                                  <div className="mt-1 inline-flex items-center gap-1.5 text-[11px]">
+                                    <span className="rounded bg-secondary px-1.5 py-0.5 font-medium text-secondary-foreground">
+                                      {u.role}
+                                    </span>
+                                    {u.phone && (
+                                      <span className="text-muted-foreground">{u.phone}</span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-3 pr-4 align-top">
+                                  {submittedFiles.length === 0 ? (
+                                    <span className="text-xs text-muted-foreground">
+                                      Henüz dosya yüklenmedi
+                                    </span>
+                                  ) : (
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {submittedFiles.map((f) => (
+                                        <button
+                                          key={f.docId}
+                                          type="button"
+                                          onClick={() =>
+                                            f.previewDataUrl
+                                              ? setPreviewDocImage({
+                                                  title: `${u.fullName || u.email} — ${f.docTitle}`,
+                                                  url: f.previewDataUrl,
+                                                })
+                                              : toast.info(
+                                                  `${f.docTitle}: ${f.fileName} (${f.fileSizeKb} KB)`
+                                                )
+                                          }
+                                          className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/5 px-2 py-1 text-[11px] font-medium hover:border-primary"
+                                        >
+                                          <FileText className="h-3 w-3 text-emerald-600" />
+                                          <span className="font-mono font-semibold">{f.docCode}</span>
+                                          <span className="max-w-[140px] truncate text-muted-foreground">
+                                            {f.fileName}
+                                          </span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-3 pr-4 align-top">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDocumentApproval(u.id, { srcApproved: !u.srcApproved })
+                                      }
+                                      className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border transition-colors ${
+                                        u.srcApproved || u.documentsVerified
+                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      {u.srcApproved || u.documentsVerified ? '✓ ' : ''}SRC
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDocumentApproval(u.id, {
+                                          psikoteknikApproved: !u.psikoteknikApproved,
+                                        })
+                                      }
+                                      className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border transition-colors ${
+                                        u.psikoteknikApproved || u.documentsVerified
+                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      {u.psikoteknikApproved || u.documentsVerified ? '✓ ' : ''}Psikoteknik
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDocumentApproval(u.id, {
+                                          ruhsatK1K2Approved: !u.ruhsatK1K2Approved,
+                                        })
+                                      }
+                                      className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border transition-colors ${
+                                        u.ruhsatK1K2Approved || u.documentsVerified
+                                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      {u.ruhsatK1K2Approved || u.documentsVerified ? '✓ ' : ''}Ruhsat/K1-K2
+                                    </button>
+                                    <Button
+                                      size="sm"
+                                      variant={allDocsOk ? 'secondary' : 'default'}
+                                      className="h-7 px-2.5 text-[11px]"
+                                      onClick={() =>
+                                        handleDocumentApproval(u.id, {
+                                          documentsVerified: !allDocsOk,
+                                        })
+                                      }
+                                    >
+                                      {allDocsOk ? 'Onayı Kaldır' : 'Tümünü Onayla'}
+                                    </Button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    );
+                  })()}
+
+                  {previewDocImage && (
+                    <div className="mt-4 rounded-xl border border-border bg-secondary/30 p-4 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-foreground">
+                          {previewDocImage.title}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() => setPreviewDocImage(null)}
+                        >
+                          Kapat
+                        </Button>
+                      </div>
+                      <img
+                        src={previewDocImage.url}
+                        alt={previewDocImage.title}
+                        loading="lazy"
+                        decoding="async"
+                        className="max-h-80 rounded-lg border border-border bg-white object-contain"
+                      />
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <AdminKycFleetBlacklist
+                state={enterpriseState}
+                activeStaff={activeStaff}
+                onUpdateState={handleUpdateState}
+                onRecordAudit={handleRecordAudit}
+              />
+            </div>
           )}
 
           {/* MODÜL 7: SİSTEM AYARLARI (CMS) VE CANLI DESTEK MERKEZİ */}
@@ -1427,7 +2005,7 @@ export function AdminPanelPage() {
                                       className="h-7 px-2.5 text-xs"
                                       onClick={() => handleSettlementStatus(row.id, 'paid')}
                                     >
-                                      Ödendi İşaretle
+                                      Ödemeyi Onayla / Dekont İşle
                                     </Button>
                                   ) : (
                                     <span className="text-[11px] text-muted-foreground">

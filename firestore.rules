@@ -181,6 +181,10 @@ service cloud.firestore {
              isOptionalPositiveNumber(data, 'auctionExtendedCount') &&
              isOptionalString(data, 'lastExtensionAt', 40) &&
              isOptionalPositiveNumber(data, 'finalPrice') &&
+             (!('paymentStatus' in data) || data.paymentStatus in ['pending_payment', 'escrow_held', 'released', 'refunded']) &&
+             (!('paymentMethod' in data) || data.paymentMethod in ['kredi_karti', 'havale_eft']) &&
+             isOptionalString(data, 'paymentReference', 120) &&
+             (!('paidAt' in data) || isValidTimestampField(data.paidAt)) &&
              isOptionalString(data, 'pickupPinHash', 128) &&
              isOptionalString(data, 'deliveryPinHash', 128) &&
              (!('pickupVerifiedAt' in data) || isValidTimestampField(data.pickupVerifiedAt)) &&
@@ -220,7 +224,7 @@ service cloud.firestore {
              data.commissionRate is number && data.commissionRate >= 0 && data.commissionRate <= 0.5 &&
              data.commissionAmount is number && data.commissionAmount >= 0 &&
              data.netPayoutAmount is number && data.netPayoutAmount >= 0 &&
-             data.status in ['pending_payout', 'paid', 'disputed'] &&
+             data.status in ['pending_payout', 'pending_reconciliation', 'paid', 'disputed'] &&
              (!('deliveredAt' in data) || isValidTimestampField(data.deliveredAt)) &&
              (!('paidAt' in data) || isValidTimestampField(data.paidAt)) &&
              isOptionalString(data, 'notes', 500) &&
@@ -657,10 +661,10 @@ service cloud.firestore {
                          (
                            !(existing().status in ['delivered', 'completed', 'cancelled']) &&
                            (
-                             // Action 1: Customer assigns carrier (and generates Trip_ID / acceptedBidId / PIN hashes) on offer acceptance or cancels
+                             // Action 1: Customer assigns carrier on offer acceptance, confirms escrow payment, or cancels
                              (
                                request.auth.uid == existing().customerId &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedBidId', 'finalPrice', 'pickupPinHash', 'deliveryPinHash', 'tripCode', 'assignedCarrierId', 'assignedCarrierName', 'assignedVehicleId', 'assignedVehicleCode', 'assignedVehiclePlate', 'assignedVehicleBrandModel', 'assignedDriverUserId', 'assignedDriverName', 'updatedAt'])
+                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedBidId', 'finalPrice', 'paymentStatus', 'paymentMethod', 'paymentReference', 'paidAt', 'pickupPinHash', 'deliveryPinHash', 'tripCode', 'assignedCarrierId', 'assignedCarrierName', 'assignedVehicleId', 'assignedVehicleCode', 'assignedVehiclePlate', 'assignedVehicleBrandModel', 'assignedDriverUserId', 'assignedDriverName', 'updatedAt'])
                              ) ||
                              // Action 2: Assigned carrier attaches vehicle/driver, verifies pickup/delivery PIN+GPS+POD, or completes delivery
                              (
@@ -717,7 +721,21 @@ service cloud.firestore {
                              get(/databases/$(database)/documents/load_requests/$(requestId)).data.customerId == request.auth.uid
                            )
                          );
-        allow update: if isAdmin() && isValidVerificationPinDoc(incoming());
+        allow update: if isSignedIn() &&
+                         isValidId(requestId) &&
+                         isValidId(pinDocId) &&
+                         isValidVerificationPinDoc(incoming()) &&
+                         incoming().requestId == existing().requestId &&
+                         incoming().customerId == existing().customerId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           isAdmin() ||
+                           (
+                             existing().customerId == request.auth.uid &&
+                             exists(/databases/$(database)/documents/load_requests/$(requestId)) &&
+                             get(/databases/$(database)/documents/load_requests/$(requestId)).data.customerId == request.auth.uid
+                           )
+                         );
         allow delete: if isAdmin();
       }
 

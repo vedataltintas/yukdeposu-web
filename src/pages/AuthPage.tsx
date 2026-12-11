@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { RecaptchaVerifier, type ConfirmationResult } from 'firebase/auth';
 import {
   Eye,
   EyeOff,
+  FileCheck2,
   FlaskConical,
   KeyRound,
   Loader2,
@@ -878,6 +879,19 @@ export function AuthPage() {
           <p className="text-center text-xs text-muted-foreground">
             {dict.auth.autoProfileNote}
           </p>
+
+          <div className="border-t border-border pt-3 text-center">
+            <Link
+              to="/surucu-belgeleri"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
+            >
+              <FileCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
+              {t(
+                'Sürücü & nakliyeci kaydı için istenen belgeleri incele',
+                'View required documents for driver & carrier registration'
+              )}
+            </Link>
+          </div>
         </CardContent>
       </Card>
 

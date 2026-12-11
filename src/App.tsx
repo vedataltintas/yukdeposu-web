@@ -19,6 +19,8 @@ import { CarrierFleetPage } from '@/pages/CarrierFleetPage';
 import { AdminPanelPage } from '@/pages/AdminPanelPage';
 import { ReverseAuctionPage } from '@/pages/ReverseAuctionPage';
 import { CorridorLandingPage, CorporateSeoPage } from '@/pages/SeoInfoPage';
+import { DriverDocumentsPage } from '@/pages/DriverDocumentsPage';
+import { CheckoutPage } from '@/pages/CheckoutPage';
 import {
   getNetworkStatus,
   initNativeShell,
@@ -97,6 +99,7 @@ export default function App() {
                       path="/nakliyeci-kayit"
                       element={<CorporateSeoPage mode="carrier-register" />}
                     />
+                    <Route path="/surucu-belgeleri" element={<DriverDocumentsPage />} />
                   <Route
                     path="/panel"
                     element={
@@ -153,11 +156,21 @@ export default function App() {
                       </ProtectedRoute>
                     }
                   />
+                  <Route path="/odeme/:ilanId" element={<CheckoutPage />} />
+                  <Route path="/checkout/:ilanId" element={<CheckoutPage />} />
                   <Route
                     path="/tasiyici"
                     element={
                       <ProtectedRoute>
                         <CarrierFleetPage mode="fleet" />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/filo/atama"
+                    element={
+                      <ProtectedRoute>
+                        <CarrierFleetPage mode="assign" />
                       </ProtectedRoute>
                     }
                   />

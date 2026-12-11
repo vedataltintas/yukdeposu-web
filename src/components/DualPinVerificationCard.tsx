@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   Camera,
   CheckCircle2,
   KeyRound,
+  Lock,
   MapPin,
   Navigation,
   PackageCheck,
@@ -39,6 +41,7 @@ export interface DualPinLoadData {
   deliveryLat?: number | null;
   deliveryLng?: number | null;
   finalPrice?: number | null;
+  paymentStatus?: string | null;
   pickupPin?: string | null;
   deliveryPin?: string | null;
   pickupVerifiedAt?: string | null;
@@ -514,8 +517,42 @@ export const DualPinVerificationCard: React.FC<DualPinVerificationCardProps> = (
         </div>
       </div>
 
+      {/* ESCROW PAYMENT LOCK GATE: DO NOT ACTIVATE PICKUP PIN UNTIL PAYMENT IS HELD IN ESCROW */}
+      {stage === 'assigned' && load.paymentStatus === 'pending_payment' && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/90 p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <p className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                <Lock className="h-4 w-4 text-amber-700" />
+                {lang === 'tr'
+                  ? 'Ödeme Emanete Alınmadan Yükleme Kodu (pickupPin) Aktif Edilmez'
+                  : 'Pickup PIN Locked Until Escrow Payment Is Completed'}
+              </p>
+              <p className="text-xs text-amber-900 leading-relaxed">
+                {isCustomerOrAdmin
+                  ? lang === 'tr'
+                    ? 'Teklif onaylandı. 6 haneli Yükleme Kodunu oluşturmak ve sürücünün yükü teslim almasını aktif etmek için Emanet (Escrow) ödemesini tamamlayın.'
+                    : 'Bid accepted. Complete Escrow checkout to generate the 6-digit Pickup PIN and allow loading.'
+                  : lang === 'tr'
+                    ? 'Müşterinin emanet (Escrow) ödemesini tamamlaması bekleniyor. Ödeme onaylandığında 6 haneli Yükleme Kodu açılacaktır.'
+                    : 'Waiting for customer Escrow payment. Pickup PIN verification will unlock once payment is held in escrow.'}
+              </p>
+            </div>
+            {isCustomerOrAdmin && (
+              <Link
+                to={`/odeme/${encodeURIComponent(load.id)}`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-bold text-white hover:bg-amber-700 shadow-xs whitespace-nowrap"
+              >
+                <Wallet className="h-3.5 w-3.5" />
+                {lang === 'tr' ? 'Emanet Ödemeye Geç' : 'Go to Escrow Checkout'}
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* CUSTOMER / ADMIN VIEW: SHOW STAGE 1 PICKUP QR+PIN */}
-      {isCustomerOrAdmin && stage === 'assigned' && load.pickupPin && (
+      {isCustomerOrAdmin && stage === 'assigned' && load.paymentStatus !== 'pending_payment' && load.pickupPin && (
         <div className="flex flex-col sm:flex-row items-center gap-4 rounded-xl border border-indigo-200 bg-white p-4">
           <QrCodeGraphic
             value={`YUKDEPOSU:PICKUP:${load.id}:${load.pickupPin}`}
@@ -579,7 +616,7 @@ export const DualPinVerificationCard: React.FC<DualPinVerificationCardProps> = (
       )}
 
       {/* CARRIER / DRIVER VIEW: STAGE 1 PICKUP VERIFICATION FORM */}
-      {isAssignedCarrierOrDriver && stage === 'assigned' && (
+      {isAssignedCarrierOrDriver && stage === 'assigned' && load.paymentStatus !== 'pending_payment' && (
         <form onSubmit={handleVerifyPickup} className="rounded-xl border border-indigo-200 bg-white p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">

@@ -51,6 +51,10 @@ export interface DbUserProfile {
   linkedDriverId?: string | null;
   pairedDeviceId?: string | null;
   fcmToken?: string | null;
+  documentsVerified?: boolean;
+  srcApproved?: boolean;
+  psikoteknikApproved?: boolean;
+  ruhsatK1K2Approved?: boolean;
 }
 
 interface AuthContextValue {

@@ -87,6 +87,11 @@ export function SiteFooter() {
                   {t('Nakliyeci ve Sürücü Kayıt', 'Carrier & Driver Registration')}
                 </Link>
               </li>
+              <li>
+                <Link to="/surucu-belgeleri" className="transition-colors hover:text-primary">
+                  {t('Sürücü Kaydı — İstenen Belgeler', 'Driver Registration — Required Docs')}
+                </Link>
+              </li>
             </ul>
           </nav>
 
