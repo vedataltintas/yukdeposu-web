@@ -19,6 +19,7 @@ import {
   User,
   Gavel,
   FileCheck2,
+  Landmark,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -239,6 +240,11 @@ export function Navbar() {
                     <MapPin className="h-4 w-4" /> {t('Konum Paylaş', 'Share Location')}
                   </Link>
                 </Button>
+                <Button variant="ghost" size="sm" className={itemClass} asChild>
+                  <Link to="/finans" onClick={closeMenu}>
+                    <Landmark className="h-4 w-4" /> {t('Finans', 'Finance')}
+                  </Link>
+                </Button>
               </>
             )}
             {isDriverRole(role) && (
@@ -258,6 +264,11 @@ export function Navbar() {
                 <Button variant="ghost" size="sm" className={itemClass} asChild>
                   <Link to="/konum" onClick={closeMenu}>
                     <MapPin className="h-4 w-4" /> {t('Konum Paylaş', 'Share Location')}
+                  </Link>
+                </Button>
+                <Button variant="ghost" size="sm" className={itemClass} asChild>
+                  <Link to="/finans" onClick={closeMenu}>
+                    <Landmark className="h-4 w-4" /> {t('Finans', 'Finance')}
                   </Link>
                 </Button>
               </>

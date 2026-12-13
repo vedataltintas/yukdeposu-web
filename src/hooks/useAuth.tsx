@@ -55,6 +55,12 @@ export interface DbUserProfile {
   srcApproved?: boolean;
   psikoteknikApproved?: boolean;
   ruhsatK1K2Approved?: boolean;
+  isCorporateVerified?: boolean;
+  taxCertificateFileName?: string | null;
+  taxCertificateUploadedAt?: string | null;
+  bankAccountHolder?: string | null;
+  bankName?: string | null;
+  iban?: string | null;
 }
 
 interface AuthContextValue {

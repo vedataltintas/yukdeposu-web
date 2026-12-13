@@ -295,6 +295,13 @@ const ROUTE_SEO_DEFAULTS: Record<string, SeoConfig> = {
     canonicalPath: '/konum',
     robots: 'noindex, nofollow',
   },
+  '/finans': {
+    title: 'Finans Kartları, Yol Masrafları ve Kar/Zarar (P&L) Merkezi | Yük Deposu',
+    description:
+      'Lojistik şirketleri ve bireysel sürücüler için kurumsal finans kartları, araç/sürücü yol masrafları ve Kar/Zarar (P&L) muhasebe yönetimi.',
+    canonicalPath: '/finans',
+    robots: 'noindex, nofollow',
+  },
 };
 
 export const RouteSeoManager: React.FC = () => {

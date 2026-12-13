@@ -3,6 +3,17 @@
  * Tüm metinler, değişkenler ve doğrulama kayıtları Türkçe standartlara uygundur.
  */
 
+import {
+  buildServiceContractPaymentClause,
+  formatIbanSpaced,
+  getPaymentBadgeLabel,
+  getPaymentTermShortLabel,
+  normalizeLoadPaymentMethod,
+  normalizeLoadPaymentTerm,
+  type LoadPaymentMethod,
+  type LoadPaymentTerm,
+} from '@/lib/payment-terms';
+
 export interface ContractVariableDefinition {
   key: string;
   token: string;
@@ -26,6 +37,9 @@ export const CONTRACT_VARIABLES: ContractVariableDefinition[] = [
   { key: 'TASIYICI_PLAKA', token: '{{TASIYICI_PLAKA}}', label: 'Araç Plakası', group: 'tasiyici' },
   { key: 'TASIYICI_YETKI_BELGESI', token: '{{TASIYICI_YETKI_BELGESI}}', label: 'Yetki Belgesi Türü/No', group: 'tasiyici' },
   { key: 'TASIYICI_ILETISIM', token: '{{TASIYICI_ILETISIM}}', label: 'Taşıyıcı İletişim', group: 'tasiyici' },
+  { key: 'TASIYICI_BANKA_HESAP_SAHIBI', token: '{{TASIYICI_BANKA_HESAP_SAHIBI}}', label: 'Taşıyıcı Hesap Sahibi', group: 'tasiyici' },
+  { key: 'TASIYICI_BANKA_ADI', token: '{{TASIYICI_BANKA_ADI}}', label: 'Taşıyıcı Banka Adı', group: 'tasiyici' },
+  { key: 'TASIYICI_IBAN', token: '{{TASIYICI_IBAN}}', label: 'Taşıyıcı IBAN', group: 'tasiyici' },
 
   // İhale ve Yük Detayları
   { key: 'TALEP_ID', token: '{{TALEP_ID}}', label: 'İhale / Talep ID', group: 'ihale' },
@@ -36,6 +50,9 @@ export const CONTRACT_VARIABLES: ContractVariableDefinition[] = [
   { key: 'YUK_AGIRLIK', token: '{{YUK_AGIRLIK}}', label: 'Yük Ağırlığı', group: 'ihale' },
   { key: 'TEKLIF_TUTARI', token: '{{TEKLIF_TUTARI}}', label: 'Kabul Edilen Teklif Tutarı', group: 'ihale' },
   { key: 'HEDEF_TARIH', token: '{{HEDEF_TARIH}}', label: 'Hedef Teslim Tarihi', group: 'ihale' },
+  { key: 'ODEME_SEKLI_OZET', token: '{{ODEME_SEKLI_OZET}}', label: 'Ödeme Şekli Özeti', group: 'ihale' },
+  { key: 'ODEME_VADE_BILGISI', token: '{{ODEME_VADE_BILGISI}}', label: 'Ödeme Vade Bilgisi', group: 'ihale' },
+  { key: 'ODEME_SEKLI_VE_VADE_HUKUMLERI', token: '{{ODEME_SEKLI_VE_VADE_HUKUMLERI}}', label: 'Ödeme Şekli ve Vade Hükümleri', group: 'ihale' },
 ];
 
 export interface ContractPartyDetails {
@@ -53,12 +70,19 @@ export interface ContractPartyDetails {
   carrierLicenseNo: string;
   carrierAddress: string;
   carrierContact: string;
+  carrierBankAccountHolder?: string | null;
+  carrierBankName?: string | null;
+  carrierIban?: string | null;
   pickupAddress: string;
   deliveryAddress: string;
   cargoType: string;
   weightKg: string;
   agreedPrice: string;
   targetDate: string;
+  paymentMethod?: LoadPaymentMethod;
+  paymentTerm?: LoadPaymentTerm;
+  paymentSummaryLabel?: string;
+  paymentTermLabel?: string;
 }
 
 export interface ContractTemplateRecord {
@@ -122,6 +146,7 @@ export const DEFAULT_SERVICE_CONTRACT_HTML = `<h1>LOJİSTİK VE TAŞIMA HİZMET 
   <li><strong>Yük Cinsi / İçeriği:</strong> {{YUK_CINSI}}</li>
   <li><strong>Toplam Ağırlık:</strong> {{YUK_AGIRLIK}}</li>
   <li><strong>Kabul Edilen Teklif Tutarı (Navlun):</strong> {{TEKLIF_TUTARI}}</li>
+  <li><strong>Ödeme Şekli ve Vade Tercihi:</strong> {{ODEME_SEKLI_OZET}} · Vade: {{ODEME_VADE_BILGISI}}</li>
   <li><strong>Hedef Teslim / Sefer Tarihi:</strong> {{HEDEF_TARIH}}</li>
 </ul>
 
@@ -165,7 +190,7 @@ export const DEFAULT_SERVICE_CONTRACT_HTML = `<h1>LOJİSTİK VE TAŞIMA HİZMET 
   <li><strong>Navlun Ücreti:</strong> Taşıma ücretleri (navlun), her bir sefer veya proje bazında Taraflarca mutabık kalınan fiyat listesi veya sefer emri (iş emri) üzerinden belirlenir. İşbu ihale kapsamında kabul edilen taşıma bedeli <strong>{{TEKLIF_TUTARI}}</strong> olarak mutabık kalınmıştır. Fiyatlara KDV hariçtir.</li>
   <li><strong>Ek Masraflar:</strong> Aksi yazılı olarak kararlaştırılmadıkça yakıt, otoyol/köprü geçiş ücretleri, sürücü harcırahları, trafik cezaları ve bakım giderleri navlun ücretine dahildir.</li>
   <li><strong>Bekleme (Demuraj) Ücreti:</strong> Yükleme veya boşaltma noktasında TAŞIYICI'dan kaynaklanmayan nedenlerle 24 saati aşan beklemelerde, LOJİSTİK FİRMASI'nın önceden yazılı onayı alınmak kaydıyla günlük belirlenen tutar + KDV bekleme ücreti ödenir.</li>
-  <li><strong>Ödeme Koşulları:</strong> TAŞIYICI'nın faturaya hak kazanabilmesi için; alıcı tarafından kaşelenmiş ve imzalanmış teslim tesellüm belgesi / irsaliye asıllarını LOJİSTİK FİRMASI'na eksiksiz teslim etmesi şarttır. Evrak teslimini ve fatura kesimini takiben ödemeler 30 gün vadeli olarak TAŞIYICI'nın bildirdiği banka hesabına yapılır.</li>
+  <li><strong>Ödeme Şekli ve Vade Hükümleri:</strong> {{ODEME_SEKLI_VE_VADE_HUKUMLERI}}</li>
 </ol>
 
 <h2>7. CEZAİ ŞARTLAR</h2>
@@ -359,6 +384,25 @@ export function renderContractFromTemplate(
   details: ContractPartyDetails
 ): { renderedHtml: string; renderedText: string } {
   const safeTemplate = sanitizeContractHtml(templateHtml || DEFAULT_SERVICE_CONTRACT_HTML);
+  const paymentMethod = normalizeLoadPaymentMethod(details.paymentMethod);
+  const paymentTerm = normalizeLoadPaymentTerm(details.paymentTerm, paymentMethod);
+  const paymentSummary =
+    details.paymentSummaryLabel || getPaymentBadgeLabel(paymentMethod, paymentTerm, 'tr');
+  const paymentTermLabel =
+    details.paymentTermLabel || getPaymentTermShortLabel(paymentMethod, paymentTerm, 'tr');
+  const carrierAccountHolder =
+    details.carrierBankAccountHolder?.trim() || details.carrierTitle || 'Taşıyıcı';
+  const carrierBankName = details.carrierBankName?.trim() || 'Sistemde Kayıtlı Banka';
+  const carrierIbanDisplay = formatIbanSpaced(details.carrierIban);
+
+  const paymentClause = buildServiceContractPaymentClause({
+    paymentMethod,
+    paymentTerm,
+    requestCode: details.requestCode || '-',
+    carrierAccountHolder,
+    carrierBankName,
+    carrierIban: details.carrierIban,
+  });
 
   const replacements: Record<string, string> = {
     '{{SOZLESME_TARIHI}}': details.contractDate || formatTurkishDate(),
@@ -373,6 +417,9 @@ export function renderContractFromTemplate(
     '{{TASIYICI_PLAKA}}': details.carrierPlate || 'Sefer atamasında belirlenecek',
     '{{TASIYICI_YETKI_BELGESI}}': details.carrierLicenseNo || 'K1 / L1 Yetki Belgesi',
     '{{TASIYICI_ILETISIM}}': details.carrierContact || 'Belirtilmedi',
+    '{{TASIYICI_BANKA_HESAP_SAHIBI}}': carrierAccountHolder,
+    '{{TASIYICI_BANKA_ADI}}': carrierBankName,
+    '{{TASIYICI_IBAN}}': carrierIbanDisplay,
     '{{TALEP_ID}}': details.requestCode || '-',
     '{{SEFER_ID}}': details.tripCode || '-',
     '{{YUKLEME_ADRESI}}': details.pickupAddress || '-',
@@ -381,11 +428,32 @@ export function renderContractFromTemplate(
     '{{YUK_AGIRLIK}}': details.weightKg || '-',
     '{{TEKLIF_TUTARI}}': details.agreedPrice || '-',
     '{{HEDEF_TARIH}}': details.targetDate || details.contractDate || formatTurkishDate(),
+    '{{ODEME_SEKLI_OZET}}': paymentSummary,
+    '{{ODEME_VADE_BILGISI}}': paymentTermLabel,
   };
 
   let renderedHtml = safeTemplate;
   for (const [token, value] of Object.entries(replacements)) {
     renderedHtml = renderedHtml.split(token).join(escapeHtml(value));
+  }
+
+  // Dinamik Ödeme Şekli ve Vade Hükümleri HTML bloğunu yerleştir (eski özel şablonlarda da garanti edilir)
+  if (renderedHtml.includes('{{ODEME_SEKLI_VE_VADE_HUKUMLERI}}')) {
+    renderedHtml = renderedHtml
+      .split('{{ODEME_SEKLI_VE_VADE_HUKUMLERI}}')
+      .join(paymentClause.html);
+  } else if (/<li><strong>Ödeme Koşulları:<\/strong>[\s\S]*?<\/li>/i.test(renderedHtml)) {
+    renderedHtml = renderedHtml.replace(
+      /<li><strong>Ödeme Koşulları:<\/strong>[\s\S]*?<\/li>/i,
+      `<li><strong>Ödeme Şekli ve Vade Hükümleri:</strong> ${paymentClause.html}</li>`
+    );
+  } else if (renderedHtml.includes('<h2>7. CEZAİ ŞARTLAR</h2>')) {
+    renderedHtml = renderedHtml.replace(
+      '<h2>7. CEZAİ ŞARTLAR</h2>',
+      `<h2>ÖDEME ŞEKLİ VE VADE HÜKÜMLERİ</h2>${paymentClause.html}<h2>7. CEZAİ ŞARTLAR</h2>`
+    );
+  } else {
+    renderedHtml = `${renderedHtml}<h2>ÖDEME ŞEKLİ VE VADE HÜKÜMLERİ</h2>${paymentClause.html}`;
   }
 
   const renderedText = htmlToStructuredPlainText(renderedHtml);

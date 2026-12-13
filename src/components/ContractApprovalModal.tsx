@@ -7,6 +7,7 @@ import {
   FileCheck2,
   FileSignature,
   FolderArchive,
+  Landmark,
   Loader2,
   ShieldCheck,
 } from 'lucide-react';
@@ -27,6 +28,13 @@ import {
   type ContractPartyDetails,
   type DigitalApprovalStamp,
 } from '@/lib/service-contract';
+import {
+  formatIbanSpaced,
+  getPaymentBadgeClasses,
+  getPaymentBadgeLabel,
+  getPaymentTermShortLabel,
+  normalizeLoadPaymentMethod,
+} from '@/lib/payment-terms';
 import { useLanguage } from '@/hooks/useLanguage';
 
 export interface ContractViewModel {
@@ -267,6 +275,66 @@ export function ContractApprovalModal({
                   `${contract.price.toLocaleString(lang === 'en' ? 'en-US' : 'tr-TR')} TL`}
               </div>
             </div>
+          </div>
+        )}
+
+        {d && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 text-xs space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                <Landmark className="h-4 w-4 text-primary" />
+                {t('Ödeme Şekli ve Vade Özeti', 'Payment Method & Term Summary')}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold ${getPaymentBadgeClasses(
+                    d.paymentMethod,
+                    d.paymentTerm
+                  )}`}
+                >
+                  {getPaymentBadgeLabel(
+                    d.paymentMethod,
+                    d.paymentTerm,
+                    lang === 'en' ? 'en' : 'tr'
+                  )}
+                </span>
+                <span className="rounded bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                  {t('Vade:', 'Term:')}{' '}
+                  {getPaymentTermShortLabel(
+                    d.paymentMethod,
+                    d.paymentTerm,
+                    lang === 'en' ? 'en' : 'tr'
+                  )}
+                </span>
+              </div>
+            </div>
+
+            {normalizeLoadPaymentMethod(d.paymentMethod) === 'BANK_TRANSFER' && (
+              <div className="grid gap-1.5 rounded-lg border border-slate-200 bg-white p-2.5 text-[11px] sm:grid-cols-2">
+                <div>
+                  <span className="text-muted-foreground">Hesap Sahibi / Unvan:</span>{' '}
+                  <strong className="text-foreground">
+                    {d.carrierBankAccountHolder || d.carrierTitle || '-'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Banka Adı:</span>{' '}
+                  <strong className="text-foreground">{d.carrierBankName || '-'}</strong>
+                </div>
+                <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono">
+                    <span className="font-sans text-muted-foreground">IBAN:</span>{' '}
+                    <strong className="text-foreground">{formatIbanSpaced(d.carrierIban)}</strong>
+                  </span>
+                  <span className="text-muted-foreground">
+                    Açıklama:{' '}
+                    <strong className="font-mono text-foreground">
+                      {contract.requestCode} Nolu Sefer Taşıma Bedeli
+                    </strong>
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

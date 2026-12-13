@@ -28,6 +28,12 @@ import {
   resolveClientAuditIp,
   type ContractTemplateRecord,
 } from '@/lib/service-contract';
+import {
+  formatIbanSpaced,
+  getPaymentBadgeClasses,
+  getPaymentBadgeLabel,
+  normalizeLoadPaymentMethod,
+} from '@/lib/payment-terms';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 
@@ -357,6 +363,33 @@ export function ContractsPage() {
                           </span>
                         </div>
                       )}
+                      <div className="flex flex-wrap items-center justify-between gap-1 border-t border-border/60 pt-2">
+                        <span className="text-muted-foreground">
+                          {t('Ödeme & Vade:', 'Payment & Term:')}
+                        </span>
+                        <span
+                          className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getPaymentBadgeClasses(
+                            c.partyDetails?.paymentMethod,
+                            c.partyDetails?.paymentTerm
+                          )}`}
+                        >
+                          {getPaymentBadgeLabel(
+                            c.partyDetails?.paymentMethod,
+                            c.partyDetails?.paymentTerm,
+                            lang === 'en' ? 'en' : 'tr'
+                          )}
+                        </span>
+                      </div>
+                      {normalizeLoadPaymentMethod(c.partyDetails?.paymentMethod) === 'BANK_TRANSFER' &&
+                        c.partyDetails?.carrierIban && (
+                          <div className="flex flex-wrap justify-between gap-1 text-[11px]">
+                            <span className="text-muted-foreground">Taşıyıcı IBAN:</span>
+                            <span className="font-mono font-medium text-foreground">
+                              {c.partyDetails.carrierBankName ? `${c.partyDetails.carrierBankName} · ` : ''}
+                              {formatIbanSpaced(c.partyDetails.carrierIban)}
+                            </span>
+                          </div>
+                        )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 text-xs">

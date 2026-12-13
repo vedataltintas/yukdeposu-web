@@ -11,6 +11,16 @@ import {
   type ContractPartyDetails,
   type ContractTemplateRecord,
 } from '@/lib/service-contract';
+import {
+  getPaymentBadgeLabel,
+  getPaymentTermShortLabel,
+  isDeferredPaymentTerm,
+  normalizeLoadPaymentMethod,
+  normalizeLoadPaymentTerm,
+  validateCarrierBankProfile,
+  type LoadPaymentMethod,
+  type LoadPaymentTerm,
+} from '@/lib/payment-terms';
 
 export type MarketplaceRole = 'customer' | 'driver' | 'company';
 export type LoadStatus = 'open' | 'assigned' | 'in_transit' | 'completed';
@@ -32,6 +42,10 @@ export interface AuctionUser {
   vehicleSummary?: string;
   srcApproved?: boolean;
   psikoteknikApproved?: boolean;
+  isCorporateVerified?: boolean;
+  bankAccountHolder?: string;
+  bankName?: string;
+  iban?: string;
 }
 
 export interface AuctionVehicle {
@@ -65,7 +79,8 @@ export interface AuctionLoad {
   completed_at: string | null;
   created_at: string;
   payment_status?: 'pending_payment' | 'escrow_held';
-  payment_method?: string | null;
+  payment_method?: LoadPaymentMethod | string | null;
+  payment_term?: LoadPaymentTerm | string | null;
   payment_reference?: string | null;
   paid_at?: string | null;
   pickup_pin?: string | null;
@@ -172,6 +187,9 @@ function buildAuctionContractFromBid(params: {
     params.assignedPlate ||
     extractPlateFromVehicleInfo(params.bid.vehicle_info || params.carrier.vehicleSummary);
 
+  const paymentMethod = normalizeLoadPaymentMethod(params.load.payment_method);
+  const paymentTerm = normalizeLoadPaymentTerm(params.load.payment_term, paymentMethod);
+
   const partyDetails: ContractPartyDetails = {
     contractDate: formatTurkishDate(createdAt),
     requestCode: params.load.request_code,
@@ -193,6 +211,13 @@ function buildAuctionContractFromBid(params: {
     weightKg: `${params.load.weight.toLocaleString('tr-TR')} kg`,
     agreedPrice: `${params.bid.amount.toLocaleString('tr-TR')} TL + KDV`,
     targetDate: params.load.target_date,
+    paymentMethod,
+    paymentTerm,
+    paymentSummaryLabel: getPaymentBadgeLabel(paymentMethod, paymentTerm),
+    paymentTermLabel: getPaymentTermShortLabel(paymentMethod, paymentTerm),
+    carrierBankAccountHolder: params.carrier.bankAccountHolder || params.carrier.name,
+    carrierBankName: params.carrier.bankName || 'Türkiye İş Bankası',
+    carrierIban: params.carrier.iban || null,
   };
 
   const { renderedHtml, renderedText } = renderContractFromTemplate(
@@ -241,6 +266,7 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       mersisNo: '0068-0412-9010-0019',
       address: 'Tuzla Kimya Sanayicileri OSB, Melek Aras Bulvarı No:14, Tuzla / İstanbul',
       city: 'İstanbul',
+      isCorporateVerified: true,
     },
     {
       id: 'usr-cust-2',
@@ -254,6 +280,7 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       mersisNo: '0325-0198-4720-0011',
       address: 'Kemalpaşa OSB İzmir-Ankara Asfaltı 29. Km No:8, Kemalpaşa / İzmir',
       city: 'İzmir',
+      isCorporateVerified: false,
     },
     {
       id: 'usr-drv-ind-1',
@@ -268,6 +295,9 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       address: 'Çayırova Nakliyeciler Sitesi C Blok No:22, Kocaeli',
       city: 'Kocaeli',
       vehicleSummary: '41 MRD 782 · 13.60 Tenteli Tır',
+      bankAccountHolder: 'Murat Demir',
+      bankName: 'Ziraat Bankası',
+      iban: 'TR330001001234567890125001',
     },
     {
       id: 'usr-drv-ind-2',
@@ -282,6 +312,9 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       address: 'Nilüfer Kamyon Garajı No:11, Bursa',
       city: 'Bursa',
       vehicleSummary: '16 HKY 409 · 10 Teker Kamyon',
+      bankAccountHolder: 'Hasan Kaya',
+      bankName: 'Garanti BBVA',
+      iban: 'TR620006200044100006298741',
     },
     {
       id: 'usr-comp-1',
@@ -295,6 +328,9 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       licenseNo: 'L1 / K1 Yetki Belgesi · U-NET 340981',
       address: 'Orhanlı Lojistik Merkezi Demokrasi Cad. No:48, Tuzla / İstanbul',
       city: 'İstanbul',
+      bankAccountHolder: 'Marmara Ekspres Lojistik A.Ş.',
+      bankName: 'Türkiye İş Bankası',
+      iban: 'TR480006400000112340987654',
     },
     {
       id: 'usr-comp-2',
@@ -308,6 +344,9 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       licenseNo: 'K1 / C2 Yetki Belgesi · U-NET 065412',
       address: 'Ankara Lojistik Üssü A-12 Blok, Kahramankazan / Ankara',
       city: 'Ankara',
+      bankAccountHolder: 'Toros Nakliyat & Filo Ltd. Şti.',
+      bankName: 'VakıfBank',
+      iban: 'TR120001500158007298451200',
     },
     {
       id: 'usr-drv-emp-1',
@@ -416,6 +455,8 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       started_at: null,
       completed_at: null,
       created_at: '2026-12-06T08:15:00.000Z',
+      payment_method: 'CREDIT_CARD',
+      payment_term: 'UPFRONT',
     },
     {
       id: 'load-102',
@@ -436,6 +477,8 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       started_at: null,
       completed_at: null,
       created_at: '2026-12-06T09:00:00.000Z',
+      payment_method: 'BANK_TRANSFER',
+      payment_term: 'ON_DELIVERY',
     },
     {
       id: 'load-103',
@@ -456,6 +499,8 @@ export function createInitialReverseAuctionState(): ReverseAuctionState {
       started_at: null,
       completed_at: null,
       created_at: '2026-12-05T14:20:00.000Z',
+      payment_method: 'BANK_TRANSFER',
+      payment_term: 'INVOICE_PLUS_30',
     },
   ];
 
@@ -622,6 +667,10 @@ export function loadReverseAuctionState(): ReverseAuctionState {
         ...u,
         srcApproved: u.srcApproved ?? def?.srcApproved ?? true,
         psikoteknikApproved: u.psikoteknikApproved ?? def?.psikoteknikApproved ?? true,
+        isCorporateVerified: u.isCorporateVerified ?? def?.isCorporateVerified ?? false,
+        bankAccountHolder: u.bankAccountHolder ?? def?.bankAccountHolder,
+        bankName: u.bankName ?? def?.bankName,
+        iban: u.iban ?? def?.iban,
       };
     });
     const hydratedVehicles = (Array.isArray(parsed.vehicles) ? parsed.vehicles : fallback.vehicles).map((v) => {
@@ -631,11 +680,22 @@ export function loadReverseAuctionState(): ReverseAuctionState {
         capacity_kg: v.capacity_kg ?? def?.capacity_kg,
       };
     });
+    const fallbackLoadsById = new Map(fallback.loads.map((l) => [l.id, l]));
+    const hydratedLoads = parsed.loads.map((l) => {
+      const def = fallbackLoadsById.get(l.id);
+      const pm = normalizeLoadPaymentMethod(l.payment_method ?? def?.payment_method);
+      const pt = normalizeLoadPaymentTerm(l.payment_term ?? def?.payment_term, pm);
+      return {
+        ...l,
+        payment_method: pm,
+        payment_term: pt,
+      };
+    });
     return {
       activeUserId: parsed.activeUserId || fallback.activeUserId,
       users: hydratedUsers,
       vehicles: hydratedVehicles,
-      loads: parsed.loads,
+      loads: hydratedLoads,
       bids: Array.isArray(parsed.bids) ? parsed.bids : fallback.bids,
       alerts: Array.isArray(parsed.alerts) ? parsed.alerts : fallback.alerts,
       contractTemplate: parsed.contractTemplate?.contentHtml
@@ -733,6 +793,17 @@ export function submitOrUpdateBid(
   if (bidder.role === 'customer') throw new Error('Müşteri hesapları teklif veremez.');
   if (bidder.role === 'driver' && bidder.company_id) {
     throw new Error('Lojistik şirketine bağlı sürücüler ihale teklifi veremez.');
+  }
+
+  const bankCheck = validateCarrierBankProfile({
+    accountHolder: bidder.bankAccountHolder,
+    bankName: bidder.bankName,
+    iban: bidder.iban,
+  });
+  if (!bankCheck.valid) {
+    throw new Error(
+      `Teklif verebilmek için banka bilgilerinizi (${bankCheck.missingFields.join(', ')}) tamamlamanız gerekmektedir.`
+    );
   }
 
   const load = state.loads.find((l) => l.id === params.load_id);
@@ -1144,8 +1215,19 @@ export function createCustomerLoad(
     weight: number;
     vehicle_type: string;
     target_date: string;
+    payment_method?: LoadPaymentMethod;
+    payment_term?: LoadPaymentTerm;
   }
 ): ReverseAuctionState {
+  const customer = state.users.find((u) => u.id === params.customer_id);
+  const paymentMethod = normalizeLoadPaymentMethod(params.payment_method);
+  const paymentTerm = normalizeLoadPaymentTerm(params.payment_term, paymentMethod);
+  if (isDeferredPaymentTerm(paymentTerm) && !customer?.isCorporateVerified) {
+    throw new Error(
+      'Vadeli ilan açabilmek için profilinizden vergi levhanızı yükleyip kurumsal onay almanız gerekmektedir.'
+    );
+  }
+
   const now = new Date().toISOString();
   const shortCode = Math.random().toString(36).slice(2, 8).toUpperCase();
   const newLoad: AuctionLoad = {
@@ -1159,6 +1241,8 @@ export function createCustomerLoad(
     weight: Math.max(1, Math.round(params.weight)),
     vehicle_type: params.vehicle_type,
     target_date: params.target_date,
+    payment_method: paymentMethod,
+    payment_term: paymentTerm,
     status: 'open',
     accepted_bid_id: null,
     assigned_vehicle_id: null,

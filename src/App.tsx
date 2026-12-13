@@ -7,6 +7,7 @@ import { LanguageProvider, useLanguage } from '@/hooks/useLanguage';
 import { Navbar } from '@/components/Navbar';
 import { MobileBottomNav } from '@/components/MobileBottomNav';
 import { WhatsAppButton } from '@/components/WhatsAppButton';
+import { YukDeposuAssistantWidget } from '@/components/YukDeposuAssistantWidget';
 import { SiteFooter } from '@/components/SiteFooter';
 import { SeoProvider, RouteSeoManager } from '@/components/SeoHead';
 import { LandingPage } from '@/pages/LandingPage';
@@ -21,6 +22,7 @@ import { ReverseAuctionPage } from '@/pages/ReverseAuctionPage';
 import { CorridorLandingPage, CorporateSeoPage } from '@/pages/SeoInfoPage';
 import { DriverDocumentsPage } from '@/pages/DriverDocumentsPage';
 import { CheckoutPage } from '@/pages/CheckoutPage';
+import { FinanceCenterPage } from '@/pages/FinanceCenterPage';
 import {
   getNetworkStatus,
   initNativeShell,
@@ -183,6 +185,14 @@ export default function App() {
                     }
                   />
                   <Route
+                    path="/finans"
+                    element={
+                      <ProtectedRoute>
+                        <FinanceCenterPage />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
                     path="/admin/*"
                     element={
                       <ProtectedRoute>
@@ -195,6 +205,7 @@ export default function App() {
                 </main>
                 <SiteFooter />
                 <WhatsAppButton />
+                <YukDeposuAssistantWidget />
                 <MobileBottomNav />
               </div>
               <Toaster richColors position="top-right" />

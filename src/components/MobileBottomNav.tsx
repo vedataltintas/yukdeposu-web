@@ -12,6 +12,7 @@ import {
   Shield,
   Truck,
   User,
+  Landmark,
 } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
@@ -184,11 +185,11 @@ export function MobileBottomNav() {
         isActive: (p) => p.startsWith('/tekliflerim'),
       },
       {
-        id: 'location',
-        label: t('Konum', 'GPS'),
-        to: '/konum',
-        icon: MapPin,
-        isActive: (p) => p.startsWith('/konum'),
+        id: 'finance',
+        label: t('Finans', 'Finance'),
+        to: '/finans',
+        icon: Landmark,
+        isActive: (p) => p.startsWith('/finans'),
       },
     ];
   } else if (isDriverRole(role)) {
@@ -215,6 +216,13 @@ export function MobileBottomNav() {
         isActive: (p) => p.startsWith('/konum'),
         highlight: true,
       },
+      {
+        id: 'finance',
+        label: t('Finans', 'Finance'),
+        to: '/finans',
+        icon: Landmark,
+        isActive: (p) => p.startsWith('/finans'),
+      },
       isIndependentDriver
         ? {
             id: 'my-offers',
@@ -224,20 +232,13 @@ export function MobileBottomNav() {
             isActive: (p) => p.startsWith('/tekliflerim'),
           }
         : {
-            id: 'loads',
-            label: t('Talepler', 'Loads'),
-            to: '/talepler',
-            icon: Package,
-            isActive: (p) => p.startsWith('/talepler'),
+            id: 'profile',
+            label: t('Profil', 'Profile'),
+            to: '/panel?profil=1',
+            icon: User,
+            isActive: (p, s) => p === '/panel' && hasProfileQuery(s),
+            onSelect: openProfile,
           },
-      {
-        id: 'profile',
-        label: t('Profil', 'Profile'),
-        to: '/panel?profil=1',
-        icon: User,
-        isActive: (p, s) => p === '/panel' && hasProfileQuery(s),
-        onSelect: openProfile,
-      },
     ];
   } else {
     items = [

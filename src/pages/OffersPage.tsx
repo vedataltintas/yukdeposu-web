@@ -14,6 +14,7 @@ import {
 } from '@/lib/identifiers';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
+import { getPaymentBadgeClasses, getPaymentBadgeLabel } from '@/lib/payment-terms';
 import { toast } from 'sonner';
 
 interface OfferRow {
@@ -25,6 +26,8 @@ interface OfferRow {
   pickupAddress?: string;
   deliveryAddress?: string;
   targetDate?: string | null;
+  paymentMethod?: string | null;
+  paymentTerm?: string | null;
   carrierId?: string;
   carrierName?: string;
   carrierCompany?: string | null;
@@ -74,6 +77,8 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
         pickupAddress?: string;
         deliveryAddress?: string;
         targetDate?: string | null;
+        paymentMethod?: string | null;
+        paymentTerm?: string | null;
         items: OfferRow[];
       }
     >();
@@ -89,6 +94,8 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
           pickupAddress: o.pickupAddress,
           deliveryAddress: o.deliveryAddress,
           targetDate: o.targetDate,
+          paymentMethod: o.paymentMethod,
+          paymentTerm: o.paymentTerm,
           items: [o],
         });
       }
@@ -211,9 +218,23 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
             <Card key={group.requestId}>
               <CardHeader className="pb-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span className="font-mono">
-                    {t('Talep ID', 'Request ID')}: {group.requestCode}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono">
+                      {t('Talep ID', 'Request ID')}: {group.requestCode}
+                    </span>
+                    <span
+                      className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getPaymentBadgeClasses(
+                        group.paymentMethod,
+                        group.paymentTerm
+                      )}`}
+                    >
+                      {getPaymentBadgeLabel(
+                        group.paymentMethod,
+                        group.paymentTerm,
+                        lang === 'en' ? 'en' : 'tr'
+                      )}
+                    </span>
+                  </div>
                   {group.targetDate && (
                     <span>
                       {t('Hedef Tarih', 'Target Date')}: {group.targetDate}
@@ -355,6 +376,18 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
                         </span>
                         <span className="text-xs font-medium text-muted-foreground">
                           · {offerStatusLabel(o.status, lang)}
+                        </span>
+                        <span
+                          className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getPaymentBadgeClasses(
+                            o.paymentMethod,
+                            o.paymentTerm
+                          )}`}
+                        >
+                          {getPaymentBadgeLabel(
+                            o.paymentMethod,
+                            o.paymentTerm,
+                            lang === 'en' ? 'en' : 'tr'
+                          )}
                         </span>
                       </div>
 

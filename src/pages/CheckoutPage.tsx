@@ -33,6 +33,7 @@ import {
   confirmAuctionLoadPayment,
   loadReverseAuctionState,
 } from '@/lib/reverse-auction-store';
+import { getPaymentBadgeClasses, getPaymentBadgeLabel } from '@/lib/payment-terms';
 
 interface CheckoutLoadApiResponse {
   id: string;
@@ -53,6 +54,7 @@ interface CheckoutLoadApiResponse {
   finalPrice?: number | null;
   paymentStatus?: string | null;
   paymentMethod?: string | null;
+  paymentTerm?: string | null;
   paymentReference?: string | null;
   paidAt?: string | null;
   pickupPin?: string | null;
@@ -142,6 +144,7 @@ export function CheckoutPage() {
         status: firestoreLoad.status,
         paymentStatus: firestoreLoad.paymentStatus || null,
         paymentMethod: firestoreLoad.paymentMethod || null,
+        paymentTerm: firestoreLoad.paymentTerm || null,
         paymentReference: firestoreLoad.paymentReference || null,
         pickupPin: firestoreLoad.pickupPin || null,
         deliveryPin: firestoreLoad.deliveryPin || null,
@@ -180,6 +183,7 @@ export function CheckoutPage() {
         status: load.status,
         paymentStatus: load.payment_status || 'pending_payment',
         paymentMethod: load.payment_method || null,
+        paymentTerm: load.payment_term || null,
         paymentReference: load.payment_reference || null,
         pickupPin: load.pickup_pin || null,
         deliveryPin: load.delivery_pin || null,
@@ -489,10 +493,20 @@ export function CheckoutPage() {
         {/* Load Summary */}
         <Card className="lg:col-span-2">
           <CardHeader className="pb-3">
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Package className="h-4 w-4 text-blue-600" />
-              {t('Yük ve Taşıyıcı Özeti', 'Load & Carrier Summary')}
-            </CardTitle>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Package className="h-4 w-4 text-blue-600" />
+                {t('Yük ve Taşıyıcı Özeti', 'Load & Carrier Summary')}
+              </CardTitle>
+              <span
+                className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold ${getPaymentBadgeClasses(
+                  normalized.paymentMethod,
+                  normalized.paymentTerm
+                )}`}
+              >
+                {getPaymentBadgeLabel(normalized.paymentMethod, normalized.paymentTerm)}
+              </span>
+            </div>
             <CardDescription className="font-mono text-xs">
               {normalized.requestCode}
             </CardDescription>

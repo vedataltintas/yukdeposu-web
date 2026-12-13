@@ -47,6 +47,30 @@ import {
   sanitizeContractHtml,
   type ContractPartyDetails,
 } from './service-contract';
+import {
+  calculateVatBreakdown,
+  round2,
+  type FinanceCard,
+  type FinanceCardType,
+  type FinanceDashboardResponse,
+  type FinanceTransaction,
+  type FinanceTransactionSource,
+  type FinanceTransactionStatus,
+  type FinanceTransactionType,
+  type VatRate,
+} from './finance-accounting';
+import {
+  getPaymentBadgeLabel,
+  getPaymentTermShortLabel,
+  isDeferredPaymentTerm,
+  normalizeLoadPaymentMethod,
+  normalizeLoadPaymentTerm,
+  validateCarrierBankProfile,
+} from './payment-terms';
+import {
+  findCarrierSubMerchantProfile,
+  loadBddkFinanceState,
+} from './bddk-finance-store';
 
 const VERIFIED_ADMIN_EMAIL = 'pedroalenzinho@gmail.com';
 
@@ -217,6 +241,39 @@ function vehicleMatchesLoadCriteria(
   return true;
 }
 
+function resolveCarrierBankDetails(
+  uid: string,
+  profile: DocumentData | null
+): {
+  accountHolder: string | null;
+  bankName: string | null;
+  iban: string | null;
+} {
+  let accountHolder = cleanString(profile?.bankAccountHolder, 160) ?? null;
+  let bankName = cleanString(profile?.bankName, 120) ?? null;
+  let iban = cleanString(profile?.iban, 40)?.replace(/\s+/g, '').toUpperCase() ?? null;
+
+  if (!accountHolder || !bankName || !iban) {
+    try {
+      const bddkState = loadBddkFinanceState();
+      const sub = findCarrierSubMerchantProfile(
+        bddkState,
+        uid,
+        cleanString(profile?.companyName, 160) ?? cleanString(profile?.fullName, 160)
+      );
+      if (sub) {
+        if (!accountHolder && sub.yasalUnvan) accountHolder = sub.yasalUnvan.trim();
+        if (!bankName && sub.bankaAdi) bankName = sub.bankaAdi.trim();
+        if (!iban && sub.iban) iban = sub.iban.replace(/\s+/g, '').toUpperCase();
+      }
+    } catch {
+      // ignore local storage lookup errors
+    }
+  }
+
+  return { accountHolder, bankName, iban };
+}
+
 async function checkFirestoreCarrierEligibility(
   db: ReturnType<typeof getFirestoreDb>,
   uid: string,
@@ -227,15 +284,28 @@ async function checkFirestoreCarrierEligibility(
   eligible: boolean;
   documentsApproved: boolean;
   vehicleEligible: boolean;
+  bankInfoComplete: boolean;
   missingDocuments: string[];
+  missingBankFields: string[];
+  bankAccountHolder: string | null;
+  bankName: string | null;
+  iban: string | null;
   reason: string | null;
 }> {
+  const bankDetails = resolveCarrierBankDetails(uid, profile);
+  const bankCheck = validateCarrierBankProfile(bankDetails);
+
   if (isAdmin) {
     return {
       eligible: true,
       documentsApproved: true,
       vehicleEligible: true,
+      bankInfoComplete: true,
       missingDocuments: [],
+      missingBankFields: [],
+      bankAccountHolder: bankDetails.accountHolder ?? cleanString(profile?.fullName, 160) ?? 'Yük Deposu Admin',
+      bankName: bankDetails.bankName ?? 'Türkiye İş Bankası',
+      iban: bankCheck.valid ? bankCheck.normalizedIban : (bankDetails.iban ?? null),
       reason: null,
     };
   }
@@ -266,15 +336,22 @@ async function checkFirestoreCarrierEligibility(
   let reason: string | null = null;
   if (!documentsApproved) {
     reason = `Teklif verebilmek için şu evrakların Admin tarafından onaylanması gerekir: ${missingDocuments.join(', ')}.`;
+  } else if (!bankCheck.valid) {
+    reason = `Teklif verebilmek için profilinizde banka bilgilerinizi (${bankCheck.missingFields.join(', ')}) eksiksiz tanımlamanız gerekmektedir.`;
   } else if (!vehicleEligible) {
     reason = `Kayıtlı araçlarınız bu yükün araç tipi (${String(load.vehicleType ?? '-')}) veya tonaj/hacim (${Number(load.weightKg ?? 0)} kg) kriterine uymuyor.`;
   }
 
   return {
-    eligible: documentsApproved && vehicleEligible,
+    eligible: documentsApproved && bankCheck.valid && vehicleEligible,
     documentsApproved,
     vehicleEligible,
+    bankInfoComplete: bankCheck.valid,
     missingDocuments,
+    missingBankFields: bankCheck.missingFields,
+    bankAccountHolder: bankDetails.accountHolder,
+    bankName: bankDetails.bankName,
+    iban: bankCheck.valid ? bankCheck.normalizedIban : bankDetails.iban,
     reason,
   };
 }
@@ -398,6 +475,13 @@ function mapContractPartyDetails(c: DocumentData, load?: DocumentData, assign?: 
   const requestCode = resolveEntityCode(assign?.requestCode ?? load?.requestCode, 'TLP', reqId);
   const tripCode = resolveEntityCode(assign?.tripCode ?? load?.tripCode, 'TRP', reqId);
   const priceNum = Number(c.price ?? 0);
+  const paymentMethod = normalizeLoadPaymentMethod(
+    (c.paymentMethod as string | null) ?? (load?.paymentMethod as string | null)
+  );
+  const paymentTerm = normalizeLoadPaymentTerm(
+    (c.paymentTerm as string | null) ?? (load?.paymentTerm as string | null),
+    paymentMethod
+  );
   return {
     contractDate: formatTurkishDate(toIso(c.createdAt)),
     requestCode,
@@ -423,6 +507,13 @@ function mapContractPartyDetails(c: DocumentData, load?: DocumentData, assign?: 
     ),
     agreedPrice: `${priceNum.toLocaleString('tr-TR')} TL + KDV`,
     targetDate: String(c.targetDate ?? load?.targetDate ?? formatTurkishDate(toIso(c.createdAt))),
+    paymentMethod,
+    paymentTerm,
+    paymentSummaryLabel: getPaymentBadgeLabel(paymentMethod, paymentTerm),
+    paymentTermLabel: getPaymentTermShortLabel(paymentMethod, paymentTerm),
+    carrierBankAccountHolder: (c.carrierBankAccountHolder as string | null) ?? null,
+    carrierBankName: (c.carrierBankName as string | null) ?? null,
+    carrierIban: (c.carrierIban as string | null) ?? null,
   };
 }
 
@@ -996,6 +1087,12 @@ export async function firestoreApiFetch<T>(
       srcApproved: Boolean(existing?.srcApproved),
       psikoteknikApproved: Boolean(existing?.psikoteknikApproved),
       ruhsatK1K2Approved: Boolean(existing?.ruhsatK1K2Approved),
+      isCorporateVerified: Boolean(existing?.isCorporateVerified),
+      taxCertificateFileName: (existing?.taxCertificateFileName as string | null) ?? null,
+      taxCertificateUploadedAt: toIsoOrNull(existing?.taxCertificateUploadedAt),
+      bankAccountHolder: (existing?.bankAccountHolder as string | null) ?? null,
+      bankName: (existing?.bankName as string | null) ?? null,
+      iban: (existing?.iban as string | null) ?? null,
     } as unknown as T;
   }
 
@@ -1023,9 +1120,15 @@ export async function firestoreApiFetch<T>(
         ? 'admin'
         : currentRole;
 
-    const cleanPhone = cleanString(body.phone, 40);
+    const cleanPhone =
+      body.phone !== undefined
+        ? cleanString(body.phone, 40)
+        : cleanString(current?.phone, 40);
     const phoneNormalized = normalizePhoneE164(cleanPhone ?? user.phoneNumber ?? null);
-    const cleanCompany = cleanString(body.companyName, 140);
+    const cleanCompany =
+      body.companyName !== undefined
+        ? cleanString(body.companyName, 140)
+        : cleanString(current?.companyName, 140);
 
     const userUpdate: Record<string, unknown> = {
       user_id: uid,
@@ -1034,14 +1137,46 @@ export async function firestoreApiFetch<T>(
       phone: cleanPhone ?? deleteField(),
       phoneNormalized: phoneNormalized ?? deleteField(),
       companyName: cleanCompany ?? deleteField(),
-      taxNo: cleanString(body.taxNo, 40) ?? deleteField(),
-      taxOffice: cleanString(body.taxOffice, 120) ?? deleteField(),
-      address: cleanString(body.address, 300) ?? deleteField(),
+      taxNo:
+        body.taxNo !== undefined
+          ? cleanString(body.taxNo, 40) ?? deleteField()
+          : cleanString(current?.taxNo, 40) ?? deleteField(),
+      taxOffice:
+        body.taxOffice !== undefined
+          ? cleanString(body.taxOffice, 120) ?? deleteField()
+          : cleanString(current?.taxOffice, 120) ?? deleteField(),
+      address:
+        body.address !== undefined
+          ? cleanString(body.address, 300) ?? deleteField()
+          : cleanString(current?.address, 300) ?? deleteField(),
       role: nextRole,
       updatedAt: serverTimestamp(),
     };
     if (body.fcmToken !== undefined || body.fcm_token !== undefined) {
       userUpdate.fcm_token = cleanString(body.fcmToken ?? body.fcm_token, 512) ?? deleteField();
+    }
+    if (body.bankAccountHolder !== undefined) {
+      userUpdate.bankAccountHolder = cleanString(body.bankAccountHolder, 160) ?? deleteField();
+    }
+    if (body.bankName !== undefined) {
+      userUpdate.bankName = cleanString(body.bankName, 120) ?? deleteField();
+    }
+    if (body.iban !== undefined) {
+      const rawIban = cleanString(body.iban, 40);
+      if (rawIban) {
+        const normalizedIban = rawIban.replace(/\s+/g, '').toUpperCase();
+        if (!/^TR\d{24}$/.test(normalizedIban)) {
+          throw new Error('Geçerli bir 26 haneli TR IBAN numarası giriniz (Örn: TR00 0000 ...).');
+        }
+        userUpdate.iban = normalizedIban;
+      } else {
+        userUpdate.iban = deleteField();
+      }
+    }
+    if (body.taxCertificateFileName !== undefined) {
+      const cleanCert = cleanString(body.taxCertificateFileName, 180);
+      userUpdate.taxCertificateFileName = cleanCert ?? deleteField();
+      userUpdate.taxCertificateUploadedAt = cleanCert ? new Date().toISOString() : deleteField();
     }
 
     if (isDriverRole(nextRole) && !current?.driverCode) {
@@ -1331,6 +1466,12 @@ export async function firestoreApiFetch<T>(
             typeof l.auctionExtendedCount === 'number' ? l.auctionExtendedCount : 0,
           lastExtensionAt: typeof l.lastExtensionAt === 'string' ? l.lastExtensionAt : null,
           finalPrice: typeof l.finalPrice === 'number' ? l.finalPrice : null,
+          paymentMethod: normalizeLoadPaymentMethod(l.paymentMethod as string | null),
+          paymentTerm: normalizeLoadPaymentTerm(
+            l.paymentTerm as string | null,
+            normalizeLoadPaymentMethod(l.paymentMethod as string | null)
+          ),
+          isOfficial: typeof l.isOfficial === 'boolean' ? l.isOfficial : null,
           status: statusStr,
           customerName: String(l.customerName ?? 'Müşteri'),
           carrierName: (l.assignedCarrierName as string | null) ?? null,
@@ -1349,7 +1490,7 @@ export async function firestoreApiFetch<T>(
   if (pathname === '/api/loads' && method === 'POST') {
     const { auth, db, user } = await requireSignedIn();
     const uid = user.uid;
-    const profile = await getCurrentProfile(uid);
+    const [profile, isAdmin] = await Promise.all([getCurrentProfile(uid), checkIsAdmin(uid)]);
 
     const title = cleanString(body.title, 200);
     const pickupAddress = cleanString(body.pickupAddress, 300);
@@ -1361,6 +1502,14 @@ export async function firestoreApiFetch<T>(
     if (!title || title.length < 3) throw new Error('İlan başlığı en az 3 karakter olmalıdır.');
     if (!pickupAddress || pickupAddress.length < 3 || !deliveryAddress || deliveryAddress.length < 3) {
       throw new Error('Çıkış ve varış adresleri en az 3 karakter olmalıdır.');
+    }
+
+    const paymentMethod = normalizeLoadPaymentMethod(body.paymentMethod as string | null);
+    const paymentTerm = normalizeLoadPaymentTerm(body.paymentTerm as string | null, paymentMethod);
+    if (isDeferredPaymentTerm(paymentTerm) && !isAdmin && !Boolean(profile?.isCorporateVerified)) {
+      throw new Error(
+        'Vadeli ilan açabilmek için profilinizden vergi levhanızı yükleyip kurumsal onay almanız gerekmektedir.'
+      );
     }
 
     const customerName =
@@ -1430,6 +1579,9 @@ export async function firestoreApiFetch<T>(
           auctionDurationMinutes,
           auctionEndsAt,
           auctionExtendedCount: 0,
+          paymentMethod,
+          paymentTerm,
+          isOfficial: typeof body.isOfficial === 'boolean' ? body.isOfficial : undefined,
           status: 'open',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -1974,11 +2126,22 @@ export async function firestoreApiFetch<T>(
       eligible: boolean;
       documentsApproved: boolean;
       vehicleEligible: boolean;
+      bankInfoComplete: boolean;
       missingDocuments: string[];
+      missingBankFields: string[];
       reason: string | null;
     } | null = null;
     if (statusStr === 'open' && !isCustomerRole(profile?.role as string | undefined) && String(l.customerId ?? '') !== uid) {
-      carrierEligibility = await checkFirestoreCarrierEligibility(db, uid, profile, isAdmin, l);
+      const fullElig = await checkFirestoreCarrierEligibility(db, uid, profile, isAdmin, l);
+      carrierEligibility = {
+        eligible: fullElig.eligible,
+        documentsApproved: fullElig.documentsApproved,
+        vehicleEligible: fullElig.vehicleEligible,
+        bankInfoComplete: fullElig.bankInfoComplete,
+        missingDocuments: fullElig.missingDocuments,
+        missingBankFields: fullElig.missingBankFields,
+        reason: fullElig.reason,
+      };
     }
 
     return {
@@ -2013,7 +2176,11 @@ export async function firestoreApiFetch<T>(
         lastExtensionAt: typeof l.lastExtensionAt === 'string' ? l.lastExtensionAt : null,
         finalPrice: typeof l.finalPrice === 'number' ? l.finalPrice : null,
         paymentStatus: (l.paymentStatus as string | null) ?? null,
-        paymentMethod: (l.paymentMethod as string | null) ?? null,
+        paymentMethod: normalizeLoadPaymentMethod(l.paymentMethod as string | null),
+        paymentTerm: normalizeLoadPaymentTerm(
+          l.paymentTerm as string | null,
+          normalizeLoadPaymentMethod(l.paymentMethod as string | null)
+        ),
         paymentReference: (l.paymentReference as string | null) ?? null,
         paidAt: toIsoOrNull(l.paidAt),
         pickupPin: visiblePickupPin,
@@ -2172,6 +2339,10 @@ export async function firestoreApiFetch<T>(
     const batch = writeBatch(db);
     let offerId: string;
 
+    const carrierBankAccountHolder = eligibility.bankAccountHolder ?? undefined;
+    const carrierBankName = eligibility.bankName ?? undefined;
+    const carrierIban = eligibility.iban ?? undefined;
+
     if (pendingDoc) {
       offerId = pendingDoc.id;
       const updatePayload: Record<string, unknown> = {
@@ -2180,6 +2351,9 @@ export async function firestoreApiFetch<T>(
         vehicleId: vehicleId ?? deleteField(),
         vehiclePlate: vehiclePlate ?? deleteField(),
         vehicleBrandModel: vehicleBrandModel ?? deleteField(),
+        carrierBankAccountHolder: carrierBankAccountHolder ?? deleteField(),
+        carrierBankName: carrierBankName ?? deleteField(),
+        carrierIban: carrierIban ?? deleteField(),
         updatedAt: serverTimestamp(),
       };
       if (cleanMsg !== undefined) updatePayload.message = cleanMsg;
@@ -2221,6 +2395,9 @@ export async function firestoreApiFetch<T>(
           vehicleId,
           vehiclePlate,
           vehicleBrandModel,
+          carrierBankAccountHolder,
+          carrierBankName,
+          carrierIban,
           price,
           message: cleanMsg,
           status: 'pending',
@@ -2627,8 +2804,13 @@ export async function firestoreApiFetch<T>(
       throw new Error('İptal edilmiş veya tamamlanmış bir sefer için ödeme başlatılamaz.');
     }
 
-    const paymentMethodRaw = String(body.paymentMethod ?? 'kredi_karti');
-    const paymentMethod = paymentMethodRaw === 'havale_eft' ? 'havale_eft' : 'kredi_karti';
+    const paymentMethod = normalizeLoadPaymentMethod(
+      (body.paymentMethod as string | null) ?? (load.paymentMethod as string | null)
+    );
+    const paymentTerm = normalizeLoadPaymentTerm(
+      (load.paymentTerm as string | null) ?? undefined,
+      paymentMethod
+    );
     const paymentReference =
       cleanString(body.paymentReference, 120) ??
       `ESC-${requestId.slice(0, 6).toUpperCase()}-${Date.now().toString().slice(-4)}`;
@@ -2649,6 +2831,7 @@ export async function firestoreApiFetch<T>(
         status: load.status === 'open' ? 'assigned' : String(load.status ?? 'assigned'),
         paymentStatus: 'escrow_held',
         paymentMethod,
+        paymentTerm,
         paymentReference,
         paidAt: serverTimestamp(),
         pickupPinHash,
@@ -3025,6 +3208,11 @@ export async function firestoreApiFetch<T>(
           pickupAddress: String(load?.pickupAddress ?? '-'),
           deliveryAddress: String(load?.deliveryAddress ?? '-'),
           targetDate: (load?.targetDate as string | null) ?? null,
+          paymentMethod: normalizeLoadPaymentMethod(load?.paymentMethod as string | null),
+          paymentTerm: normalizeLoadPaymentTerm(
+            load?.paymentTerm as string | null,
+            normalizeLoadPaymentMethod(load?.paymentMethod as string | null)
+          ),
           carrierId: String(o.carrierId ?? ''),
           carrierName: String(o.carrierName ?? p?.displayName ?? 'Taşıyıcı'),
           carrierCompany: (p?.companyName as string | null) ?? null,
@@ -3135,6 +3323,11 @@ export async function firestoreApiFetch<T>(
         loadStatus: String(load?.status ?? 'open'),
         pickupAddress: String(load?.pickupAddress ?? '-'),
         deliveryAddress: String(load?.deliveryAddress ?? '-'),
+        paymentMethod: normalizeLoadPaymentMethod(load?.paymentMethod as string | null),
+        paymentTerm: normalizeLoadPaymentTerm(
+          load?.paymentTerm as string | null,
+          normalizeLoadPaymentMethod(load?.paymentMethod as string | null)
+        ),
         estimatedDelivery: (o.estimatedDelivery as string | null) ?? null,
         rank: myIdx >= 0 ? myIdx + 1 : null,
         totalBids: board.length,
@@ -3573,6 +3766,32 @@ export async function firestoreApiFetch<T>(
         cleanString(load.title, 110) ??
         'Genel Ticari Yük';
 
+      const loadPaymentMethod = normalizeLoadPaymentMethod(load.paymentMethod as string | null);
+      const loadPaymentTerm = normalizeLoadPaymentTerm(
+        load.paymentTerm as string | null,
+        loadPaymentMethod
+      );
+      let carrierBankAccountHolder = cleanString(offer.carrierBankAccountHolder, 160) ?? null;
+      let carrierBankName = cleanString(offer.carrierBankName, 120) ?? null;
+      let carrierIban = cleanString(offer.carrierIban, 40) ?? null;
+      if (!carrierBankAccountHolder || !carrierBankName || !carrierIban) {
+        try {
+          const fallbackSub = findCarrierSubMerchantProfile(
+            loadBddkFinanceState(),
+            String(offer.carrierId),
+            carrierTitle
+          );
+          if (fallbackSub) {
+            carrierBankAccountHolder = carrierBankAccountHolder ?? fallbackSub.yasalUnvan;
+            carrierBankName = carrierBankName ?? fallbackSub.bankaAdi;
+            carrierIban = carrierIban ?? fallbackSub.iban;
+          }
+        } catch {
+          // non-fatal
+        }
+      }
+      carrierBankAccountHolder = carrierBankAccountHolder ?? carrierTitle;
+
       const partyDetails: ContractPartyDetails = {
         contractDate: formatTurkishDate(),
         requestCode,
@@ -3594,6 +3813,13 @@ export async function firestoreApiFetch<T>(
         weightKg: weightText,
         agreedPrice: `${agreedPriceNum.toLocaleString('tr-TR')} TL + KDV`,
         targetDate: targetDateText,
+        paymentMethod: loadPaymentMethod,
+        paymentTerm: loadPaymentTerm,
+        paymentSummaryLabel: getPaymentBadgeLabel(loadPaymentMethod, loadPaymentTerm),
+        paymentTermLabel: getPaymentTermShortLabel(loadPaymentMethod, loadPaymentTerm),
+        carrierBankAccountHolder,
+        carrierBankName,
+        carrierIban,
       };
 
       const { renderedHtml, renderedText } = renderContractFromTemplate(
@@ -3609,6 +3835,11 @@ export async function firestoreApiFetch<T>(
           customerId: String(load.customerId),
           carrierId: String(offer.carrierId),
           price: agreedPriceNum,
+          paymentMethod: loadPaymentMethod,
+          paymentTerm: loadPaymentTerm,
+          carrierBankAccountHolder: carrierBankAccountHolder?.slice(0, 160),
+          carrierBankName: carrierBankName?.slice(0, 120),
+          carrierIban: carrierIban?.slice(0, 40),
           templateVersion: activeTemplate.version,
           content: renderedText.slice(0, 29500),
           contentHtml: renderedHtml.slice(0, 39500),
@@ -5208,6 +5439,700 @@ export async function firestoreApiFetch<T>(
     }
   }
 
+  // ---- FINANCE CENTER (FINANCE CARDS, ROAD EXPENSES & P&L) ----
+  const sanitizeFinanceId = (raw: string, prefix: string): string => {
+    const cleaned = String(raw ?? '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .replace(/_+/g, '_')
+      .slice(0, 72);
+    return `${prefix}_${cleaned || Date.now().toString(36)}`;
+  };
+
+  const serializeFinanceCard = (id: string, d: DocumentData): FinanceCard => ({
+    cardId: String(d.cardId ?? id),
+    ownerId: String(d.ownerId ?? ''),
+    parentCardId: (d.parentCardId as string | null) ?? null,
+    cardType: (d.cardType as FinanceCardType) ?? 'VEHICLE',
+    title: String(d.title ?? 'Finans Kartı'),
+    plateNumber: (d.plateNumber as string | null) ?? null,
+    driverId: (d.driverId as string | null) ?? null,
+    totalIncome: round2(Number(d.totalIncome ?? 0)),
+    totalExpense: round2(Number(d.totalExpense ?? 0)),
+    netBalance: round2(Number(d.netBalance ?? 0)),
+    createdAt: toIso(d.createdAt),
+    updatedAt: toIso(d.updatedAt ?? d.createdAt),
+  });
+
+  const serializeFinanceTransaction = (id: string, d: DocumentData): FinanceTransaction => ({
+    txId: String(d.txId ?? id),
+    ownerId: String(d.ownerId ?? ''),
+    cardId: String(d.cardId ?? ''),
+    vehicleCardId: (d.vehicleCardId as string | null) ?? null,
+    driverCardId: (d.driverCardId as string | null) ?? null,
+    shipmentId: (d.shipmentId as string | null) ?? null,
+    type: (d.type as FinanceTransactionType) ?? 'EXPENSE',
+    source: (d.source as FinanceTransactionSource) ?? 'MANUAL_ENTRY',
+    category: String(d.category ?? 'Diğer Giderler'),
+    amount: round2(Number(d.amount ?? 0)),
+    vatRate: (Number(d.vatRate) === 10 ? 10 : Number(d.vatRate) === 20 ? 20 : 0) as VatRate,
+    vatAmount: round2(Number(d.vatAmount ?? 0)),
+    netAmount: round2(Number(d.netAmount ?? 0)),
+    transactionDate: toIso(d.transactionDate ?? d.createdAt),
+    odometerKm: typeof d.odometerKm === 'number' && Number.isFinite(d.odometerKm) ? d.odometerKm : null,
+    receiptUrl: (d.receiptUrl as string | null) ?? null,
+    status: (d.status as FinanceTransactionStatus) ?? 'APPROVED',
+    description: String(d.description ?? ''),
+    submittedByUid: (d.submittedByUid as string | null) ?? null,
+    submittedByName: (d.submittedByName as string | null) ?? null,
+    approvedAt: toIsoOrNull(d.approvedAt),
+    createdAt: toIso(d.createdAt),
+    updatedAt: toIso(d.updatedAt ?? d.createdAt),
+  });
+
+  const recalculateFinanceCardsForOwner = async (
+    dbInst: ReturnType<typeof getFirestoreDb>,
+    ownerId: string
+  ): Promise<void> => {
+    const [cardsSnap, txsSnap] = await Promise.all([
+      getDocs(query(collection(dbInst, 'finance_cards'), where('ownerId', '==', ownerId))),
+      getDocs(query(collection(dbInst, 'finance_transactions'), where('ownerId', '==', ownerId))),
+    ]);
+    const approvedTxs = txsSnap.docs
+      .map((d) => serializeFinanceTransaction(d.id, d.data()))
+      .filter((t) => t.status === 'APPROVED');
+
+    for (const cardDoc of cardsSnap.docs) {
+      const card = serializeFinanceCard(cardDoc.id, cardDoc.data());
+      let totalIncome = 0;
+      let totalExpense = 0;
+
+      if (card.cardType === 'COMPANY_MASTER' || card.cardType === 'SOLO_DRIVER') {
+        for (const tx of approvedTxs) {
+          if (tx.type === 'INCOME') totalIncome += tx.amount;
+          else if (tx.type === 'EXPENSE') totalExpense += tx.amount;
+        }
+      } else if (card.cardType === 'VEHICLE') {
+        for (const tx of approvedTxs) {
+          if (tx.cardId !== card.cardId && tx.vehicleCardId !== card.cardId) continue;
+          if (tx.type === 'INCOME') totalIncome += tx.amount;
+          else if (tx.type === 'EXPENSE') totalExpense += tx.amount;
+        }
+      } else if (card.cardType === 'DRIVER') {
+        for (const tx of approvedTxs) {
+          if (tx.cardId !== card.cardId && tx.driverCardId !== card.cardId) continue;
+          if (tx.type === 'INCOME') totalIncome += tx.amount;
+          else if (tx.type === 'EXPENSE' || tx.type === 'ADVANCE') totalExpense += tx.amount;
+        }
+      }
+
+      totalIncome = round2(totalIncome);
+      totalExpense = round2(totalExpense);
+      const netBalance = round2(totalIncome - totalExpense);
+
+      if (
+        Math.abs(card.totalIncome - totalIncome) > 0.005 ||
+        Math.abs(card.totalExpense - totalExpense) > 0.005 ||
+        Math.abs(card.netBalance - netBalance) > 0.005
+      ) {
+        await updateDoc(doc(dbInst, 'finance_cards', cardDoc.id), {
+          totalIncome,
+          totalExpense,
+          netBalance,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  };
+
+  const ensureOwnerMasterCard = async (
+    dbInst: ReturnType<typeof getFirestoreDb>,
+    ownerId: string,
+    isCompanyOwner: boolean,
+    ownerDisplayTitle: string
+  ): Promise<string> => {
+    const masterCardId = sanitizeFinanceId(ownerId, 'master');
+    const masterRef = doc(dbInst, 'finance_cards', masterCardId);
+    const masterSnap = await getDoc(masterRef);
+    if (!masterSnap.exists()) {
+      await setDoc(masterRef, {
+        cardId: masterCardId,
+        ownerId,
+        parentCardId: null,
+        cardType: isCompanyOwner ? 'COMPANY_MASTER' : 'SOLO_DRIVER',
+        title: ownerDisplayTitle.slice(0, 160),
+        plateNumber: null,
+        driverId: isCompanyOwner ? null : ownerId,
+        totalIncome: 0,
+        totalExpense: 0,
+        netBalance: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return masterCardId;
+  };
+
+  const syncSingleSettlementToFinance = async (
+    dbInst: ReturnType<typeof getFirestoreDb>,
+    settlementId: string,
+    stl: DocumentData
+  ): Promise<boolean> => {
+    const carrierId = String(stl.carrierId ?? '').trim();
+    const netPayoutAmount = round2(Number(stl.netPayoutAmount ?? 0));
+    if (!carrierId || netPayoutAmount <= 0) return false;
+
+    const txId = sanitizeFinanceId(settlementId, 'stl');
+    const txRef = doc(dbInst, 'finance_transactions', txId);
+    const existingTx = await getDoc(txRef);
+    if (existingTx.exists()) return false;
+
+    const carrierProfileSnap = await getDoc(doc(dbInst, 'users', carrierId)).catch(() => null);
+    const carrierData = carrierProfileSnap?.exists() ? carrierProfileSnap.data() : {};
+    const carrierRole = String(carrierData.role ?? 'tasiyici');
+    const isCompanyOwner = isCompanyRole(carrierRole) || carrierRole === 'admin';
+    const ownerTitle = isCompanyOwner
+      ? `${String(carrierData.companyName ?? carrierData.fullName ?? 'Lojistik Şirketi')} — Ana Finans Kartı`
+      : `${String(carrierData.fullName ?? 'Bireysel Sürücü')} — Bireysel Finans Kartı`;
+
+    const masterCardId = await ensureOwnerMasterCard(dbInst, carrierId, isCompanyOwner, ownerTitle);
+
+    let vehicleCardId: string | null = null;
+    let driverCardId: string | null = null;
+    let routeNote = '';
+
+    const requestId = stl.requestId ? String(stl.requestId) : null;
+    if (requestId) {
+      const reqSnap = await getDoc(doc(dbInst, 'load_requests', requestId)).catch(() => null);
+      if (reqSnap?.exists()) {
+        const reqData = reqSnap.data();
+        const plate = cleanString(reqData.assignedVehiclePlate, 32);
+        const drvId = cleanString(reqData.assignedDriverId ?? reqData.assignedDriverUserId, 128);
+        routeNote = [
+          cleanString(reqData.requestCode, 40),
+          cleanString(reqData.title, 100),
+        ]
+          .filter(Boolean)
+          .join(' — ');
+
+        if (isCompanyOwner && (plate || drvId)) {
+          const cardsSnap = await getDocs(
+            query(collection(dbInst, 'finance_cards'), where('ownerId', '==', carrierId))
+          );
+          if (plate) {
+            const normPlate = plate.replace(/\s+/g, '').toUpperCase();
+            const matchedVeh = cardsSnap.docs.find((c) => {
+              const cd = c.data();
+              return (
+                cd.cardType === 'VEHICLE' &&
+                typeof cd.plateNumber === 'string' &&
+                cd.plateNumber.replace(/\s+/g, '').toUpperCase() === normPlate
+              );
+            });
+            if (matchedVeh) {
+              vehicleCardId = matchedVeh.id;
+            } else {
+              const newVehCardId = sanitizeFinanceId(`${carrierId.slice(0, 8)}_${normPlate}`, 'veh');
+              await setDoc(doc(dbInst, 'finance_cards', newVehCardId), {
+                cardId: newVehCardId,
+                ownerId: carrierId,
+                parentCardId: masterCardId,
+                cardType: 'VEHICLE',
+                title: `${plate} — Araç Finans Kartı`,
+                plateNumber: plate,
+                driverId: null,
+                totalIncome: 0,
+                totalExpense: 0,
+                netBalance: 0,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              vehicleCardId = newVehCardId;
+            }
+          }
+          if (drvId) {
+            const matchedDrv = cardsSnap.docs.find((c) => {
+              const cd = c.data();
+              return cd.cardType === 'DRIVER' && String(cd.driverId ?? '') === drvId;
+            });
+            if (matchedDrv) driverCardId = matchedDrv.id;
+          }
+        }
+      }
+    }
+
+    const vat = calculateVatBreakdown(netPayoutAmount, 20);
+    const paidIso = toIso(stl.paidAt ?? stl.updatedAt ?? stl.createdAt);
+    const paidDate = new Date(paidIso);
+    const txTimestamp = Timestamp.fromDate(
+      Number.isNaN(paidDate.getTime()) ? new Date() : paidDate
+    );
+    const settlementCode = String(stl.settlementCode ?? settlementId);
+    const desc = routeNote
+      ? `${settlementCode} hakediş ödemesi (${routeNote})`
+      : `${settlementCode} platform ihale hakediş ödemesi`;
+
+    await setDoc(txRef, {
+      txId,
+      ownerId: carrierId,
+      cardId: vehicleCardId ?? masterCardId,
+      vehicleCardId,
+      driverCardId,
+      shipmentId: requestId,
+      type: 'INCOME',
+      source: 'PLATFORM_SETTLEMENT',
+      category: 'Platform İhale Geliri (Net)',
+      amount: vat.amount,
+      vatRate: vat.vatRate,
+      vatAmount: vat.vatAmount,
+      netAmount: vat.netAmount,
+      transactionDate: txTimestamp,
+      odometerKm: null,
+      receiptUrl: null,
+      status: 'APPROVED',
+      description: desc.slice(0, 600),
+      submittedByUid: carrierId,
+      submittedByName: 'Yük Deposu Otomatik Mutabakat',
+      approvedAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await recalculateFinanceCardsForOwner(dbInst, carrierId);
+    return true;
+  };
+
+  if (pathname === '/api/finance/dashboard' && method === 'GET') {
+    const { auth, db, user } = await requireSignedIn();
+    const profile = await getCurrentProfile(user.uid);
+    const profileRole = String(profile?.role ?? 'musteri');
+    const isCompDriver = isCompanyDriverProfile(profile);
+    const companyId = isCompDriver && profile?.companyId ? String(profile.companyId) : null;
+
+    if (isCompDriver && companyId) {
+      try {
+        const [cardsSnap, txsSnap] = await Promise.all([
+          getDocs(query(collection(db, 'finance_cards'), where('ownerId', '==', companyId))),
+          getDocs(query(collection(db, 'finance_transactions'), where('ownerId', '==', companyId))),
+        ]);
+        const cards = cardsSnap.docs.map((d) => serializeFinanceCard(d.id, d.data()));
+        const masterCard = cards.find((c) => c.cardType === 'COMPANY_MASTER') ?? null;
+        const vehicleCards = cards
+          .filter((c) => c.cardType === 'VEHICLE')
+          .sort((a, b) => (a.plateNumber ?? a.title).localeCompare(b.plateNumber ?? b.title, 'tr'));
+        const driverCards = cards.filter((c) => c.cardType === 'DRIVER');
+        const linkedDriverId = profile?.linkedDriverId ? String(profile.linkedDriverId) : null;
+        const matchedDriverCard =
+          driverCards.find(
+            (c) => c.driverId === user.uid || (linkedDriverId && c.driverId === linkedDriverId)
+          ) ?? null;
+
+        const ownTxs = txsSnap.docs
+          .map((d) => serializeFinanceTransaction(d.id, d.data()))
+          .filter(
+            (tx) =>
+              tx.submittedByUid === user.uid ||
+              (matchedDriverCard && tx.driverCardId === matchedDriverCard.cardId)
+          )
+          .sort((a, b) => b.transactionDate.localeCompare(a.transactionDate));
+
+        const payload: FinanceDashboardResponse = {
+          mode: 'company_driver',
+          ownerId: companyId,
+          ownerName: String(profile?.fullName ?? user.email ?? 'Şirket Şoförü'),
+          companyName: masterCard?.title ?? null,
+          masterCard,
+          cards,
+          vehicleCards,
+          driverCards,
+          transactions: ownTxs,
+          pendingApprovals: ownTxs.filter((t) => t.status === 'PENDING_APPROVAL'),
+          syncedSettlementCount: 0,
+          linkedDriverCardId: matchedDriverCard?.cardId ?? null,
+        };
+        return payload as unknown as T;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.LIST, 'finance_cards', auth);
+      }
+    }
+
+    const isCompanyOwner = isCompanyRole(profileRole) || profileRole === 'admin';
+    const ownerId = user.uid;
+    const ownerName = String(profile?.companyName ?? profile?.fullName ?? user.email ?? 'Hesap');
+    const masterTitle = isCompanyOwner
+      ? `${ownerName} — Şirket Ana Finans Kartı`
+      : `${String(profile?.fullName ?? user.email ?? 'Sürücü')} — Bireysel Ana Finans Kartı`;
+
+    try {
+      const masterCardId = await ensureOwnerMasterCard(db, ownerId, isCompanyOwner, masterTitle);
+
+      const [existingCardsSnap, vehiclesSnap, driversSnap, paidStlSnap] = await Promise.all([
+        getDocs(query(collection(db, 'finance_cards'), where('ownerId', '==', ownerId))),
+        isCompanyOwner
+          ? getDocs(query(collection(db, 'vehicles'), where('carrierId', '==', ownerId)))
+          : Promise.resolve(null),
+        isCompanyOwner
+          ? getDocs(query(collection(db, 'drivers'), where('carrierId', '==', ownerId)))
+          : Promise.resolve(null),
+        getDocs(query(collection(db, 'settlements'), where('carrierId', '==', ownerId))).catch(
+          () => null
+        ),
+      ]);
+
+      const existingCards = existingCardsSnap.docs.map((d) => serializeFinanceCard(d.id, d.data()));
+
+      // Auto-provision Vehicle sub-cards for fleet plates
+      if (isCompanyOwner && vehiclesSnap) {
+        for (const vDoc of vehiclesSnap.docs) {
+          const vd = vDoc.data();
+          const plate = cleanString(vd.plate_number ?? vd.plate, 32);
+          if (!plate) continue;
+          const normPlate = plate.replace(/\s+/g, '').toUpperCase();
+          const existsPlate = existingCards.some(
+            (c) =>
+              c.cardType === 'VEHICLE' &&
+              c.plateNumber &&
+              c.plateNumber.replace(/\s+/g, '').toUpperCase() === normPlate
+          );
+          if (!existsPlate) {
+            const cardId = sanitizeFinanceId(vDoc.id, 'veh');
+            const modelText = cleanString(vd.model ?? vd.brandModel, 80);
+            await setDoc(doc(db, 'finance_cards', cardId), {
+              cardId,
+              ownerId,
+              parentCardId: masterCardId,
+              cardType: 'VEHICLE',
+              title: modelText ? `${plate} (${modelText})` : `${plate} — Araç Kartı`,
+              plateNumber: plate,
+              driverId: null,
+              totalIncome: 0,
+              totalExpense: 0,
+              netBalance: 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+
+      // Auto-provision Driver sub-cards for fleet drivers
+      if (isCompanyOwner && driversSnap) {
+        for (const dDoc of driversSnap.docs) {
+          const dd = dDoc.data();
+          const drvName = cleanString(dd.fullName, 120);
+          if (!drvName) continue;
+          const driverRefKey = String(dd.driverUserId ?? dDoc.id);
+          const existsDrv = existingCards.some(
+            (c) =>
+              c.cardType === 'DRIVER' &&
+              (c.driverId === driverRefKey || c.driverId === dDoc.id)
+          );
+          if (!existsDrv) {
+            const cardId = sanitizeFinanceId(dDoc.id, 'drv');
+            await setDoc(doc(db, 'finance_cards', cardId), {
+              cardId,
+              ownerId,
+              parentCardId: masterCardId,
+              cardType: 'DRIVER',
+              title: `${drvName} — Sürücü Kartı`,
+              plateNumber: null,
+              driverId: driverRefKey,
+              totalIncome: 0,
+              totalExpense: 0,
+              netBalance: 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+
+      // Auto-sync any already-paid platform settlements idempotently
+      let syncedSettlementCount = 0;
+      if (paidStlSnap) {
+        for (const sDoc of paidStlSnap.docs) {
+          const sd = sDoc.data();
+          if (sd.status === 'paid') {
+            const added = await syncSingleSettlementToFinance(db, sDoc.id, sd).catch(() => false);
+            if (added) syncedSettlementCount += 1;
+          }
+        }
+      }
+
+      await recalculateFinanceCardsForOwner(db, ownerId);
+
+      const [freshCardsSnap, freshTxsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'finance_cards'), where('ownerId', '==', ownerId))),
+        getDocs(query(collection(db, 'finance_transactions'), where('ownerId', '==', ownerId))),
+      ]);
+
+      const cards = freshCardsSnap.docs.map((d) => serializeFinanceCard(d.id, d.data()));
+      const masterCard =
+        cards.find((c) => c.cardType === 'COMPANY_MASTER' || c.cardType === 'SOLO_DRIVER') ?? null;
+      const vehicleCards = cards
+        .filter((c) => c.cardType === 'VEHICLE')
+        .sort((a, b) => (a.plateNumber ?? a.title).localeCompare(b.plateNumber ?? b.title, 'tr'));
+      const driverCards = cards
+        .filter((c) => c.cardType === 'DRIVER')
+        .sort((a, b) => a.title.localeCompare(b.title, 'tr'));
+
+      const transactions = freshTxsSnap.docs
+        .map((d) => serializeFinanceTransaction(d.id, d.data()))
+        .sort((a, b) => b.transactionDate.localeCompare(a.transactionDate));
+
+      const payload: FinanceDashboardResponse = {
+        mode: isCompanyOwner ? 'company' : 'solo',
+        ownerId,
+        ownerName,
+        companyName: (profile?.companyName as string | null) ?? null,
+        masterCard,
+        cards,
+        vehicleCards,
+        driverCards,
+        transactions,
+        pendingApprovals: transactions.filter((t) => t.status === 'PENDING_APPROVAL'),
+        syncedSettlementCount,
+        linkedDriverCardId: null,
+      };
+      return payload as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'finance_cards', auth);
+    }
+  }
+
+  if (pathname === '/api/finance/cards' && method === 'POST') {
+    const { auth, db, user } = await requireSignedIn();
+    const cardType = String(body.cardType ?? 'VEHICLE') as FinanceCardType;
+    if (!['VEHICLE', 'DRIVER'].includes(cardType)) {
+      throw new Error('Alt kart türü Araç (VEHICLE) veya Sürücü (DRIVER) olmalıdır.');
+    }
+    const title = cleanString(body.title, 160);
+    const plateNumber = cleanString(body.plateNumber, 32)?.toUpperCase() ?? null;
+    const driverId = cleanString(body.driverId, 128) ?? null;
+
+    if (!title || title.length < 2) {
+      throw new Error('Kart başlığı en az 2 karakter olmalıdır.');
+    }
+    if (cardType === 'VEHICLE' && !plateNumber) {
+      throw new Error('Araç alt kartı için plaka bilgisi zorunludur.');
+    }
+
+    const masterCardId = sanitizeFinanceId(user.uid, 'master');
+    const cardId = sanitizeFinanceId(
+      `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      cardType === 'VEHICLE' ? 'veh' : 'drv'
+    );
+
+    try {
+      await setDoc(doc(db, 'finance_cards', cardId), {
+        cardId,
+        ownerId: user.uid,
+        parentCardId: masterCardId,
+        cardType,
+        title,
+        plateNumber,
+        driverId,
+        totalIncome: 0,
+        totalExpense: 0,
+        netBalance: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, cardId } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `finance_cards/${cardId}`, auth);
+    }
+  }
+
+  if (pathname === '/api/finance/transactions' && method === 'POST') {
+    const { auth, db, user } = await requireSignedIn();
+    const profile = await getCurrentProfile(user.uid);
+    const isCompDriver = isCompanyDriverProfile(profile);
+    const companyId = isCompDriver && profile?.companyId ? String(profile.companyId) : null;
+
+    const ownerId = isCompDriver && companyId ? companyId : user.uid;
+    const rawType = String(body.type ?? 'EXPENSE') as FinanceTransactionType;
+    const type: FinanceTransactionType = isCompDriver
+      ? 'EXPENSE'
+      : rawType === 'INCOME' || rawType === 'ADVANCE'
+        ? rawType
+        : 'EXPENSE';
+
+    const rawSource = String(body.source ?? 'MANUAL_ENTRY') as FinanceTransactionSource;
+    const source: FinanceTransactionSource =
+      type === 'INCOME' && rawSource === 'EXTERNAL_FREIGHT'
+        ? 'EXTERNAL_FREIGHT'
+        : rawSource === 'PLATFORM_SETTLEMENT'
+          ? 'PLATFORM_SETTLEMENT'
+          : 'MANUAL_ENTRY';
+
+    const category = cleanString(body.category, 120);
+    if (!category || category.length < 2) {
+      throw new Error('Kategori seçimi zorunludur.');
+    }
+
+    const grossAmount = Number(body.amount);
+    if (!Number.isFinite(grossAmount) || grossAmount <= 0) {
+      throw new Error('Geçerli ve sıfırdan büyük bir tutar girin.');
+    }
+
+    const rawVat = Number(body.vatRate ?? 20);
+    const vatRate: VatRate = rawVat === 0 ? 0 : rawVat === 10 ? 10 : 20;
+    const vat = calculateVatBreakdown(grossAmount, vatRate);
+
+    const masterCardId = sanitizeFinanceId(ownerId, 'master');
+    const vehicleCardId = cleanString(body.vehicleCardId, 128) ?? null;
+    const driverCardId = cleanString(body.driverCardId, 128) ?? null;
+    const explicitCardId = cleanString(body.cardId, 128);
+    const cardId = explicitCardId ?? vehicleCardId ?? driverCardId ?? masterCardId;
+
+    const shipmentId = cleanString(body.shipmentId, 128) ?? null;
+    const odometerNum =
+      body.odometerKm !== undefined && body.odometerKm !== null && body.odometerKm !== ''
+        ? Number(body.odometerKm)
+        : null;
+    const odometerKm =
+      odometerNum !== null && Number.isFinite(odometerNum) && odometerNum >= 0
+        ? Math.round(odometerNum)
+        : null;
+
+    const receiptUrl = cleanString(body.receiptUrl, 900000) ?? null;
+    const description = cleanString(body.description, 600) ?? '';
+
+    const rawTxDate = typeof body.transactionDate === 'string' ? new Date(body.transactionDate) : new Date();
+    const txTimestamp = Timestamp.fromDate(
+      Number.isNaN(rawTxDate.getTime()) ? new Date() : rawTxDate
+    );
+
+    const txId =
+      cleanString(body.txId, 96)?.replace(/[^a-zA-Z0-9_-]/g, '_') ||
+      sanitizeFinanceId(`${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`, 'tx');
+
+    const status: FinanceTransactionStatus = isCompDriver ? 'PENDING_APPROVAL' : 'APPROVED';
+    const submitterName = cleanString(profile?.fullName ?? user.email, 120) ?? 'Kullanıcı';
+
+    try {
+      await setDoc(doc(db, 'finance_transactions', txId), {
+        txId,
+        ownerId,
+        cardId,
+        vehicleCardId,
+        driverCardId,
+        shipmentId,
+        type,
+        source,
+        category,
+        amount: vat.amount,
+        vatRate: vat.vatRate,
+        vatAmount: vat.vatAmount,
+        netAmount: vat.netAmount,
+        transactionDate: txTimestamp,
+        odometerKm,
+        receiptUrl,
+        status,
+        description,
+        submittedByUid: user.uid,
+        submittedByName: submitterName,
+        approvedAt: status === 'APPROVED' ? serverTimestamp() : null,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (status === 'APPROVED') {
+        await recalculateFinanceCardsForOwner(db, ownerId);
+      } else if (companyId) {
+        await pushNotification(
+          companyId,
+          user.uid,
+          'Yeni Şoför Masraf Fişi Onay Bekliyor',
+          `${submitterName}, ${category} için ₺${vat.amount.toLocaleString('tr-TR')} tutarında masraf fişi yükledi.`,
+          '/finans'
+        );
+      }
+
+      return { ok: true, txId, status } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `finance_transactions/${txId}`, auth);
+    }
+  }
+
+  const financeApproveMatch = pathname.match(/^\/api\/finance\/transactions\/([^/]+)\/approve$/);
+  if (financeApproveMatch && method === 'PATCH') {
+    const { auth, db, user } = await requireSignedIn();
+    const txId = decodeURIComponent(financeApproveMatch[1]);
+    const action = String(body.action ?? 'approve');
+    const txRef = doc(db, 'finance_transactions', txId);
+    const txSnap = await getDoc(txRef);
+    if (!txSnap.exists()) throw new Error('Finans kaydı bulunamadı.');
+    const txData = txSnap.data();
+    const ownerId = String(txData.ownerId ?? '');
+    const isAdmin = await checkIsAdmin(user.uid);
+    if (!isAdmin && ownerId !== user.uid) {
+      throw new Error('Bu masraf kaydını onaylama yetkiniz yok.');
+    }
+
+    try {
+      if (action === 'reject') {
+        await deleteDoc(txRef);
+        if (txData.submittedByUid && txData.submittedByUid !== user.uid) {
+          await pushNotification(
+            String(txData.submittedByUid),
+            user.uid,
+            'Yol Masrafı Kaydı Reddedildi',
+            `${String(txData.category ?? 'Masraf')} (₺${Number(txData.amount ?? 0).toLocaleString('tr-TR')}) filo yöneticisi tarafından reddedildi.`,
+            '/finans'
+          );
+        }
+        return { ok: true, status: 'REJECTED' } as unknown as T;
+      }
+
+      await updateDoc(txRef, {
+        status: 'APPROVED',
+        approvedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await recalculateFinanceCardsForOwner(db, ownerId);
+
+      if (txData.submittedByUid && txData.submittedByUid !== user.uid) {
+        await pushNotification(
+          String(txData.submittedByUid),
+          user.uid,
+          'Yol Masrafı Onaylandı',
+          `${String(txData.category ?? 'Masraf')} (₺${Number(txData.amount ?? 0).toLocaleString('tr-TR')}) onaylanarak araç ve şirket finans kartına işlendi.`,
+          '/finans'
+        );
+      }
+      return { ok: true, status: 'APPROVED' } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `finance_transactions/${txId}`, auth);
+    }
+  }
+
+  const financeDeleteMatch = pathname.match(/^\/api\/finance\/transactions\/([^/]+)$/);
+  if (financeDeleteMatch && method === 'DELETE') {
+    const { auth, db, user } = await requireSignedIn();
+    const txId = decodeURIComponent(financeDeleteMatch[1]);
+    const txRef = doc(db, 'finance_transactions', txId);
+    const txSnap = await getDoc(txRef);
+    if (!txSnap.exists()) throw new Error('Finans kaydı bulunamadı.');
+    const txData = txSnap.data();
+    if (txData.source === 'PLATFORM_SETTLEMENT') {
+      throw new Error('Otomatik platform hakediş kayıtları silinemez.');
+    }
+    const ownerId = String(txData.ownerId ?? '');
+    const isAdmin = await checkIsAdmin(user.uid);
+    if (!isAdmin && ownerId !== user.uid) {
+      throw new Error('Bu kaydı silme yetkiniz yok.');
+    }
+    try {
+      await deleteDoc(txRef);
+      await recalculateFinanceCardsForOwner(db, ownerId);
+      return { ok: true } as unknown as T;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `finance_transactions/${txId}`, auth);
+    }
+  }
+
   // ---- ADMIN ROUTES ----
   if (pathname.startsWith('/api/admin/')) {
     const { auth, db, user } = await requireSignedIn();
@@ -5273,6 +6198,8 @@ export async function firestoreApiFetch<T>(
           id: d.id,
           email: String(d.data().email ?? ''),
           fullName: (d.data().fullName as string | null) ?? null,
+          companyName: (d.data().companyName as string | null) ?? null,
+          taxNo: (d.data().taxNo as string | null) ?? null,
           role: (d.data().role as AppRole) ?? 'musteri',
           department: (d.data().department as string | null) ?? null,
           phone: (d.data().phone as string | null) ?? null,
@@ -5280,6 +6207,11 @@ export async function firestoreApiFetch<T>(
           srcApproved: Boolean(d.data().srcApproved),
           psikoteknikApproved: Boolean(d.data().psikoteknikApproved),
           ruhsatK1K2Approved: Boolean(d.data().ruhsatK1K2Approved),
+          isCorporateVerified: Boolean(d.data().isCorporateVerified),
+          taxCertificateFileName: (d.data().taxCertificateFileName as string | null) ?? null,
+          bankAccountHolder: (d.data().bankAccountHolder as string | null) ?? null,
+          bankName: (d.data().bankName as string | null) ?? null,
+          iban: (d.data().iban as string | null) ?? null,
           createdAt: toIso(d.data().createdAt),
         }))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)) as unknown as T;
@@ -5313,6 +6245,13 @@ export async function firestoreApiFetch<T>(
           ? approveAll
           : Boolean(target.ruhsatK1K2Approved);
       const documentsVerified = srcApproved && psikoteknikApproved && ruhsatK1K2Approved;
+      const isCorporateVerified =
+        typeof body.isCorporateVerified === 'boolean'
+          ? body.isCorporateVerified
+          : Boolean(target.isCorporateVerified);
+      const corporateChanged =
+        typeof body.isCorporateVerified === 'boolean' &&
+        body.isCorporateVerified !== Boolean(target.isCorporateVerified);
 
       try {
         await updateDoc(userRef, {
@@ -5320,25 +6259,41 @@ export async function firestoreApiFetch<T>(
           psikoteknikApproved,
           ruhsatK1K2Approved,
           documentsVerified,
+          isCorporateVerified,
           documentsVerifiedBy: user.uid,
           documentsVerifiedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
-        await pushNotification(
-          targetUid,
-          user.uid,
-          documentsVerified ? 'Sürücü Evraklarınız Onaylandı' : 'Evrak Onay Durumu Güncellendi',
-          documentsVerified
-            ? 'SRC, Psikoteknik ve Ruhsat/K1-K2 belgeleriniz onaylandı. Artık ters ihalelere teklif verebilirsiniz.'
-            : 'Evrak onay durumunuz yönetici tarafından güncellendi.',
-          '/panel'
-        );
+        if (corporateChanged) {
+          await pushNotification(
+            targetUid,
+            user.uid,
+            isCorporateVerified
+              ? 'Kurumsal Vergi Levhanız Onaylandı'
+              : 'Kurumsal Onay Durumu Güncellendi',
+            isCorporateVerified
+              ? 'Vergi levhanız onaylandı. Artık Fatura +15 Gün ve Fatura +30 Gün vadeli Havale/EFT ilanları açabilirsiniz.'
+              : 'Kurumsal vergi levhası onay durumunuz yönetici tarafından güncellendi.',
+            '/panel'
+          );
+        } else {
+          await pushNotification(
+            targetUid,
+            user.uid,
+            documentsVerified ? 'Sürücü Evraklarınız Onaylandı' : 'Evrak Onay Durumu Güncellendi',
+            documentsVerified
+              ? 'SRC, Psikoteknik ve Ruhsat/K1-K2 belgeleriniz onaylandı. Artık ters ihalelere teklif verebilirsiniz.'
+              : 'Evrak onay durumunuz yönetici tarafından güncellendi.',
+            '/panel'
+          );
+        }
         return {
           ok: true,
           srcApproved,
           psikoteknikApproved,
           ruhsatK1K2Approved,
           documentsVerified,
+          isCorporateVerified,
         } as unknown as T;
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`, auth);
@@ -5436,12 +6391,18 @@ export async function firestoreApiFetch<T>(
           })
         );
         if (nextStatus === 'paid' && stl.carrierId) {
+          await syncSingleSettlementToFinance(db, settlementId, {
+            ...stl,
+            status: 'paid',
+          }).catch((syncErr) => {
+            console.warn('Auto finance settlement sync skipped:', syncErr);
+          });
           await pushNotification(
             String(stl.carrierId),
             user.uid,
             'Hakediş Ödemeniz Tamamlandı',
-            `${String(stl.settlementCode ?? settlementId)} numaralı seferinizin net ₺${Number(stl.netPayoutAmount ?? 0).toLocaleString('tr-TR')} hakediş ödemesi tamamlandı.`,
-            '/talepler'
+            `${String(stl.settlementCode ?? settlementId)} numaralı seferinizin net ₺${Number(stl.netPayoutAmount ?? 0).toLocaleString('tr-TR')} hakediş ödemesi tamamlandı ve Finans Kartınıza işlendi.`,
+            '/finans'
           );
         }
         return { ok: true, status: nextStatus } as unknown as T;

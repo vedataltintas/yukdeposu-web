@@ -36,6 +36,7 @@ import {
   toAssignmentBridgeStatus,
   toVehicleStatus,
 } from '../lib/identifiers.ts';
+import { aiAssistantRouter } from './ai-assistant.ts';
 
 async function pushNotification(
   userId: number | null | undefined,
@@ -390,6 +391,8 @@ export const apiRouter = Router();
 apiRouter.get('/health', (_req, res) => {
   res.json({ ok: true, service: 'yuk-deposu-cloud-backend' });
 });
+
+apiRouter.use('/ai-assistant', aiAssistantRouter);
 
 apiRouter.get('/public/firebase-config', (_req, res) => {
   const apiKey = firebaseAppletConfig.apiKey?.trim() || '';

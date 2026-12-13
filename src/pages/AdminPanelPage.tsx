@@ -237,6 +237,8 @@ export function AdminPanelPage() {
           id: string;
           email: string;
           fullName: string | null;
+          companyName?: string | null;
+          taxNo?: string | null;
           role: 'musteri' | 'tasiyici' | 'surucu' | 'driver' | 'admin';
           department: string | null;
           phone: string | null;
@@ -244,6 +246,8 @@ export function AdminPanelPage() {
           srcApproved?: boolean;
           psikoteknikApproved?: boolean;
           ruhsatK1K2Approved?: boolean;
+          isCorporateVerified?: boolean;
+          taxCertificateFileName?: string | null;
           createdAt: string;
         }>
       >('/api/admin/users'),
@@ -511,6 +515,7 @@ export function AdminPanelPage() {
       psikoteknikApproved?: boolean;
       ruhsatK1K2Approved?: boolean;
       documentsVerified?: boolean;
+      isCorporateVerified?: boolean;
     }
   ) => {
     try {
@@ -519,11 +524,20 @@ export function AdminPanelPage() {
         body: JSON.stringify(payload),
       });
       handleRecordAudit({
-        module: 'Evrak Onay (SRC / Psikoteknik / Ruhsat)',
-        actionSummary: `${activeStaff.fullName}, ${userId} kullanıcısının sürücü evrak onayını güncelledi.`,
+        module:
+          payload.isCorporateVerified !== undefined
+            ? 'Kurumsal Vergi Levhası Onayı'
+            : 'Evrak Onay (SRC / Psikoteknik / Ruhsat)',
+        actionSummary: `${activeStaff.fullName}, ${userId} kullanıcısının evrak / kurumsal onay durumunu güncelledi.`,
         targetRef: userId,
       });
-      toast.success(t('Evrak onay durumu güncellendi.', 'Document verification status updated.'));
+      toast.success(
+        payload.isCorporateVerified !== undefined
+          ? payload.isCorporateVerified
+            ? 'Kurumsal vergi levhası onaylandı (Vadeli ilan yetkisi açıldı).'
+            : 'Kurumsal vergi levhası onayı kaldırıldı.'
+          : t('Evrak onay durumu güncellendi.', 'Document verification status updated.')
+      );
       qc.invalidateQueries({ queryKey: ['admin-users'] });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('Evrak durumu güncellenemedi.', 'Could not update documents.'));
@@ -1383,7 +1397,27 @@ export function AdminPanelPage() {
                                     >
                                       {allDocsOk ? 'Onayı Kaldır' : 'Tümünü Onayla'}
                                     </Button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDocumentApproval(u.id, {
+                                          isCorporateVerified: !u.isCorporateVerified,
+                                        })
+                                      }
+                                      className={`rounded-full px-2.5 py-1 text-[11px] font-semibold border transition-colors ${
+                                        u.isCorporateVerified
+                                          ? 'border-blue-300 bg-blue-50 text-blue-800'
+                                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      {u.isCorporateVerified ? '✓ ' : ''}Vergi Levhası (Kurumsal)
+                                    </button>
                                   </div>
+                                  {u.taxCertificateFileName && (
+                                    <div className="mt-1 text-[11px] text-blue-700 font-mono">
+                                      Vergi Levhası: {u.taxCertificateFileName}
+                                    </div>
+                                  )}
                                 </td>
                               </tr>
                             );
@@ -1634,7 +1668,27 @@ export function AdminPanelPage() {
                                   >
                                     {allDocsOk ? 'Onayı Kaldır' : 'Tümünü Onayla'}
                                   </Button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDocumentApproval(u.id, {
+                                        isCorporateVerified: !u.isCorporateVerified,
+                                      })
+                                    }
+                                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold border transition-colors ${
+                                      u.isCorporateVerified
+                                        ? 'border-blue-300 bg-blue-50 text-blue-800'
+                                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {u.isCorporateVerified ? '✓ ' : ''}Kurumsal Vergi
+                                  </button>
                                 </div>
+                                {u.taxCertificateFileName && (
+                                  <div className="mt-1 text-[10px] text-blue-700 font-mono">
+                                    VL: {u.taxCertificateFileName}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3 pr-4">
                                 <div className="flex flex-wrap gap-1.5">

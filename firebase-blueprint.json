@@ -26,6 +26,12 @@
         "taxNo": { "type": "string" },
         "taxOffice": { "type": "string" },
         "address": { "type": "string" },
+        "isCorporateVerified": { "type": "boolean", "description": "Admin-verified corporate tax certificate enabling deferred invoice terms (Invoice +15 / +30)" },
+        "taxCertificateFileName": { "type": "string" },
+        "taxCertificateUploadedAt": { "type": "string", "format": "date-time" },
+        "bankAccountHolder": { "type": "string", "description": "Carrier bank account holder legal title or full name" },
+        "bankName": { "type": "string", "description": "Carrier Turkish bank name" },
+        "iban": { "type": "string", "description": "Carrier TR IBAN number (26 chars)" },
         "department": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Client submits FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Client submits FieldValue.serverTimestamp()" }
@@ -91,7 +97,8 @@
         "deliveryLng": { "type": "number" },
         "status": { "type": "string", "enum": ["open", "assigned", "in_transit", "delivered", "completed", "cancelled"] },
         "paymentStatus": { "type": "string", "enum": ["pending_payment", "escrow_held", "released", "refunded"] },
-        "paymentMethod": { "type": "string", "enum": ["kredi_karti", "havale_eft"] },
+        "paymentMethod": { "type": "string", "enum": ["CREDIT_CARD", "BANK_TRANSFER", "kredi_karti", "havale_eft"] },
+        "paymentTerm": { "type": "string", "enum": ["UPFRONT", "ON_DELIVERY", "INVOICE_PLUS_15", "INVOICE_PLUS_30"] },
         "paymentReference": { "type": "string", "maxLength": 120 },
         "paidAt": { "type": "string", "format": "date-time" },
         "recipientName": { "type": "string" },
@@ -119,6 +126,9 @@
         "vehiclePlate": { "type": "string" },
         "vehicleBrandModel": { "type": "string" },
         "price": { "type": "number" },
+        "carrierBankAccountHolder": { "type": "string" },
+        "carrierBankName": { "type": "string" },
+        "carrierIban": { "type": "string" },
         "message": { "type": "string" },
         "status": { "type": "string", "enum": ["pending", "accepted", "rejected", "withdrawn"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -180,6 +190,11 @@
         "carrierPlate": { "type": "string", "maxLength": 60 },
         "carrierAddress": { "type": "string", "maxLength": 400 },
         "carrierContact": { "type": "string", "maxLength": 200 },
+        "carrierBankAccountHolder": { "type": "string", "maxLength": 180 },
+        "carrierBankName": { "type": "string", "maxLength": 120 },
+        "carrierIban": { "type": "string", "maxLength": 40 },
+        "paymentMethod": { "type": "string", "enum": ["CREDIT_CARD", "BANK_TRANSFER"] },
+        "paymentTerm": { "type": "string", "enum": ["UPFRONT", "ON_DELIVERY", "INVOICE_PLUS_15", "INVOICE_PLUS_30"] },
         "pickupAddress": { "type": "string", "maxLength": 400 },
         "deliveryAddress": { "type": "string", "maxLength": 400 },
         "cargoType": { "type": "string", "maxLength": 120 },
@@ -465,6 +480,57 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["configId", "payloadJson", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "FinanceCard": {
+      "title": "FinanceCard",
+      "description": "Hierarchical corporate or solo-driver finance account card (COMPANY_MASTER, VEHICLE, DRIVER, SOLO_DRIVER) consolidating income, road expenses, and net balance.",
+      "type": "object",
+      "properties": {
+        "cardId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "parentCardId": { "type": ["string", "null"] },
+        "cardType": { "type": "string", "enum": ["COMPANY_MASTER", "VEHICLE", "DRIVER", "SOLO_DRIVER"] },
+        "title": { "type": "string", "maxLength": 160 },
+        "plateNumber": { "type": ["string", "null"], "maxLength": 32 },
+        "driverId": { "type": ["string", "null"], "maxLength": 128 },
+        "totalIncome": { "type": "number" },
+        "totalExpense": { "type": "number" },
+        "netBalance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cardId", "ownerId", "cardType", "title", "totalIncome", "totalExpense", "netBalance", "createdAt", "updatedAt"]
+    },
+    "FinanceTransaction": {
+      "title": "FinanceTransaction",
+      "description": "Accounting ledger entry for platform settlements, external freight revenues, vehicle road expenses, general OPEX, and driver advances with KDV breakdown and receipt proof.",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "cardId": { "type": "string" },
+        "vehicleCardId": { "type": ["string", "null"] },
+        "driverCardId": { "type": ["string", "null"] },
+        "shipmentId": { "type": ["string", "null"] },
+        "type": { "type": "string", "enum": ["INCOME", "EXPENSE", "ADVANCE"] },
+        "source": { "type": "string", "enum": ["PLATFORM_SETTLEMENT", "EXTERNAL_FREIGHT", "MANUAL_ENTRY"] },
+        "category": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "vatRate": { "type": "number", "enum": [0, 10, 20] },
+        "vatAmount": { "type": "number" },
+        "netAmount": { "type": "number" },
+        "transactionDate": { "type": "string", "format": "date-time" },
+        "odometerKm": { "type": ["number", "null"] },
+        "receiptUrl": { "type": ["string", "null"] },
+        "status": { "type": "string", "enum": ["APPROVED", "PENDING_APPROVAL"] },
+        "description": { "type": "string", "maxLength": 600 },
+        "submittedByUid": { "type": ["string", "null"] },
+        "submittedByName": { "type": ["string", "null"] },
+        "approvedAt": { "type": ["string", "null"], "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txId", "ownerId", "cardId", "type", "source", "category", "amount", "vatRate", "vatAmount", "netAmount", "transactionDate", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -555,6 +621,14 @@
     "/users/{userId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/UserNotification" },
       "description": "Private notifications per user."
+    },
+    "/finance_cards/{cardId}": {
+      "schema": { "$ref": "#/entities/FinanceCard" },
+      "description": "Hierarchical company master, vehicle, driver, and solo driver finance cards."
+    },
+    "/finance_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/FinanceTransaction" },
+      "description": "Income, expense, and driver advance accounting transactions with KDV, odometer, and receipts."
     }
   }
 }

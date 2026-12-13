@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Award,
@@ -76,6 +76,13 @@ import {
 } from '@/lib/constants';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
+import { PaymentPreferenceSelector } from '@/components/PaymentPreferenceSelector';
+import {
+  getPaymentBadgeClasses,
+  getPaymentBadgeLabel,
+  type LoadPaymentMethod,
+  type LoadPaymentTerm,
+} from '@/lib/payment-terms';
 import { toast } from 'sonner';
 
 interface LoadItem {
@@ -108,6 +115,7 @@ interface LoadItem {
   finalPrice?: number | null;
   paymentStatus?: string | null;
   paymentMethod?: string | null;
+  paymentTerm?: string | null;
   paymentReference?: string | null;
   paidAt?: string | null;
   pickupPin?: string | null;
@@ -167,7 +175,9 @@ interface LoadDetailResponse {
     eligible: boolean;
     documentsApproved: boolean;
     vehicleEligible: boolean;
+    bankInfoComplete?: boolean;
     missingDocuments: string[];
+    missingBankFields?: string[];
     reason: string | null;
   } | null;
   settlement?: LoadSettlementInfo | null;
@@ -214,6 +224,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
   const { dbUser } = useAuth();
   const { lang, t } = useLanguage();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
@@ -283,7 +294,42 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
   const [description, setDescription] = useState('');
   const [auctionDurationPreset, setAuctionDurationPreset] = useState<'15' | '30' | '60' | 'custom'>('30');
   const [customAuctionMinutes, setCustomAuctionMinutes] = useState('120');
+  const [paymentMethod, setPaymentMethod] = useState<LoadPaymentMethod>('CREDIT_CARD');
+  const [paymentTerm, setPaymentTerm] = useState<LoadPaymentTerm>('UPFRONT');
   const [creating, setCreating] = useState(false);
+  const isCorporateVerified = Boolean(dbUser?.isCorporateVerified || dbUser?.role === 'admin');
+
+  useEffect(() => {
+    if (mode !== 'create') return;
+    const stateObj = location.state as {
+      assistantDraft?: {
+        title?: string;
+        pickupAddress?: string;
+        deliveryAddress?: string;
+        cargoType?: string;
+        weightKg?: number | null;
+        vehicleType?: string;
+        description?: string;
+      };
+    } | null;
+    const draft = stateObj?.assistantDraft;
+    if (!draft) return;
+
+    if (draft.title) setTitle(draft.title);
+    if (draft.pickupAddress) setPickupAddress(draft.pickupAddress);
+    if (draft.deliveryAddress) setDeliveryAddress(draft.deliveryAddress);
+    if (draft.cargoType) setCargoType(draft.cargoType);
+    if (typeof draft.weightKg === 'number' && draft.weightKg > 0) {
+      setWeightKg(String(draft.weightKg));
+    }
+    if (
+      draft.vehicleType &&
+      LOAD_VEHICLE_TYPES.some((v) => v.value === draft.vehicleType)
+    ) {
+      setVehicleType(draft.vehicleType);
+    }
+    if (draft.description) setDescription(draft.description);
+  }, [mode, location.state]);
 
   const toggleLoadMode = (modeKey: 'komple' | 'parsiyel') => {
     setLoadModes((prev) =>
@@ -392,6 +438,8 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
           deliveryLat: deliveryLocation?.lat ?? null,
           deliveryLng: deliveryLocation?.lng ?? null,
           auctionDurationMinutes: resolvedDurationMinutes,
+          paymentMethod,
+          paymentTerm,
           weightKg: weightKg ? Number(weightKg) : null,
           lengthCm: lengthCm ? Number(lengthCm) : null,
           widthCm: widthCm ? Number(widthCm) : null,
@@ -908,6 +956,16 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                 </div>
               </div>
 
+              <PaymentPreferenceSelector
+                paymentMethod={paymentMethod}
+                paymentTerm={paymentTerm}
+                isCorporateVerified={isCorporateVerified}
+                onChange={(next) => {
+                  setPaymentMethod(next.paymentMethod);
+                  setPaymentTerm(next.paymentTerm);
+                }}
+              />
+
               <div className="space-y-2">
                 <Label>{t('Teslimat Adresi Haritası (Google Maps)', 'Delivery Address Map (Google Maps)')}</Label>
                 <DeliveryGoogleMap
@@ -1094,6 +1152,18 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                         lang={lang === 'en' ? 'en' : 'tr'}
                         compact
                       />
+                      <span
+                        className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getPaymentBadgeClasses(
+                          item.paymentMethod,
+                          item.paymentTerm
+                        )}`}
+                      >
+                        {getPaymentBadgeLabel(
+                          item.paymentMethod,
+                          item.paymentTerm,
+                          lang === 'en' ? 'en' : 'tr'
+                        )}
+                      </span>
                     </div>
                     <div className="mt-1 font-semibold text-foreground">{item.title}</div>
                     <div className="mt-1 text-xs text-muted-foreground">
@@ -1201,6 +1271,18 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                           lastExtensionAt={detail.load.lastExtensionAt}
                           lang={lang === 'en' ? 'en' : 'tr'}
                         />
+                        <span
+                          className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold ${getPaymentBadgeClasses(
+                            detail.load.paymentMethod,
+                            detail.load.paymentTerm
+                          )}`}
+                        >
+                          {getPaymentBadgeLabel(
+                            detail.load.paymentMethod,
+                            detail.load.paymentTerm,
+                            lang === 'en' ? 'en' : 'tr'
+                          )}
+                        </span>
                       </div>
                     )}
                     <CardTitle>{detail.load.title}</CardTitle>
@@ -1439,6 +1521,33 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                               ))}
                             </div>
                           )}
+                          {detail.carrierEligibility.bankInfoComplete === false &&
+                            (detail.carrierEligibility.missingBankFields?.length ?? 0) > 0 && (
+                              <div className="mt-2 rounded-lg border border-amber-300 bg-white/80 p-2.5 space-y-2">
+                                <div className="font-semibold text-amber-950">
+                                  Eksik Banka / IBAN Bilgileri (Teklif vermek için zorunlu):
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {detail.carrierEligibility.missingBankFields?.map((field) => (
+                                    <span
+                                      key={field}
+                                      className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900"
+                                    >
+                                      {field}
+                                    </span>
+                                  ))}
+                                </div>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 text-xs border-amber-400 text-amber-950 hover:bg-amber-100"
+                                  onClick={() => navigate('/panel?profil=1')}
+                                >
+                                  Profilimden Banka &amp; IBAN Bilgilerini Tamamla
+                                </Button>
+                              </div>
+                            )}
                         </div>
                       )}
 

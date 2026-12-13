@@ -1,6 +1,7 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const TARGET_FIREBASE_PROJECT_ID = firebaseConfig.projectId;
@@ -9,6 +10,7 @@ export const TARGET_FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 let appInstance: FirebaseApp | null = null;
 let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
+let storageInstance: FirebaseStorage | null = null;
 let connectionTested = false;
 
 export const googleAuthProvider = new GoogleAuthProvider();
@@ -23,6 +25,11 @@ function initFirebaseApp(): boolean {
   appInstance = existing ?? initializeApp(firebaseConfig);
   authInstance = getAuth(appInstance);
   dbInstance = getFirestore(appInstance, firebaseConfig.firestoreDatabaseId);
+  try {
+    storageInstance = getStorage(appInstance);
+  } catch {
+    storageInstance = null;
+  }
 
   if (!connectionTested && dbInstance) {
     connectionTested = true;
@@ -72,6 +79,13 @@ export function getFirestoreDb(): Firestore {
     throw new Error('Firestore bağlantısı hazır değil.');
   }
   return dbInstance;
+}
+
+export function getFirebaseStorageOrNull(): FirebaseStorage | null {
+  if (!storageInstance) {
+    initFirebaseApp();
+  }
+  return storageInstance;
 }
 
 export function getFirebaseAuthOrNull(): Auth | null {

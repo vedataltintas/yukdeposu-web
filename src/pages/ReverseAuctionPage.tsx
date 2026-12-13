@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Award,
   Bell,
@@ -60,6 +60,13 @@ import {
   type AuctionUser,
   type ReverseAuctionState,
 } from '@/lib/reverse-auction-store';
+import { PaymentPreferenceSelector } from '@/components/PaymentPreferenceSelector';
+import {
+  getPaymentBadgeClasses,
+  getPaymentBadgeLabel,
+  type LoadPaymentMethod,
+  type LoadPaymentTerm,
+} from '@/lib/payment-terms';
 import { useLanguage } from '@/hooks/useLanguage';
 
 function roleDisplayLabel(u: AuctionUser, lang: 'tr' | 'en'): string {
@@ -72,11 +79,26 @@ function roleDisplayLabel(u: AuctionUser, lang: 'tr' | 'en'): string {
 export function ReverseAuctionPage() {
   const { lang, t } = useLanguage();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
 
   const [state, setState] = useState<ReverseAuctionState>(() => loadReverseAuctionState());
-  const [selectedLoadId, setSelectedLoadId] = useState<string>(() => state.loads[0]?.id ?? '');
+  const initialLoadFromQuery = searchParams.get('load');
+  const [selectedLoadId, setSelectedLoadId] = useState<string>(() => {
+    if (initialLoadFromQuery && state.loads.some((l) => l.id === initialLoadFromQuery)) {
+      return initialLoadFromQuery;
+    }
+    return state.loads[0]?.id ?? '';
+  });
   const [bidderTab, setBidderTab] = useState<'open' | 'my-bids' | 'won-fleet'>('open');
+
+  useEffect(() => {
+    const qLoad = searchParams.get('load');
+    if (qLoad && state.loads.some((l) => l.id === qLoad)) {
+      setSelectedLoadId(qLoad);
+      setBidderTab('open');
+    }
+  }, [searchParams, state.loads]);
   const [showNewLoadForm, setShowNewLoadForm] = useState(false);
   const [showContractTemplate, setShowContractTemplate] = useState(false);
   const [activeContractId, setActiveContractId] = useState<string | null>(null);
@@ -90,6 +112,8 @@ export function ReverseAuctionPage() {
   const [weight, setWeight] = useState('');
   const [vehicleType, setVehicleType] = useState<string>('tir');
   const [targetDate, setTargetDate] = useState('2026-12-15');
+  const [paymentMethod, setPaymentMethod] = useState<LoadPaymentMethod>('CREDIT_CARD');
+  const [paymentTerm, setPaymentTerm] = useState<LoadPaymentTerm>('UPFRONT');
 
   // Bid form (new or renew)
   const [bidAmount, setBidAmount] = useState('');
@@ -210,29 +234,39 @@ export function ReverseAuctionPage() {
       toast.error(t('Lütfen tüm zorunlu ilan alanlarını doldurun.', 'Please fill all required fields.'));
       return;
     }
-    const next = createCustomerLoad(state, {
-      customer_id: activeUser.id,
-      origin,
-      destination,
-      cargo_type: cargoType,
-      cargo_info: cargoInfo,
-      weight: Number(weight),
-      vehicle_type: vehicleType,
-      target_date: targetDate,
-    });
-    setState(next);
-    setSelectedLoadId(next.loads[0].id);
-    setOrigin('');
-    setDestination('');
-    setCargoInfo('');
-    setWeight('');
-    setShowNewLoadForm(false);
-    toast.success(
-      t(
-        `Yeni yük ilanı yayınlandı (${next.loads[0].request_code}).`,
-        `New load listing published (${next.loads[0].request_code}).`
-      )
-    );
+    try {
+      const next = createCustomerLoad(state, {
+        customer_id: activeUser.id,
+        origin,
+        destination,
+        cargo_type: cargoType,
+        cargo_info: cargoInfo,
+        weight: Number(weight),
+        vehicle_type: vehicleType,
+        target_date: targetDate,
+        payment_method: paymentMethod,
+        payment_term: paymentTerm,
+      });
+      setState(next);
+      setSelectedLoadId(next.loads[0].id);
+      setOrigin('');
+      setDestination('');
+      setCargoInfo('');
+      setWeight('');
+      setPaymentMethod('CREDIT_CARD');
+      setPaymentTerm('UPFRONT');
+      setShowNewLoadForm(false);
+      toast.success(
+        t(
+          `Yeni yük ilanı yayınlandı (${next.loads[0].request_code}).`,
+          `New load listing published (${next.loads[0].request_code}).`
+        )
+      );
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t('İlan oluşturulamadı.', 'Could not publish load.')
+      );
+    }
   };
 
   const handlePlaceBid = (e: React.FormEvent, loadId: string) => {
@@ -799,7 +833,7 @@ export function ReverseAuctionPage() {
                       onChange={(e) => setTargetDate(e.target.value)}
                     />
                   </div>
-                  <div className="space-y-1.5 md:col-span-5">
+                  <div className="space-y-1.5 md:col-span-6">
                     <Label htmlFor="ra-cargo-info">{t('Yük Detayı *', 'Cargo Description *')}</Label>
                     <Input
                       id="ra-cargo-info"
@@ -809,9 +843,20 @@ export function ReverseAuctionPage() {
                       placeholder="16 Palet Paketli Ürün · Forklift ile Yükleme"
                     />
                   </div>
-                  <div className="flex items-end md:col-span-1">
-                    <Button type="submit" className="w-full whitespace-nowrap">
-                      {t('Yayınla', 'Publish')}
+                  <div className="md:col-span-6">
+                    <PaymentPreferenceSelector
+                      paymentMethod={paymentMethod}
+                      paymentTerm={paymentTerm}
+                      isCorporateVerified={Boolean(activeUser.isCorporateVerified)}
+                      onChange={(next) => {
+                        setPaymentMethod(next.paymentMethod);
+                        setPaymentTerm(next.paymentTerm);
+                      }}
+                    />
+                  </div>
+                  <div className="flex justify-end md:col-span-6">
+                    <Button type="submit" variant="hero" className="whitespace-nowrap">
+                      {t('İlanı Yayınla', 'Publish Load')}
                     </Button>
                   </div>
                 </form>
@@ -848,6 +893,20 @@ export function ReverseAuctionPage() {
                       {load.cargo_type} · {load.weight.toLocaleString(numLocale)} kg ·{' '}
                       {vehicleLabel(load.vehicle_type, lang)}
                     </div>
+                    <div className="mt-1.5">
+                      <span
+                        className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getPaymentBadgeClasses(
+                          load.payment_method,
+                          load.payment_term
+                        )}`}
+                      >
+                        {getPaymentBadgeLabel(
+                          load.payment_method,
+                          load.payment_term,
+                          lang === 'en' ? 'en' : 'tr'
+                        )}
+                      </span>
+                    </div>
                     <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-xs">
                       <span className="inline-flex items-center gap-1 text-muted-foreground tabular-nums">
                         <Calendar className="h-3.5 w-3.5" /> {load.target_date}
@@ -869,10 +928,22 @@ export function ReverseAuctionPage() {
                   <CardHeader>
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
-                        <div className="text-xs text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                           <span className="font-mono">{selectedLoad.request_code}</span> ·{' '}
                           {selectedLoad.cargo_type} · {selectedLoad.weight.toLocaleString(numLocale)} kg ·{' '}
                           {vehicleLabel(selectedLoad.vehicle_type, lang)}
+                          <span
+                            className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getPaymentBadgeClasses(
+                              selectedLoad.payment_method,
+                              selectedLoad.payment_term
+                            )}`}
+                          >
+                            {getPaymentBadgeLabel(
+                              selectedLoad.payment_method,
+                              selectedLoad.payment_term,
+                              lang === 'en' ? 'en' : 'tr'
+                            )}
+                          </span>
                         </div>
                         <CardTitle className="mt-1 text-lg">
                           {selectedLoad.origin} → {selectedLoad.destination}
@@ -1113,6 +1184,20 @@ export function ReverseAuctionPage() {
                         {load.cargo_type} · {load.weight.toLocaleString(numLocale)} kg ·{' '}
                         {vehicleLabel(load.vehicle_type, lang)}
                       </div>
+                      <div className="mt-1.5">
+                        <span
+                          className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getPaymentBadgeClasses(
+                            load.payment_method,
+                            load.payment_term
+                          )}`}
+                        >
+                          {getPaymentBadgeLabel(
+                            load.payment_method,
+                            load.payment_term,
+                            lang === 'en' ? 'en' : 'tr'
+                          )}
+                        </span>
+                      </div>
                       <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground tabular-nums">
                         <span>{t('Hedef Tarih', 'Target')}: {load.target_date}</span>
                         <span>{standing.totalBids} {t('aktif teklif', 'active bids')}</span>
@@ -1131,9 +1216,21 @@ export function ReverseAuctionPage() {
                       <CardHeader>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
-                            <div className="text-xs text-muted-foreground">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                               <span className="font-mono">{selectedLoad.request_code}</span> ·{' '}
                               {t('Yük Sahibi', 'Customer')}: {customer?.name}
+                              <span
+                                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${getPaymentBadgeClasses(
+                                  selectedLoad.payment_method,
+                                  selectedLoad.payment_term
+                                )}`}
+                              >
+                                {getPaymentBadgeLabel(
+                                  selectedLoad.payment_method,
+                                  selectedLoad.payment_term,
+                                  lang === 'en' ? 'en' : 'tr'
+                                )}
+                              </span>
                             </div>
                             <CardTitle className="mt-1 text-lg">
                               {selectedLoad.origin} → {selectedLoad.destination}

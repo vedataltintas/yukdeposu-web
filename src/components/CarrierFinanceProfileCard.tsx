@@ -15,7 +15,9 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
+import { apiFetch } from '@/lib/api';
 import {
   canCarrierAcceptCardPayments,
   findCarrierSubMerchantProfile,
@@ -59,6 +61,7 @@ export function CarrierFinanceProfileCard({
   carrierEmail,
   carrierRole,
 }: CarrierFinanceProfileCardProps) {
+  const { refreshProfile } = useAuth();
   const { t } = useLanguage();
   const [existingProfile, setExistingProfile] = useState<SubMerchantProfile | null>(null);
   const [mukellefiyetTuru, setMukellefiyetTuru] = useState<TaxpayerType>(
@@ -191,10 +194,23 @@ export function CarrierFinanceProfileCard({
 
     upsertCarrierSubMerchantProfile(nextProfile);
     setExistingProfile(nextProfile);
+    // Sync carrier bank & IBAN info to Firestore user profile so bidding & service contracts pick it up immediately
+    apiFetch('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        bankAccountHolder: yasalUnvan.trim(),
+        bankName: bankaAdi,
+        iban: ibanValidation.normalized,
+      }),
+    })
+      .then(() => refreshProfile())
+      .catch(() => {
+        // non-fatal if user is in offline demo mode
+      });
     toast.success(
       t(
-        'BDDK Alt Üye İşyeri (Sub-Merchant) finans profiliniz kaydedildi ve finans birimine iletildi.',
-        'Your Sub-Merchant finance profile has been saved and submitted for review.'
+        'BDDK Alt Üye İşyeri (Sub-Merchant) ve banka/IBAN profiliniz kaydedildi.',
+        'Your Sub-Merchant and bank/IBAN finance profile has been saved.'
       )
     );
   };

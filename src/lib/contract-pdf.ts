@@ -6,6 +6,13 @@ import {
   type ContractPartyDetails,
   type DigitalApprovalStamp,
 } from '@/lib/service-contract';
+import {
+  formatIbanSpaced,
+  getPaymentBadgeLabel,
+  getPaymentTermShortLabel,
+  normalizeLoadPaymentMethod,
+  normalizeLoadPaymentTerm,
+} from '@/lib/payment-terms';
 
 export interface ContractPdfInput {
   contractId: string;
@@ -210,9 +217,18 @@ export async function generateContractPdf(input: ContractPdfInput): Promise<Gene
 
   // İhale & Taraflar Özet Kutusu
   const d = input.partyDetails ?? {};
+  const resolvedPayMethod = normalizeLoadPaymentMethod(d.paymentMethod);
+  const resolvedPayTerm = normalizeLoadPaymentTerm(d.paymentTerm, resolvedPayMethod);
+  const paymentSummaryText =
+    d.paymentSummaryLabel || getPaymentBadgeLabel(resolvedPayMethod, resolvedPayTerm, 'tr');
+  const paymentTermText =
+    d.paymentTermLabel || getPaymentTermShortLabel(resolvedPayMethod, resolvedPayTerm, 'tr');
+  const hasBankTransferDetails = resolvedPayMethod === 'BANK_TRANSFER';
+  const summaryBoxHeight = hasBankTransferDetails ? 124 : 110;
+
   doc.setDrawColor(203, 213, 225);
   doc.setFillColor(248, 250, 252);
-  doc.roundedRect(marginX, cursorY, maxWidth, 94, 4, 4, 'FD');
+  doc.roundedRect(marginX, cursorY, maxWidth, summaryBoxHeight, 4, 4, 'FD');
 
   doc.setFont(fontFamily, 'bold');
   doc.setFontSize(9.5);
@@ -245,7 +261,27 @@ export async function generateContractPdf(input: ContractPdfInput): Promise<Gene
     cursorY + 74
   );
 
-  cursorY += 112;
+  // Ödeme Şekli & Vade Satırı
+  doc.setDrawColor(226, 232, 240);
+  doc.line(leftColX, cursorY + 83, pageWidth - marginX - 12, cursorY + 83);
+  doc.setFont(fontFamily, 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(30, 58, 138);
+  doc.text(
+    `Ödeme Şekli & Vade: ${trimCol(`${paymentSummaryText} (${paymentTermText})`, 78)}`,
+    leftColX,
+    cursorY + 97
+  );
+
+  if (hasBankTransferDetails) {
+    doc.setFont(fontFamily, 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    const bankLine = `Taşıyıcı Hesabı: ${d.carrierBankAccountHolder || d.carrierTitle || '-'} · ${d.carrierBankName || '-'} · ${formatIbanSpaced(d.carrierIban)}`;
+    doc.text(trimCol(bankLine, 96), leftColX, cursorY + 112);
+  }
+
+  cursorY += summaryBoxHeight + 16;
 
   // Sözleşme Hükümleri (Zengin Metin Blokları)
   const blocks = parseContractBlocks(input.contentHtml, input.contentText);

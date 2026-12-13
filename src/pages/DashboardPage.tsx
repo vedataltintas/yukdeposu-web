@@ -13,6 +13,10 @@ import {
   X,
   ChevronRight,
   Gavel,
+  Landmark,
+  CheckCircle2,
+  Building2,
+  Upload,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -31,6 +35,11 @@ import {
   isDriverRole,
   isIndependentDriverProfile,
 } from '@/lib/identifiers';
+import {
+  TURKISH_BANK_LIST,
+  formatIbanSpaced,
+  validateCarrierBankProfile,
+} from '@/lib/payment-terms';
 import { toast } from 'sonner';
 
 const PROFILE_SAVED_KEY_PREFIX = 'yukdeposu_profile_saved_';
@@ -102,6 +111,10 @@ export function DashboardPage() {
   const [taxNo, setTaxNo] = useState('');
   const [taxOffice, setTaxOffice] = useState('');
   const [address, setAddress] = useState('');
+  const [bankAccountHolder, setBankAccountHolder] = useState('');
+  const [bankName, setBankName] = useState('');
+  const [iban, setIban] = useState('');
+  const [taxCertificateFileName, setTaxCertificateFileName] = useState('');
   const [selectedRole, setSelectedRole] = useState<'musteri' | 'tasiyici' | 'surucu'>('musteri');
   const [saving, setSaving] = useState(false);
   const [showProfileCard, setShowProfileCard] = useState(false);
@@ -122,6 +135,10 @@ export function DashboardPage() {
     setTaxNo(dbUser.taxNo ?? '');
     setTaxOffice(dbUser.taxOffice ?? '');
     setAddress(dbUser.address ?? '');
+    setBankAccountHolder(dbUser.bankAccountHolder ?? dbUser.companyName ?? dbUser.fullName ?? '');
+    setBankName(dbUser.bankName ?? '');
+    setIban(dbUser.iban ?? '');
+    setTaxCertificateFileName(dbUser.taxCertificateFileName ?? '');
     if (dbUser.role === 'musteri' || dbUser.role === 'tasiyici') {
       setSelectedRole(dbUser.role);
     } else if (isDriverRole(dbUser.role)) {
@@ -185,6 +202,10 @@ export function DashboardPage() {
           taxNo: taxNo.trim() || null,
           taxOffice: taxOffice.trim() || null,
           address: address.trim() || null,
+          bankAccountHolder: bankAccountHolder.trim() || null,
+          bankName: bankName.trim() || null,
+          iban: iban.replace(/\s+/g, '').toUpperCase() || null,
+          taxCertificateFileName: taxCertificateFileName.trim() || null,
           ...(role !== 'admin' ? { role: selectedRole } : {}),
         }),
       });
@@ -671,6 +692,132 @@ export function DashboardPage() {
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder={t('Merkez adresi', 'Headquarters address')}
                   />
+                </div>
+
+                {/* Corporate Tax Certificate Section (For Deferred Payment Eligibility) */}
+                {(selectedRole === 'musteri' || role === 'admin') && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                        <Building2 className="h-4 w-4 text-primary" />
+                        Kurumsal Vergi Levhası Doğrulaması (Vadeli İlan Yetkisi)
+                      </span>
+                      {dbUser?.isCorporateVerified ? (
+                        <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                          Kurumsal Onaylı
+                        </span>
+                      ) : (
+                        <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                          {taxCertificateFileName ? 'Admin Onayı Bekliyor' : 'Onaylı Değil'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Fatura +15 Gün ve Fatura +30 Gün vadeli Havale/EFT ilanları açabilmek için güncel vergi levhanızı yükleyip kurumsal onay almalısınız.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50">
+                        <Upload className="h-3.5 w-3.5 text-primary" />
+                        {taxCertificateFileName ? 'Vergi Levhasını Değiştir' : 'Vergi Levhası Seç (PDF / Görsel)'}
+                        <input
+                          type="file"
+                          accept=".pdf,.jpg,.jpeg,.png"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              setTaxCertificateFileName(f.name);
+                              toast.info(
+                                `Vergi levhası seçildi (${f.name}). "Kaydet" butonuna basarak onaya gönderin.`
+                              );
+                            }
+                          }}
+                        />
+                      </label>
+                      {taxCertificateFileName && (
+                        <span className="text-xs font-mono text-slate-700 truncate max-w-[240px]">
+                          {taxCertificateFileName}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Carrier / Driver Bank & IBAN Details (Required for Bidding & Bank Transfer Contracts) */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                      <Landmark className="h-4 w-4 text-emerald-700" />
+                      {selectedRole === 'musteri'
+                        ? 'Banka & IBAN Bilgileri (Opsiyonel)'
+                        : 'Banka & IBAN Bilgileri (Teklif Vermek İçin Zorunlu)'}
+                    </span>
+                    {validateCarrierBankProfile({
+                      accountHolder: bankAccountHolder,
+                      bankName,
+                      iban,
+                    }).valid ? (
+                      <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                        IBAN Doğrulandı
+                      </span>
+                    ) : (
+                      selectedRole !== 'musteri' && (
+                        <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                          Teklif İçin Eksik
+                        </span>
+                      )
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Hesaba Havale / EFT ile açılan ihaleleri kazandığınızda aşağıdaki hesap bilgileri Hizmet Sözleşmesi&apos;nin Ödeme Şekli ve Vade maddesine otomatik olarak yazılır.
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <Label htmlFor="prof-bank-holder" className="text-xs">
+                        Hesap Sahibi Unvanı / Adı Soyadı
+                      </Label>
+                      <Input
+                        id="prof-bank-holder"
+                        value={bankAccountHolder}
+                        onChange={(e) => setBankAccountHolder(e.target.value)}
+                        placeholder="Örn: Marmara Lojistik A.Ş. / Ad Soyad"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label htmlFor="prof-bank-name" className="text-xs">
+                        Banka Adı
+                      </Label>
+                      <select
+                        id="prof-bank-name"
+                        value={bankName}
+                        onChange={(e) => setBankName(e.target.value)}
+                        className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                      >
+                        <option value="">Banka Seçiniz</option>
+                        {TURKISH_BANK_LIST.map((b) => (
+                          <option key={b} value={b}>
+                            {b}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <Label htmlFor="prof-iban" className="text-xs">
+                        IBAN Numarası (26 Hane TR IBAN)
+                      </Label>
+                      <Input
+                        id="prof-iban"
+                        value={iban ? formatIbanSpaced(iban) : ''}
+                        onChange={(e) =>
+                          setIban(e.target.value.replace(/\s+/g, '').toUpperCase().slice(0, 26))
+                        }
+                        placeholder="TR00 0000 0000 0000 0000 0000 00"
+                        className="font-mono tracking-wide"
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 <Button type="submit" disabled={saving}>
