@@ -36,6 +36,8 @@ import {
   normalizeLoadPaymentMethod,
 } from '@/lib/payment-terms';
 import { useLanguage } from '@/hooks/useLanguage';
+import { formatCurrency, normalizeCurrency, type AppCurrency } from '@/lib/currency';
+import { formatBidAmountWithConversion, formatExchangeRateTr } from '@/lib/exchange-rates';
 
 export interface ContractViewModel {
   id: string;
@@ -46,6 +48,10 @@ export interface ContractViewModel {
   customerId: string;
   carrierId: string;
   price: number;
+  currency?: AppCurrency | string | null;
+  targetCurrency?: AppCurrency | string | null;
+  exchangeRate?: number | null;
+  convertedAmount?: number | null;
   templateVersion?: number;
   contentHtml?: string | null;
   content: string;
@@ -103,6 +109,14 @@ export function buildPdfInputFromContract(contract: ContractViewModel) {
     tripCode: contract.tripCode,
     loadTitle: contract.loadTitle,
     price: contract.price,
+    currency: normalizeCurrency(contract.currency ?? contract.partyDetails?.currency),
+    targetCurrency: contract.targetCurrency
+      ? normalizeCurrency(contract.targetCurrency)
+      : contract.partyDetails?.targetCurrency
+        ? normalizeCurrency(contract.partyDetails.targetCurrency)
+        : null,
+    exchangeRate: contract.exchangeRate ?? contract.partyDetails?.exchangeRate ?? null,
+    convertedAmount: contract.convertedAmount ?? null,
     templateVersion: contract.templateVersion ?? 1,
     contentHtml: contract.contentHtml,
     contentText: contract.content,
@@ -271,9 +285,26 @@ export function ContractApprovalModal({
                 {d.cargoType || t('Ticari Yük', 'Commercial Cargo')} · {d.weightKg || '-'}
               </div>
               <div className="font-bold text-primary tabular-nums">
-                {d.agreedPrice ||
-                  `${contract.price.toLocaleString(lang === 'en' ? 'en-US' : 'tr-TR')} TL`}
+                {contract.convertedAmount &&
+                contract.targetCurrency &&
+                contract.currency &&
+                contract.currency !== contract.targetCurrency
+                  ? formatBidAmountWithConversion(
+                      contract.price,
+                      contract.currency,
+                      contract.convertedAmount,
+                      contract.targetCurrency
+                    ).combined
+                  : d.agreedPrice || formatCurrency(contract.price, contract.currency)}
               </div>
+              {contract.exchangeRate &&
+                contract.targetCurrency &&
+                contract.currency &&
+                contract.currency !== contract.targetCurrency && (
+                  <div className="text-[10px] text-muted-foreground tabular-nums">
+                    {t('TCMB İşlem Kuru:', 'TCMB Rate:')} 1 € = {formatExchangeRateTr(contract.exchangeRate)} ₺
+                  </div>
+                )}
             </div>
           </div>
         )}

@@ -99,6 +99,8 @@
         "paymentStatus": { "type": "string", "enum": ["pending_payment", "escrow_held", "released", "refunded"] },
         "paymentMethod": { "type": "string", "enum": ["CREDIT_CARD", "BANK_TRANSFER", "kredi_karti", "havale_eft"] },
         "paymentTerm": { "type": "string", "enum": ["UPFRONT", "ON_DELIVERY", "INVOICE_PLUS_15", "INVOICE_PLUS_30"] },
+        "currency": { "type": "string", "enum": ["TRY", "EUR"], "description": "ISO currency code bound to listing creation language (TRY for TR, EUR for EN)" },
+        "budgetAmount": { "type": "number", "description": "Optional target freight budget in listing currency" },
         "paymentReference": { "type": "string", "maxLength": 120 },
         "paidAt": { "type": "string", "format": "date-time" },
         "recipientName": { "type": "string" },
@@ -126,6 +128,11 @@
         "vehiclePlate": { "type": "string" },
         "vehicleBrandModel": { "type": "string" },
         "price": { "type": "number" },
+        "amount": { "type": "number", "description": "Carrier original bid amount in bid currency" },
+        "currency": { "type": "string", "enum": ["TRY", "EUR"], "description": "Bid currency chosen by carrier (TRY or EUR)" },
+        "targetCurrency": { "type": "string", "enum": ["TRY", "EUR"], "description": "Target load currency (TRY or EUR)" },
+        "exchangeRate": { "type": "number", "description": "EUR/TRY exchange rate snapshot used at bid time (1 when same currency)" },
+        "convertedAmount": { "type": "number", "description": "Normalized bid equivalent in target load currency used for fair ranking" },
         "carrierBankAccountHolder": { "type": "string" },
         "carrierBankName": { "type": "string" },
         "carrierIban": { "type": "string" },
@@ -144,7 +151,12 @@
         "offerId": { "type": "string" },
         "requestId": { "type": "string" },
         "bidderId": { "type": "string" },
-        "amount": { "type": "number" },
+        "amount": { "type": "number", "description": "Normalized bid amount in load target currency" },
+        "originalAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["TRY", "EUR"] },
+        "targetCurrency": { "type": "string", "enum": ["TRY", "EUR"] },
+        "exchangeRate": { "type": "number" },
+        "convertedAmount": { "type": "number" },
         "status": { "type": "string", "enum": ["pending", "accepted", "rejected", "withdrawn"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -177,6 +189,11 @@
         "customerId": { "type": "string" },
         "carrierId": { "type": "string" },
         "price": { "type": "number" },
+        "currency": { "type": "string", "enum": ["TRY", "EUR"] },
+        "targetCurrency": { "type": "string", "enum": ["TRY", "EUR"] },
+        "exchangeRate": { "type": "number" },
+        "convertedPrice": { "type": "number" },
+        "exchangeRateDate": { "type": "string", "maxLength": 60 },
         "templateVersion": { "type": "number" },
         "content": { "type": "string", "maxLength": 30000 },
         "contentHtml": { "type": "string", "maxLength": 40000 },
@@ -383,6 +400,7 @@
         "carrierId": { "type": "string" },
         "customerId": { "type": "string" },
         "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["TRY", "EUR"] },
         "source": { "type": "string", "enum": ["auto", "manual"] },
         "notes": { "type": "string" },
         "issuedAt": { "type": "string", "format": "date-time" },
@@ -496,6 +514,7 @@
         "totalIncome": { "type": "number" },
         "totalExpense": { "type": "number" },
         "netBalance": { "type": "number" },
+        "currency": { "type": "string", "enum": ["TRY", "EUR"], "description": "Card currency code (defaults to TRY for legacy records)" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -516,6 +535,7 @@
         "source": { "type": "string", "enum": ["PLATFORM_SETTLEMENT", "EXTERNAL_FREIGHT", "MANUAL_ENTRY"] },
         "category": { "type": "string", "maxLength": 120 },
         "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["TRY", "EUR"], "description": "Transaction currency code (defaults to TRY for legacy records)" },
         "vatRate": { "type": "number", "enum": [0, 10, 20] },
         "vatAmount": { "type": "number" },
         "netAmount": { "type": "number" },
@@ -531,6 +551,39 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["txId", "ownerId", "cardId", "type", "source", "category", "amount", "vatRate", "vatAmount", "netAmount", "transactionDate", "status", "createdAt", "updatedAt"]
+    },
+    "ExchangeRateDaily": {
+      "title": "ExchangeRateDaily",
+      "description": "Centralized daily EUR/TRY and USD/TRY exchange rate cache synced with TCMB or locked manually by Admin.",
+      "type": "object",
+      "properties": {
+        "eurToTry": { "type": "number" },
+        "usdToTry": { "type": ["number", "null"] },
+        "source": { "type": "string", "enum": ["TCMB_AUTO", "ADMIN_MANUAL"] },
+        "isManualOverride": { "type": "boolean" },
+        "tcmbBulletinDate": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["eurToTry", "source", "isManualOverride", "tcmbBulletinDate", "updatedAt", "updatedBy"]
+    },
+    "ExchangeRateLog": {
+      "title": "ExchangeRateLog",
+      "description": "Append-only admin audit history of exchange rate updates and manual overrides.",
+      "type": "object",
+      "properties": {
+        "previousRate": { "type": "number" },
+        "newRate": { "type": "number" },
+        "previousSource": { "type": "string", "enum": ["TCMB_AUTO", "ADMIN_MANUAL"] },
+        "newSource": { "type": "string", "enum": ["TCMB_AUTO", "ADMIN_MANUAL"] },
+        "tcmbBulletinDate": { "type": "string", "maxLength": 40 },
+        "changedByUid": { "type": "string", "maxLength": 128 },
+        "changedByName": { "type": "string", "maxLength": 120 },
+        "reason": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["previousRate", "newRate", "previousSource", "newSource", "changedByUid", "changedByName", "createdAt"]
     }
   },
   "firestore": {
@@ -629,6 +682,14 @@
     "/finance_transactions/{txId}": {
       "schema": { "$ref": "#/entities/FinanceTransaction" },
       "description": "Income, expense, and driver advance accounting transactions with KDV, odometer, and receipts."
+    },
+    "/exchange_rates/{docId}": {
+      "schema": { "$ref": "#/entities/ExchangeRateDaily" },
+      "description": "Shared daily FX rates (document 'daily') synced from TCMB or locked manually by Admin."
+    },
+    "/exchange_rate_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ExchangeRateLog" },
+      "description": "Append-only audit trail of exchange rate updates and manual overrides."
     }
   }
 }

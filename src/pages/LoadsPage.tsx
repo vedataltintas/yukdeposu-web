@@ -76,6 +76,19 @@ import {
 } from '@/lib/constants';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
+import { useCurrency } from '@/hooks/useCurrency';
+import { useExchangeRate } from '@/hooks/useExchangeRate';
+import {
+  formatCurrency,
+  formatCurrencyWhole,
+  getCurrencySymbol,
+  normalizeCurrency,
+  type AppCurrency,
+} from '@/lib/currency';
+import {
+  convertCurrencyAmount,
+  formatBidAmountWithConversion,
+} from '@/lib/exchange-rates';
 import { PaymentPreferenceSelector } from '@/components/PaymentPreferenceSelector';
 import {
   getPaymentBadgeClasses,
@@ -113,6 +126,8 @@ interface LoadItem {
   auctionExtendedCount?: number;
   lastExtensionAt?: string | null;
   finalPrice?: number | null;
+  currency?: AppCurrency;
+  budgetAmount?: number | null;
   paymentStatus?: string | null;
   paymentMethod?: string | null;
   paymentTerm?: string | null;
@@ -154,6 +169,11 @@ interface LoadDetailResponse {
     vehiclePlate?: string | null;
     vehicleBrandModel?: string | null;
     price: number;
+    amount?: number;
+    currency?: AppCurrency;
+    targetCurrency?: AppCurrency;
+    exchangeRate?: number;
+    convertedAmount?: number;
     counterPrice: number | null;
     counterBy: string | null;
     message: string | null;
@@ -166,6 +186,8 @@ interface LoadDetailResponse {
     leaderAmount: number | null;
     myOfferId: string | null;
     myPrice: number | null;
+    myCurrency?: AppCurrency;
+    myConvertedAmount?: number | null;
     myEstimatedDelivery: string | null;
     myMessage: string | null;
   };
@@ -223,11 +245,12 @@ interface LoadDetailResponse {
 export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
   const { dbUser } = useAuth();
   const { lang, t } = useLanguage();
+  const { currency: activeCurrency, symbol: activeCurrencySymbol } = useCurrency();
+  const { eurToTry, formattedRate } = useExchangeRate();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
-  const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
 
   const parseScopeParam = (val: string | null): 'all' | 'open' | 'mine' | 'active' | 'completed' => {
     if (val === 'open' || val === 'mine' || val === 'active' || val === 'completed' || val === 'all') {
@@ -291,6 +314,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
   const [lengthCm, setLengthCm] = useState('');
   const [widthCm, setWidthCm] = useState('');
   const [heightCm, setHeightCm] = useState('');
+  const [budgetAmount, setBudgetAmount] = useState('');
   const [description, setDescription] = useState('');
   const [auctionDurationPreset, setAuctionDurationPreset] = useState<'15' | '30' | '60' | 'custom'>('30');
   const [customAuctionMinutes, setCustomAuctionMinutes] = useState('120');
@@ -357,6 +381,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
 
   // Offer & Negotiation & Message forms
   const [offerPrice, setOfferPrice] = useState('');
+  const [offerCurrency, setOfferCurrency] = useState<AppCurrency>(activeCurrency);
   const [offerDelivery, setOfferDelivery] = useState('');
   const [offerMessage, setOfferMessage] = useState('');
   const [renewPrice, setRenewPrice] = useState('');
@@ -381,6 +406,19 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
     queryFn: () => apiFetch<LoadDetailResponse>(`/api/loads/${selectedId}`),
     enabled: !!selectedId && mode === 'list',
   });
+
+  useEffect(() => {
+    if (detail?.load) {
+      setOfferCurrency(normalizeCurrency(detail.load.currency, 'TRY'));
+    }
+  }, [detail?.load.id, detail?.load.currency]);
+
+  const detailLoadCurrency: AppCurrency = normalizeCurrency(detail?.load.currency, 'TRY');
+  const numericOfferPrice = Number(offerPrice);
+  const offerCrossPreview =
+    detail && offerCurrency !== detailLoadCurrency && Number.isFinite(numericOfferPrice) && numericOfferPrice > 0
+      ? convertCurrencyAmount(numericOfferPrice, offerCurrency, detailLoadCurrency, eurToTry)
+      : null;
 
   const detailAuctionRemainingMs = useAuctionRemainingMs(detail?.load.auctionEndsAt);
   const isDetailAuctionExpired =
@@ -440,6 +478,8 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
           auctionDurationMinutes: resolvedDurationMinutes,
           paymentMethod,
           paymentTerm,
+          currency: activeCurrency,
+          budgetAmount: budgetAmount && Number(budgetAmount) > 0 ? Number(budgetAmount) : null,
           weightKg: weightKg ? Number(weightKg) : null,
           lengthCm: lengthCm ? Number(lengthCm) : null,
           widthCm: widthCm ? Number(widthCm) : null,
@@ -481,6 +521,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
         method: 'POST',
         body: JSON.stringify({
           price: Number(offerPrice),
+          currency: offerCurrency,
           estimatedDelivery: offerDelivery.trim() || null,
           message: offerMessage,
         }),
@@ -531,7 +572,10 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
         extensionMessage?: string | null;
       }>(`/api/offers/${offerId}/counter`, {
         method: 'PATCH',
-        body: JSON.stringify({ counterPrice: nextAmount }),
+        body: JSON.stringify({
+          counterPrice: nextAmount,
+          currency: detail?.myStanding?.myCurrency ?? detailLoadCurrency,
+        }),
       });
       if (res?.auctionExtended) {
         toast.info(
@@ -629,9 +673,13 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
       return;
     }
     try {
+      const targetOffer = detail?.offers.find((item) => item.id === offerId);
       await apiFetch(`/api/offers/${offerId}/counter`, {
         method: 'PATCH',
-        body: JSON.stringify({ counterPrice: val }),
+        body: JSON.stringify({
+          counterPrice: val,
+          currency: targetOffer?.currency ?? detailLoadCurrency,
+        }),
       });
       toast.success(t('Karşı teklif iletildi.', 'Counter-offer sent.'));
       setCounterOfferMap((prev) => ({ ...prev, [offerId]: '' }));
@@ -889,18 +937,43 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="load-desc">{t('Açıklama', 'Description')}</Label>
-                  <Textarea
-                    id="load-desc"
-                    rows={3}
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder={t(
-                      'Palet sayısı, yük ölçüleri, yükleme saati, paketleme veya ek gereksinimler',
-                      'Pallet count, cargo dimensions, loading window, packaging, or special instructions'
-                    )}
-                  />
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="load-budget">
+                      {t(
+                        `Hedef Bütçe (${activeCurrencySymbol} — Opsiyonel)`,
+                        `Target Budget (${activeCurrencySymbol} — Optional)`
+                      )}
+                    </Label>
+                    <div className="relative">
+                      <Input
+                        id="load-budget"
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={budgetAmount}
+                        onChange={(e) => setBudgetAmount(e.target.value)}
+                        placeholder={activeCurrency === 'EUR' ? 'e.g. 1250' : 'ör. 25000'}
+                        className="pr-14"
+                      />
+                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-muted-foreground">
+                        {activeCurrency} ({activeCurrencySymbol})
+                      </span>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="load-desc">{t('Açıklama', 'Description')}</Label>
+                    <Textarea
+                      id="load-desc"
+                      rows={2}
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder={t(
+                        'Palet sayısı, yük ölçüleri, yükleme saati, paketleme veya ek gereksinimler',
+                        'Pallet count, cargo dimensions, loading window, packaging, or special instructions'
+                      )}
+                    />
+                  </div>
                 </div>
 
                 {/* Reverse Auction Duration Picker */}
@@ -911,7 +984,10 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                       {t('Ters İhale Süresi', 'Reverse Auction Duration')}
                     </Label>
                     <span className="text-[11px] font-medium text-indigo-700">
-                      {t('Anti-Sniping (+60sn) & Min. %2/₺50 İndirim Aktif', 'Anti-Sniping (+60s) & Min. 2%/₺50 Step Active')}
+                      {t(
+                        `Anti-Sniping (+60sn) & Min. %2/${formatCurrencyWhole(50, activeCurrency)} İndirim Aktif`,
+                        `Anti-Sniping (+60s) & Min. 2%/${formatCurrencyWhole(50, activeCurrency)} Step Active`
+                      )}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -1130,7 +1206,10 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                       <span className="tabular-nums">
                         {item.offerCount} {t('teklif', 'bids')}
                         {item.lowestOffer
-                          ? ` · ${t('En düşük', 'Lowest')} ${item.lowestOffer.toLocaleString(numLocale)} TL`
+                          ? ` · ${t('En düşük', 'Lowest')} ${formatCurrency(
+                              item.lowestOffer,
+                              normalizeCurrency(item.currency, 'TRY')
+                            )}`
                           : ''}
                       </span>
                     </div>
@@ -1555,103 +1634,179 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-900">
                           <span className="font-semibold">
                             {t(
-                              `Minimum İndirim Adımı: En az %2 veya ₺50 (min. ₺${(detail.minDecrementStep ?? 50).toLocaleString(numLocale)} indirim)`,
-                              `Minimum Decrement: At least 2% or ₺50 (min. ₺${(detail.minDecrementStep ?? 50).toLocaleString(numLocale)} lower)`
+                              `Minimum İndirim Adımı: En az %2 veya ${formatCurrencyWhole(50, detailLoadCurrency)} (min. ${formatCurrencyWhole(detail.minDecrementStep ?? 50, detailLoadCurrency)} indirim)`,
+                              `Minimum Decrement: At least 2% or ${formatCurrencyWhole(50, detailLoadCurrency)} (min. ${formatCurrencyWhole(detail.minDecrementStep ?? 50, detailLoadCurrency)} lower)`
                             )}
                           </span>
                           <span className="font-bold tabular-nums">
-                            {t('Maks. Geçerli Teklif:', 'Max Valid Bid:')} ₺{detail.minNextAllowedBid.toLocaleString(numLocale)}
+                            {t('Maks. Geçerli Teklif:', 'Max Valid Bid:')}{' '}
+                            {formatCurrency(detail.minNextAllowedBid, detailLoadCurrency)}
                           </span>
                         </div>
                       )}
 
-                      {detail.myStanding?.rank && detail.myStanding.myOfferId && (
-                        <div className="rounded-xl border border-border bg-muted/20 p-4 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-semibold tabular-nums ${getRankBadgeClasses(
-                                  detail.myStanding.rank
-                                )}`}
-                              >
-                                {detail.myStanding.rank}. {t('Sıra', 'Rank')}
-                              </span>
-                              <span className="text-sm font-semibold text-foreground">
-                                {t('Canlı İhale Sıranız', 'Your Live Auction Rank')}
-                              </span>
-                            </div>
-                            {detail.myStanding.myPrice !== null && (
-                              <span className="text-sm font-bold tabular-nums text-foreground">
-                                {detail.myStanding.myPrice.toLocaleString(numLocale)} TL
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-muted-foreground">
-                            {getLiveRankMessage(
-                              detail.myStanding.rank,
-                              detail.myStanding.totalBids,
-                              detail.myStanding.myPrice,
-                              detail.myStanding.leaderAmount,
-                              lang === 'en' ? 'en' : 'tr'
-                            )}
-                          </p>
-                          <div className="flex flex-wrap items-center gap-2 pt-1">
-                            <Input
-                              type="number"
-                              min="1"
-                              max={detail.minNextAllowedBid ?? undefined}
-                              className="h-8 max-w-[220px] text-xs tabular-nums"
-                              value={renewPrice}
-                              onChange={(e) => setRenewPrice(e.target.value)}
-                              placeholder={
-                                detail.minNextAllowedBid
-                                  ? t(`Maks. ${detail.minNextAllowedBid} TL`, `Max ${detail.minNextAllowedBid} TL`)
-                                  : t('Daha düşük fiyat (TL)', 'Lower price (TL)')
-                              }
-                            />
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={
-                                renewing ||
-                                Boolean(detail.carrierEligibility && !detail.carrierEligibility.eligible)
-                              }
-                              className="whitespace-nowrap shrink-0"
-                              onClick={() =>
-                                handleRenewStandingBid(
-                                  detail.myStanding!.myOfferId!,
-                                  detail.myStanding!.myPrice
+                      {detail.myStanding?.rank && detail.myStanding.myOfferId && (() => {
+                        const myCur = normalizeCurrency(detail.myStanding.myCurrency, detailLoadCurrency);
+                        const myBidDisplay =
+                          detail.myStanding.myPrice !== null
+                            ? formatBidAmountWithConversion(
+                                detail.myStanding.myPrice,
+                                myCur,
+                                detail.myStanding.myConvertedAmount,
+                                detailLoadCurrency
+                              )
+                            : null;
+                        const maxRenewInMyCur =
+                          detail.minNextAllowedBid !== null && detail.minNextAllowedBid !== undefined
+                            ? myCur === detailLoadCurrency
+                              ? detail.minNextAllowedBid
+                              : Math.floor(
+                                  convertCurrencyAmount(
+                                    detail.minNextAllowedBid,
+                                    detailLoadCurrency,
+                                    myCur,
+                                    eurToTry
+                                  ).convertedAmount
                                 )
-                              }
-                            >
-                              <TrendingDown className="h-3.5 w-3.5" />
-                              {t('Teklif Yenile', 'Lower Bid')}
-                            </Button>
+                            : undefined;
+
+                        return (
+                          <div className="rounded-xl border border-border bg-muted/20 p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-semibold tabular-nums ${getRankBadgeClasses(
+                                    detail.myStanding.rank
+                                  )}`}
+                                >
+                                  {detail.myStanding.rank}. {t('Sıra', 'Rank')}
+                                </span>
+                                <span className="text-sm font-semibold text-foreground">
+                                  {t('Canlı İhale Sıranız', 'Your Live Auction Rank')}
+                                </span>
+                              </div>
+                              {myBidDisplay && (
+                                <span className="text-sm font-bold tabular-nums text-foreground">
+                                  {myBidDisplay.combined}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                              {getLiveRankMessage(
+                                detail.myStanding.rank,
+                                detail.myStanding.totalBids,
+                                detail.myStanding.myConvertedAmount ?? detail.myStanding.myPrice,
+                                detail.myStanding.leaderAmount,
+                                lang === 'en' ? 'en' : 'tr'
+                              )}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <Input
+                                type="number"
+                                min="1"
+                                step="any"
+                                max={maxRenewInMyCur && maxRenewInMyCur > 0 ? maxRenewInMyCur : undefined}
+                                className="h-8 max-w-[230px] text-xs tabular-nums"
+                                value={renewPrice}
+                                onChange={(e) => setRenewPrice(e.target.value)}
+                                placeholder={
+                                  maxRenewInMyCur && maxRenewInMyCur > 0
+                                    ? t(
+                                        `Maks. ${formatCurrencyWhole(maxRenewInMyCur, myCur)}`,
+                                        `Max ${formatCurrencyWhole(maxRenewInMyCur, myCur)}`
+                                      )
+                                    : t(
+                                        `Daha düşük fiyat (${getCurrencySymbol(myCur)})`,
+                                        `Lower price (${getCurrencySymbol(myCur)})`
+                                      )
+                                }
+                              />
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={
+                                  renewing ||
+                                  Boolean(detail.carrierEligibility && !detail.carrierEligibility.eligible)
+                                }
+                                className="whitespace-nowrap shrink-0"
+                                onClick={() =>
+                                  handleRenewStandingBid(
+                                    detail.myStanding!.myOfferId!,
+                                    detail.myStanding!.myPrice
+                                  )
+                                }
+                              >
+                                <TrendingDown className="h-3.5 w-3.5" />
+                                {t('Teklif Yenile', 'Lower Bid')}
+                              </Button>
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
 
                       <form onSubmit={handleSubmitOffer} className="space-y-3 rounded-lg border p-4 bg-muted/20">
-                        <div className="text-sm font-semibold">
-                          {detail.myStanding?.rank
-                            ? t('Teklifi Güncelle / Yeniden Gönder', 'Update / Resubmit Bid')
-                            : t('Teklif Ver', 'Submit a Bid')}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-sm font-semibold">
+                            {detail.myStanding?.rank
+                              ? t('Teklifi Güncelle / Yeniden Gönder', 'Update / Resubmit Bid')
+                              : t('Teklif Ver', 'Submit a Bid')}
+                          </div>
+                          <div className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5 text-xs">
+                            {(['TRY', 'EUR'] as const).map((cur) => (
+                              <button
+                                key={cur}
+                                type="button"
+                                onClick={() => setOfferCurrency(cur)}
+                                className={`rounded-md px-2.5 py-1 font-semibold transition-colors cursor-pointer ${
+                                  offerCurrency === cur
+                                    ? 'bg-primary text-primary-foreground shadow-xs'
+                                    : 'text-muted-foreground hover:text-foreground'
+                                }`}
+                              >
+                                {cur === 'TRY' ? 'TRY (₺)' : 'EUR (€)'}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                         <div className="grid gap-3 md:grid-cols-3">
-                          <Input
-                            ref={offerInputRef}
-                            type="number"
-                            required
-                            min="1"
-                            max={detail.minNextAllowedBid ?? undefined}
-                            value={offerPrice}
-                            onChange={(e) => setOfferPrice(e.target.value)}
-                            placeholder={
-                              detail.minNextAllowedBid
-                                ? t(`Fiyat (Maks. ${detail.minNextAllowedBid} TL)`, `Price (Max ${detail.minNextAllowedBid} TL)`)
-                                : t('Fiyat (TL)', 'Price (TL)')
-                            }
-                          />
+                          {(() => {
+                            const maxInOfferCur =
+                              detail.minNextAllowedBid !== null && detail.minNextAllowedBid !== undefined
+                                ? offerCurrency === detailLoadCurrency
+                                  ? detail.minNextAllowedBid
+                                  : Math.floor(
+                                      convertCurrencyAmount(
+                                        detail.minNextAllowedBid,
+                                        detailLoadCurrency,
+                                        offerCurrency,
+                                        eurToTry
+                                      ).convertedAmount
+                                    )
+                                : undefined;
+                            return (
+                              <Input
+                                ref={offerInputRef}
+                                type="number"
+                                required
+                                min="1"
+                                step="any"
+                                max={maxInOfferCur && maxInOfferCur > 0 ? maxInOfferCur : undefined}
+                                value={offerPrice}
+                                onChange={(e) => setOfferPrice(e.target.value)}
+                                placeholder={
+                                  maxInOfferCur && maxInOfferCur > 0
+                                    ? t(
+                                        `Fiyat (Maks. ${formatCurrencyWhole(maxInOfferCur, offerCurrency)})`,
+                                        `Price (Max ${formatCurrencyWhole(maxInOfferCur, offerCurrency)})`
+                                      )
+                                    : t(
+                                        `Fiyat (${offerCurrency} ${getCurrencySymbol(offerCurrency)})`,
+                                        `Price (${offerCurrency} ${getCurrencySymbol(offerCurrency)})`
+                                      )
+                                }
+                              />
+                            );
+                          })()}
                           <Input
                             value={offerDelivery}
                             onChange={(e) => setOfferDelivery(e.target.value)}
@@ -1666,6 +1821,22 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                             )}
                           />
                         </div>
+
+                        {offerCrossPreview && (
+                          <div className="rounded-lg border border-sky-300/80 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-950 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-100">
+                            {t(
+                              `TCMB Güncel Kuru (1 € = ${formattedRate} ₺) üzerinden ilan para birimi karşılığı: ${formatCurrency(
+                                offerCrossPreview.convertedAmount,
+                                detailLoadCurrency
+                              )}`,
+                              `Equivalent in load currency via TCMB Rate (1 € = ${formattedRate} ₺): ${formatCurrency(
+                                offerCrossPreview.convertedAmount,
+                                detailLoadCurrency
+                              )}`
+                            )}
+                          </div>
+                        )}
+
                         <Button
                           type="submit"
                           size="sm"
@@ -1766,7 +1937,24 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                                   </span>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2 font-semibold tabular-nums">
-                                  <span className="text-base">{o.price.toLocaleString(numLocale)} TL</span>
+                                  {(() => {
+                                    const bidFmt = formatBidAmountWithConversion(
+                                      o.price,
+                                      o.currency ?? detailLoadCurrency,
+                                      o.convertedAmount,
+                                      o.targetCurrency ?? detailLoadCurrency
+                                    );
+                                    return (
+                                      <span className="text-base">
+                                        {bidFmt.primary}
+                                        {bidFmt.secondary && (
+                                          <span className="ml-1.5 text-xs font-medium text-muted-foreground">
+                                            (≈ {bidFmt.secondary})
+                                          </span>
+                                        )}
+                                      </span>
+                                    );
+                                  })()}
                                   <span className="font-normal text-foreground">
                                     {o.carrierCompany || o.carrierName}
                                   </span>
@@ -1807,7 +1995,10 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                                 {o.counterPrice !== null && (
                                   <div className="text-xs font-medium text-primary tabular-nums">
                                     {t('Karşı Teklif', 'Counter-Offer')}:{' '}
-                                    {o.counterPrice.toLocaleString(numLocale)} TL
+                                    {formatCurrency(
+                                      o.counterPrice,
+                                      normalizeCurrency(o.currency, detailLoadCurrency)
+                                    )}
                                   </div>
                                 )}
                                 {o.message && (
@@ -1847,6 +2038,7 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                                 <Input
                                   type="number"
                                   min="1"
+                                  step="any"
                                   className="h-8 text-xs tabular-nums"
                                   value={counterOfferMap[o.id] ?? ''}
                                   onChange={(e) =>
@@ -1857,8 +2049,14 @@ export function LoadsPage({ mode = 'list' }: { mode?: 'list' | 'create' }) {
                                   }
                                   placeholder={
                                     o.carrierId === dbUser?.id
-                                      ? t('Yeni düşük teklif (TL)', 'New lower bid (TL)')
-                                      : t('Pazarlık / karşı teklif (TL)', 'Negotiate / counter-offer (TL)')
+                                      ? t(
+                                          `Yeni düşük teklif (${getCurrencySymbol(o.currency ?? detailLoadCurrency)})`,
+                                          `New lower bid (${getCurrencySymbol(o.currency ?? detailLoadCurrency)})`
+                                        )
+                                      : t(
+                                          `Pazarlık / karşı teklif (${getCurrencySymbol(o.currency ?? detailLoadCurrency)})`,
+                                          `Negotiate / counter-offer (${getCurrencySymbol(o.currency ?? detailLoadCurrency)})`
+                                        )
                                   }
                                 />
                                 <Button

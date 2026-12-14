@@ -52,6 +52,7 @@ import {
   exportReconciliationXlsx,
 } from '@/lib/bddk-finance-exports';
 import { getFirebaseAuthOrNull } from '@/lib/firebase';
+import { useCurrency } from '@/hooks/useCurrency';
 
 type FinanceSubTab =
   | 'ledger40'
@@ -106,6 +107,7 @@ export function AdminBddkAccountingModule({
   canApprove,
   onForwardAudit,
 }: AdminBddkAccountingModuleProps) {
+  const { symbol: currencySymbol } = useCurrency();
   const [state, setState] = useState<BddkFinanceState>(() => loadBddkFinanceState());
   const [subTab, setSubTab] = useState<FinanceSubTab>('ledger40');
 
@@ -308,7 +310,7 @@ export function AdminBddkAccountingModule({
         : entry.bankaEkstreTutariTry ?? entry.sistemTutariTry;
 
     if (!Number.isFinite(parsedBankAmount) || parsedBankAmount <= 0) {
-      toast.error('Geçerli bir banka ekstre tutarı (₺) giriniz.');
+      toast.error(`Geçerli bir banka ekstre tutarı (${currencySymbol}) giriniz.`);
       return;
     }
 
@@ -1355,7 +1357,7 @@ export function AdminBddkAccountingModule({
                       </div>
                       <div>
                         <Label className="text-[10px] text-slate-600">
-                          Banka Ekstresindeki Gerçek Tutar (₺)
+                          Banka Ekstresindeki Gerçek Tutar ({currencySymbol})
                         </Label>
                         <Input
                           type="number"

@@ -10,6 +10,11 @@ import {
   formatTurkishDate,
   sanitizeContractHtml,
 } from '@/lib/service-contract';
+import {
+  formatCurrencyWhole,
+  getActiveCurrency,
+  type AppCurrency,
+} from '@/lib/currency';
 
 export type AdminModuleKey =
   | 'executive'
@@ -1528,12 +1533,8 @@ export function sanitizeLegalHtmlForSave(html: string): string {
   return sanitizeContractHtml(html);
 }
 
-export function formatTrMoney(amount: number): string {
-  return new Intl.NumberFormat('tr-TR', {
-    style: 'currency',
-    currency: 'TRY',
-    maximumFractionDigits: 0,
-  }).format(amount);
+export function formatTrMoney(amount: number, currency?: AppCurrency): string {
+  return formatCurrencyWhole(amount, currency ?? getActiveCurrency());
 }
 
 export function formatTrDate(iso: string | null | undefined): string {

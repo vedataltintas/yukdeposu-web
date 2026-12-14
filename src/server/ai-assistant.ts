@@ -52,7 +52,6 @@ function createServerGeminiClient(): GoogleGenAI {
     });
   }
 
-  // Optional Cloud Run / Vertex AI IAM connection when deployed to GCP with Vertex AI enabled
   const useVertex = process.env.GOOGLE_GENAI_USE_VERTEXAI === 'true';
   const project =
     process.env.GOOGLE_CLOUD_PROJECT?.trim() ||
@@ -79,7 +78,7 @@ function createServerGeminiClient(): GoogleGenAI {
 const searchReturnLoadsDeclaration: FunctionDeclaration = {
   name: 'searchReturnLoads',
   description:
-    'Yükdeposu platformundaki aktif (open / ihalede olan) yük ilanları arasında sürücü veya lojistik şirketinin güzergahına, araç tipine ve resmi/gayriresmi belge yetkisine uygun dönüş yüklerini arar.',
+    'Yükdeposu platformundaki aktif (open / ihalede olan) yük ilanları arasında sürücü veya lojistik şirketinin güzergahına ve araç tipine uygun dönüş yüklerini arar.',
   parameters: {
     type: Type.OBJECT,
     properties: {
@@ -97,11 +96,6 @@ const searchReturnLoadsDeclaration: FunctionDeclaration = {
         type: Type.STRING,
         description:
           'Araç tipi tercihi: "tir", "kamyon", "kamyonet", "panelvan", "minibus", "soguk_zincir", "acik_kasa", "moto_kurye". Belirtilmediyse boş bırak.',
-      },
-      officialFilter: {
-        type: Type.STRING,
-        description:
-          'İlan türü filtresi: faturalı resmi ilanlar için "official", bireysel/faturasız ilanlar için "informal", tüm uygun ilanlar için "all".',
       },
     },
   },
@@ -139,10 +133,6 @@ const prepareQuickLoadDraftDeclaration: FunctionDeclaration = {
         description:
           'Uygun araç tipi kodu: "tir", "kamyon_buyuk", "kamyon_orta", "kamyon_kucuk", "kamyonet", "panelvan", "kapali_van", "minibus", "soguk_zincir", "acik_kasa", "moto_kurye".',
       },
-      isOfficial: {
-        type: Type.BOOLEAN,
-        description: 'Faturalı/Resmi ilan ise true, bireysel/faturasız ise false.',
-      },
       description: {
         type: Type.STRING,
         description: 'Varsa ek yük notları veya teslimat detayları.',
@@ -164,7 +154,9 @@ function buildSystemInstruction(userContext: {
 }): string {
   const roleLabel =
     userContext.role === 'musteri' || userContext.role === 'customer'
-      ? 'Yük Veren (Müşteri)'
+      ? userContext.isCorporateVerified
+        ? 'Kurumsal Müşteri (Vergi Levhalı)'
+        : 'Bireysel Müşteri (T.C. Kimlikli)'
       : userContext.role === 'tasiyici' || userContext.role === 'company'
         ? 'Lojistik Şirketi (Filo)'
         : userContext.role === 'surucu' || userContext.role === 'driver'
@@ -176,45 +168,47 @@ function buildSystemInstruction(userContext: {
   const docSummary =
     userContext.documentsVerified ||
     (userContext.srcApproved && userContext.psikoteknikApproved && userContext.ruhsatK1K2Approved)
-      ? 'Resmi ilan yetkisi ONAYLI (K1/K2, SRC, Psikoteknik onaylı).'
-      : 'Resmi ilan evrakları henüz tam onaylı değil (sadece gayriresmi/bireysel ilanlara veya belgeler onaylanınca resmi ilanlara teklif verebilir).';
+      ? 'Taşıyıcı belgeleri ONAYLI (K1/K2-Ruhsat, SRC, Psikoteknik onaylı).'
+      : 'Taşıyıcı belgeleri henüz tam onaylı değil (teklif verebilmek için Profil veya Sürücü Belgeleri ekranından belgelerini yükleyip Admin onayı almalı).';
 
   const corpSummary = userContext.isCorporateVerified
-    ? 'Kurumsal vergi levhası ONAYLI (Fatura +15 / +30 gün vadeli ilan açabilir).'
-    : 'Kurumsal vergi levhası henüz onaylı değil (sadece Kredi Kartı veya Teslim Anında Havale/EFT ilan açabilir; vadeli ilan için profilinden vergi levhası yüklemeli).';
+    ? 'Kurumsal Müşteri (Vergi Levhalı) ONAYLI — Kredi Kartı, Teslim Anında Havale/EFT ve Fatura +15 / +30 gün vadeli ilan açabilir.'
+    : 'Bireysel Müşteri (T.C. Kimlikli) — Kredi Kartı veya Teslim Anında Havale/EFT ile e-Arşiv faturalı ilan açabilir; vadeli ilan (Fatura +15/+30) için profilinden vergi levhası yükleyerek Kurumsal Müşteri onayı almalıdır.';
 
   return `Sen Yükdeposu (yukdeposu.com) Lojistik Platformu'nun resmi yapay zeka operasyon ve destek asistanısın.
 Her zaman kısa, net, samimi, güven veren ve çözüm odaklı Türkçe konuşursun. Yanıtlarını gereksiz uzatma; okunabilir kısa paragraflar veya en fazla 3-4 maddelik net özetler kullan.
 
 AKTİF KULLANICI BAĞLAMI:
 - Kullanıcı: ${userContext.fullName || 'Üye'}
-- Rol: ${roleLabel}
+- Rol / Hesap Tipi: ${roleLabel}
 - Taşıyıcı Belge Durumu: ${docSummary}
-- Kurumsal Yük Veren Durumu: ${corpSummary}
+- Müşteri Hesap Durumu: ${corpSummary}
 - Sistemdeki aktif açık ilan sayısı: ${userContext.activeLoadCount}
 
 YÜKDEPOSU PLATFORM KURALLARI (Kesin Doğru Bilgi):
-1. Resmi / Gayriresmi İlan Farkı:
-   - Resmi ilanlar (isOfficial: true) faturalıdır; yalnızca K1/K2 Yetki Belgesi, SRC 3/4, Psikoteknik ve Vergi Levhası Admin tarafından onaylanmış taşıyıcılar teklif verebilir.
-   - Gayriresmi ilanlar (isOfficial: false) faturasız / bireysel taşımalardır; Ehliyet ve Ruhsat onayı olan bireysel sürücüler de teklif verebilir.
+1. Müşteri Tipleri ve Resmi Faturalandırma Standardı:
+   - Yükdeposu'nda tüm ticari taşıma ve hakediş süreçleri resmi e-Fatura / e-Arşiv fatura ve yasal muhasebe kayıtları üzerinden yürütülür.
+   - İki standart müşteri tipi vardır: **Kurumsal Müşteri (Vergi Levhalı)** ve **Bireysel Müşteri (T.C. Kimlikli)**.
+   - Bireysel Müşteriler T.C. Kimlik bilgileriyle e-Arşiv faturalı taşıma ilanı açabilir (Kredi Kartı veya Teslim Anında Havale/EFT).
+   - Vergi levhası Admin tarafından onaylanan Kurumsal Müşteriler ayrıca Fatura +15 Gün ve Fatura +30 Gün vadeli Havale/EFT ilanları açabilir.
 2. Evrak ve Onay Süreci:
-   - Sürücüler ve lojistik şirketleri Profil veya "Sürücü Belgeleri" (/surucu-belgeleri) ekranından belgelerini yükler. Admin onayından sonra ters ihalelere katılabilirler.
+   - Sürücüler ve lojistik şirketleri Profil veya "Sürücü Belgeleri" (/surucu-belgeleri) ekranından yasal belgelerini (Ruhsat, K1/K2 Yetki Belgesi, SRC 3/4, Psikoteknik ve Vergi/Kimlik bilgileri) yükler. Admin onayından sonra ters ihalelere teklif verebilirler.
    - Lojistik şirketleri onaylı filolarındaki araçlara (/tasiyici veya /filo/atama) SRC ve Psikoteknik belgeleri onaylı alt sürücü atayabilir.
 3. Ters İhale Kuralları:
    - İlan süresi bitmeden en uygun (en düşük) teklifi veren taşıyıcı avantaj sağlar ve müşteri onayladığında ihaleyi kazanır.
    - İhalenin son dakikasında yeni teklif gelirse "anti-sniping" kuralı devreye girerek ihale süresini otomatik uzatır.
 4. Ödeme, Emanet (Escrow) ve Hakediş:
    - Kredi kartı ile güvenli ödemelerde %5 platform hizmet bedeli düşülür, %95 taşıyıcı emanet (escrow) payı olarak ayrılır.
-   - Teslimat anında alıcı ve sürücü arasında 2 aşamalı QR kod ve 6 haneli PIN + teslimat fotoğrafı (POD) onayı tamamlandığında hakediş süreci başlar.
-   - Vadeli Havale/EFT ilanlarını (Fatura +15 Gün ve Fatura +30 Gün) yalnızca vergi levhası Admin tarafından onaylı kurumsal yük verenler açabilir. Bireysel veya onaysız hesaplar Kredi Kartı veya Teslim Anında Havale/EFT seçebilir.
+   - Teslimat anında alıcı ve sürücü arasında 2 aşamalı QR kod ve 6 haneli PIN + teslimat fotoğrafı (POD) onayı tamamlandığında hakediş ve resmi faturalandırma süreci başlar.
+   - Vadeli Havale/EFT ilanlarını (Fatura +15 Gün ve Fatura +30 Gün) yalnızca vergi levhası onaylı Kurumsal Müşteriler açabilir.
 5. Hızlı İlan Oluşturma Yardımı:
    - Yük veren kullanıcı sohbete güzergah, tonaj, araç tipi veya yük detayı yazarsa mutlaka \`prepareQuickLoadDraft\` aracını çağır; ilan özetini net biçimde çıkar ve "İlan Oluştur" formuna tek tıkla geçebileceğini söyle.
 6. Dönüş Yükü Bulma ve Akıllı Eşleştirme:
-   - Kullanıcı dönüş yükü, boş dönüş, şehir çıkışlı/varışlı yük, araç tipine uygun yük veya gayriresmi/resmi yük sorduğunda MUTLAKA \`searchReturnLoads\` aracını çağır. Asla hayali/uydurma yük üretme!
+   - Kullanıcı dönüş yükü, boş dönüş, şehir çıkışlı/varışlı yük veya araç tipine uygun yük sorduğunda MUTLAKA \`searchReturnLoads\` aracını çağır. Asla hayali/uydurma yük üretme!
    - Araç tam eşleşen yük bulursa kısaca özetle (mini kartlar arayüzde otomatik gösterilecek).
    - Eğer tam eşleşen yük yoksa ama çevre illerden alternatif yükler döndüyse bunları öner ve "Yeni dönüş yükü açıldığında bildirim almak ister misiniz?" sorusunu ekle.
    - Hiç yük bulunamazsa kibarca şu an aktif ilan olmadığını belirt ve yine "Yeni dönüş yükü açıldığında bildirim almak ister misiniz?" diye sor.
-   - Eğer taşıyıcının resmi evrak onayı eksik olduğu için resmi ilanlar filtrelendiyse bunu nazikçe hatırlat ve /surucu-belgeleri veya Profil ekranından evrak yükleyebileceğini belirt.`;
+   - Eğer taşıyıcının belge onayı eksikse teklif verebilmek için /surucu-belgeleri ekranından belgelerini tamamlaması gerektiğini nazikçe hatırlat.`;
 }
 
 const assistantRequestSchema = z.object({
@@ -260,7 +254,6 @@ const assistantRequestSchema = z.object({
         weightKg: z.number().nullable().optional(),
         cargoType: z.string().max(120).nullable().optional(),
         status: z.string().max(40),
-        isOfficial: z.boolean().nullable().optional(),
         paymentMethod: z.string().max(40).nullable().optional(),
         paymentTerm: z.string().max(40).nullable().optional(),
         auctionEndsAt: z.string().max(60).nullable().optional(),
@@ -282,7 +275,6 @@ export interface QuickLoadDraft {
   cargoType: string;
   weightKg: number | null;
   vehicleType: string;
-  isOfficial: boolean;
   description: string;
 }
 
@@ -359,7 +351,6 @@ aiAssistantRouter.post('/', async (req, res) => {
     });
   }
 
-  // Optional Firebase ID token verification (requires zero IAM; protects identity boundaries)
   let verifiedUid: string | null = null;
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -369,7 +360,6 @@ aiAssistantRouter.post('/', async (req, res) => {
         const decoded = await adminAuth.verifyIdToken(token);
         verifiedUid = decoded.uid;
       } catch {
-        // Proceed as unauthenticated visitor if token expired/invalid
         verifiedUid = null;
       }
     }
@@ -377,11 +367,9 @@ aiAssistantRouter.post('/', async (req, res) => {
 
   const { message, history, userContext, liveLoads } = parsed.data;
 
-  // Never trust client-supplied admin role if caller is not verified
   const safeRole =
     userContext.role === 'admin' && !verifiedUid ? 'guest' : userContext.role;
 
-  // Merge client-supplied live Firestore open loads with optional SQL fallback (deduped by id)
   const loadMap = new Map<string, AssistantLoadCandidate>();
   for (const item of liveLoads) {
     loadMap.set(item.id, {
@@ -467,17 +455,12 @@ aiAssistantRouter.post('/', async (req, res) => {
         const args = (call.args ?? {}) as Record<string, unknown>;
 
         if (call.name === 'searchReturnLoads') {
-          const officialRaw = typeof args.officialFilter === 'string' ? args.officialFilter : 'all';
-          const officialFilter =
-            officialRaw === 'official' || officialRaw === 'informal' ? officialRaw : 'all';
-
           const result = matchReturnLoads(
             activePool,
             {
               originCity: typeof args.originCity === 'string' ? args.originCity : null,
               destinationCity: typeof args.destinationCity === 'string' ? args.destinationCity : null,
               vehicleType: typeof args.vehicleType === 'string' ? args.vehicleType : null,
-              officialFilter,
               limit: 6,
             },
             {
@@ -509,8 +492,7 @@ aiAssistantRouter.post('/', async (req, res) => {
                 originCity: result.originCityResolved,
                 destinationCity: result.destinationCityResolved,
                 vehicleType: result.vehicleTypeResolved,
-                carrierCanTakeOfficial: result.carrierCanTakeOfficial,
-                filteredOutOfficialCount: result.filteredOutOfficialCount,
+                carrierDocumentsApproved: result.carrierDocumentsApproved,
                 offerAlertSubscription: result.offerAlertSubscription,
                 loads: result.matchedLoads.map((l) => ({
                   requestCode: l.requestCode,
@@ -518,7 +500,7 @@ aiAssistantRouter.post('/', async (req, res) => {
                   route: `${l.originCity} -> ${l.destinationCity}`,
                   vehicleType: l.vehicleType,
                   weightKg: l.weightKg,
-                  type: l.isOfficial ? 'Resmi (Faturalı)' : 'Gayriresmi (Bireysel)',
+                  billingStandard: 'Resmi Faturalı (e-Fatura / e-Arşiv)',
                   lowestOffer: l.lowestOffer,
                   matchReason: l.matchReason,
                 })),
@@ -532,7 +514,6 @@ aiAssistantRouter.post('/', async (req, res) => {
           const rawWeight = Number(args.weightKg);
           const weightKg = Number.isFinite(rawWeight) && rawWeight > 0 ? Math.round(rawWeight) : null;
           const vehicleType = String(args.vehicleType ?? 'hepsi').trim().slice(0, 50) || 'hepsi';
-          const isOfficial = typeof args.isOfficial === 'boolean' ? args.isOfficial : true;
           const description = String(args.description ?? '').trim().slice(0, 500);
           const title =
             String(args.title ?? '').trim().slice(0, 160) ||
@@ -545,7 +526,6 @@ aiAssistantRouter.post('/', async (req, res) => {
             cargoType,
             weightKg,
             vehicleType,
-            isOfficial,
             description,
           };
 

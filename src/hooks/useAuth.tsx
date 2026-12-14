@@ -10,6 +10,7 @@ import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   sendPasswordResetEmail,
+  signInAnonymously,
   signInWithEmailAndPassword,
   signInWithPhoneNumber,
   signInWithPopup,
@@ -28,6 +29,14 @@ import {
 } from '@/lib/firebase';
 import { setPendingSignupProfile } from '@/lib/firestore-api';
 import { buildDemoSignupPayload } from '@/lib/demo-signup';
+import {
+  clearStoredDemoSession,
+  createDemoSession,
+  createSyntheticDemoFirebaseUser,
+  getStoredDemoSession,
+  type DemoPersona,
+  type DemoSessionRecord,
+} from '@/lib/demo-session';
 
 export type AppRole = 'musteri' | 'customer' | 'tasiyici' | 'company' | 'surucu' | 'driver' | 'admin';
 export type SelectableRole = 'musteri' | 'tasiyici' | 'surucu';
@@ -71,6 +80,11 @@ interface AuthContextValue {
   fullName: string | null;
   loading: boolean;
   firebaseConfigured: boolean;
+  isDemo: boolean;
+  demoPersona: DemoPersona | null;
+  demoBalanceTry: number | null;
+  enterDemoMode: (persona: DemoPersona) => Promise<void>;
+  exitDemoMode: () => Promise<void>;
   signInWithGoogle: (lang?: 'tr' | 'en') => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   signUpWithEmail: (params: {
@@ -103,10 +117,30 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+function trySilentAnonymousAuth(): void {
+  void ensureFirebaseReady()
+    .then((ready) => {
+      if (!ready) return;
+      const auth = getFirebaseAuthOrNull();
+      if (auth && !auth.currentUser) {
+        void signInAnonymously(auth).catch(() => {
+          // Silent fallback: if Anonymous Auth is disabled in Firebase Console, Demo Mode still runs smoothly via sandbox
+        });
+      }
+    })
+    .catch(() => {});
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [dbUser, setDbUser] = useState<DbUserProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialDemo = getStoredDemoSession();
+  const [demoSession, setDemoSession] = useState<DemoSessionRecord | null>(initialDemo);
+  const [user, setUser] = useState<User | null>(() =>
+    initialDemo ? createSyntheticDemoFirebaseUser(initialDemo.profile) : null
+  );
+  const [dbUser, setDbUser] = useState<DbUserProfile | null>(() =>
+    initialDemo ? initialDemo.profile : null
+  );
+  const [loading, setLoading] = useState(!initialDemo);
   const [firebaseConfigured, setFirebaseConfigured] = useState(true);
 
   const fetchBackendProfile = useCallback(async () => {
@@ -134,14 +168,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const auth = getFirebaseAuth();
+      if (getStoredDemoSession() && !auth.currentUser) {
+        trySilentAnonymousAuth();
+      }
+
       unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
         if (!active) return;
-        setUser(firebaseUser);
-        if (firebaseUser) {
+
+        // If a real (non-anonymous) user signs in, clear Demo Mode and load real profile
+        if (firebaseUser && !firebaseUser.isAnonymous) {
+          clearStoredDemoSession();
+          setDemoSession(null);
+          setUser(firebaseUser);
           await fetchBackendProfile();
-        } else {
-          setDbUser(null);
+          if (active) setLoading(false);
+          return;
         }
+
+        // If Demo Mode is active, preserve synthetic session and NEVER write to Firestore users collection
+        const storedDemo = getStoredDemoSession();
+        if (storedDemo) {
+          setDemoSession(storedDemo);
+          setUser(createSyntheticDemoFirebaseUser(storedDemo.profile));
+          setDbUser(storedDemo.profile);
+          if (active) setLoading(false);
+          return;
+        }
+
+        // No demo session & no real user (ignore leftover anonymous token)
+        if (firebaseUser?.isAnonymous) {
+          void firebaseSignOut(auth).catch(() => {});
+        }
+        setUser(null);
+        setDbUser(null);
         if (active) setLoading(false);
       });
     })();
@@ -163,13 +222,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return getFirebaseAuth();
   };
 
+  const enterDemoMode = async (persona: DemoPersona) => {
+    const auth = getFirebaseAuthOrNull();
+    // If a real non-anonymous user was signed in, sign them out before entering demo sandbox
+    if (auth?.currentUser && !auth.currentUser.isAnonymous) {
+      await firebaseSignOut(auth).catch(() => {});
+    }
+    const record = createDemoSession(persona);
+    setDemoSession(record);
+    setUser(createSyntheticDemoFirebaseUser(record.profile));
+    setDbUser(record.profile);
+    setLoading(false);
+    // Silently authenticate anonymously in background for read-only Firestore open load access
+    trySilentAnonymousAuth();
+  };
+
+  const exitDemoMode = async () => {
+    clearStoredDemoSession();
+    setDemoSession(null);
+    setUser(null);
+    setDbUser(null);
+    const auth = getFirebaseAuthOrNull();
+    if (auth?.currentUser?.isAnonymous) {
+      await firebaseSignOut(auth).catch(() => {});
+    }
+  };
+
   const signInWithGoogle = async (lang: 'tr' | 'en' = 'tr') => {
+    clearStoredDemoSession();
+    setDemoSession(null);
     const auth = await requireAuthInstance();
     auth.languageCode = lang;
     await signInWithPopup(auth, googleAuthProvider);
   };
 
   const signInWithEmail = async (email: string, password: string) => {
+    clearStoredDemoSession();
+    setDemoSession(null);
     const auth = await requireAuthInstance();
     await signInWithEmailAndPassword(auth, email.trim(), password);
   };
@@ -181,6 +270,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     role: SelectableRole;
     lang?: 'tr' | 'en';
   }) => {
+    clearStoredDemoSession();
+    setDemoSession(null);
     const auth = await requireAuthInstance();
     if (params.lang) auth.languageCode = params.lang;
     const cleanName = params.fullName.trim();
@@ -227,6 +318,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     role?: SelectableRole;
     phoneE164?: string;
   }) => {
+    clearStoredDemoSession();
+    setDemoSession(null);
     const cleanName = params.fullName?.trim() || undefined;
     if (cleanName || params.role || params.phoneE164) {
       setPendingSignupProfile({
@@ -261,16 +354,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const signOut = async () => {
+    clearStoredDemoSession();
+    setDemoSession(null);
     const auth = getFirebaseAuthOrNull();
-    if (auth) {
-      await firebaseSignOut(auth);
+    if (auth?.currentUser) {
+      await firebaseSignOut(auth).catch(() => {});
     }
+    setUser(null);
     setDbUser(null);
   };
 
   const refreshProfile = async () => {
+    const storedDemo = getStoredDemoSession();
+    if (storedDemo) {
+      setDemoSession(storedDemo);
+      setDbUser(storedDemo.profile);
+      return;
+    }
     const auth = getFirebaseAuthOrNull();
-    if (auth?.currentUser) {
+    if (auth?.currentUser && !auth.currentUser.isAnonymous) {
       await fetchBackendProfile();
     }
   };
@@ -285,6 +387,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         fullName: dbUser?.fullName ?? user?.displayName ?? null,
         loading,
         firebaseConfigured,
+        isDemo: Boolean(demoSession?.isDemo),
+        demoPersona: demoSession?.persona ?? null,
+        demoBalanceTry: demoSession?.demoBalanceTry ?? null,
+        enterDemoMode,
+        exitDemoMode,
         signInWithGoogle,
         signInWithEmail,
         signUpWithEmail,

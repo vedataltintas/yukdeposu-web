@@ -13,6 +13,13 @@ import {
   type LoadPaymentMethod,
   type LoadPaymentTerm,
 } from '@/lib/payment-terms';
+import {
+  formatCurrency,
+  getCurrencyFullName,
+  normalizeCurrency,
+  type AppCurrency,
+} from '@/lib/currency';
+import { formatExchangeRateTr } from '@/lib/exchange-rates';
 
 export interface ContractVariableDefinition {
   key: string;
@@ -49,6 +56,8 @@ export const CONTRACT_VARIABLES: ContractVariableDefinition[] = [
   { key: 'YUK_CINSI', token: '{{YUK_CINSI}}', label: 'Yük Cinsi', group: 'ihale' },
   { key: 'YUK_AGIRLIK', token: '{{YUK_AGIRLIK}}', label: 'Yük Ağırlığı', group: 'ihale' },
   { key: 'TEKLIF_TUTARI', token: '{{TEKLIF_TUTARI}}', label: 'Kabul Edilen Teklif Tutarı', group: 'ihale' },
+  { key: 'PARA_BIRIMI', token: '{{PARA_BIRIMI}}', label: 'Para Birimi', group: 'ihale' },
+  { key: 'DOVIZ_KURU_BILGISI', token: '{{DOVIZ_KURU_BILGISI}}', label: 'Çapraz Kur Bilgisi', group: 'ihale' },
   { key: 'HEDEF_TARIH', token: '{{HEDEF_TARIH}}', label: 'Hedef Teslim Tarihi', group: 'ihale' },
   { key: 'ODEME_SEKLI_OZET', token: '{{ODEME_SEKLI_OZET}}', label: 'Ödeme Şekli Özeti', group: 'ihale' },
   { key: 'ODEME_VADE_BILGISI', token: '{{ODEME_VADE_BILGISI}}', label: 'Ödeme Vade Bilgisi', group: 'ihale' },
@@ -78,6 +87,11 @@ export interface ContractPartyDetails {
   cargoType: string;
   weightKg: string;
   agreedPrice: string;
+  currency?: AppCurrency;
+  targetCurrency?: AppCurrency;
+  exchangeRate?: number | null;
+  convertedPrice?: number | null;
+  exchangeRateDate?: string | null;
   targetDate: string;
   paymentMethod?: LoadPaymentMethod;
   paymentTerm?: LoadPaymentTerm;
@@ -146,6 +160,8 @@ export const DEFAULT_SERVICE_CONTRACT_HTML = `<h1>LOJİSTİK VE TAŞIMA HİZMET 
   <li><strong>Yük Cinsi / İçeriği:</strong> {{YUK_CINSI}}</li>
   <li><strong>Toplam Ağırlık:</strong> {{YUK_AGIRLIK}}</li>
   <li><strong>Kabul Edilen Teklif Tutarı (Navlun):</strong> {{TEKLIF_TUTARI}}</li>
+  <li><strong>Sözleşme Para Birimi:</strong> {{PARA_BIRIMI}}</li>
+  <li><strong>Çapraz Döviz Kuru Bilgisi:</strong> {{DOVIZ_KURU_BILGISI}}</li>
   <li><strong>Ödeme Şekli ve Vade Tercihi:</strong> {{ODEME_SEKLI_OZET}} · Vade: {{ODEME_VADE_BILGISI}}</li>
   <li><strong>Hedef Teslim / Sefer Tarihi:</strong> {{HEDEF_TARIH}}</li>
 </ul>
@@ -187,7 +203,7 @@ export const DEFAULT_SERVICE_CONTRACT_HTML = `<h1>LOJİSTİK VE TAŞIMA HİZMET 
 
 <h2>6. ÜCRET, FATURALANDIRMA VE ÖDEME ŞARTLARI</h2>
 <ol>
-  <li><strong>Navlun Ücreti:</strong> Taşıma ücretleri (navlun), her bir sefer veya proje bazında Taraflarca mutabık kalınan fiyat listesi veya sefer emri (iş emri) üzerinden belirlenir. İşbu ihale kapsamında kabul edilen taşıma bedeli <strong>{{TEKLIF_TUTARI}}</strong> olarak mutabık kalınmıştır. Fiyatlara KDV hariçtir.</li>
+  <li><strong>Navlun Ücreti ve Resmi Faturalandırma:</strong> Taşıma ücretleri (navlun), her bir sefer veya proje bazında Taraflarca mutabık kalınan fiyat listesi veya sefer emri (iş emri) üzerinden belirlenir. İşbu ihale kapsamında kabul edilen taşıma bedeli <strong>{{TEKLIF_TUTARI}}</strong> olarak mutabık kalınmıştır. Fiyatlara KDV hariçtir. Tüm ticari taşıma ve hakediş süreçleri yürürlükteki vergi mevzuatına uygun resmi e-Fatura / e-Arşiv fatura ve yasal kayıtlar üzerinden yürütülür.</li>
   <li><strong>Ek Masraflar:</strong> Aksi yazılı olarak kararlaştırılmadıkça yakıt, otoyol/köprü geçiş ücretleri, sürücü harcırahları, trafik cezaları ve bakım giderleri navlun ücretine dahildir.</li>
   <li><strong>Bekleme (Demuraj) Ücreti:</strong> Yükleme veya boşaltma noktasında TAŞIYICI'dan kaynaklanmayan nedenlerle 24 saati aşan beklemelerde, LOJİSTİK FİRMASI'nın önceden yazılı onayı alınmak kaydıyla günlük belirlenen tutar + KDV bekleme ücreti ödenir.</li>
   <li><strong>Ödeme Şekli ve Vade Hükümleri:</strong> {{ODEME_SEKLI_VE_VADE_HUKUMLERI}}</li>
@@ -404,6 +420,20 @@ export function renderContractFromTemplate(
     carrierIban: details.carrierIban,
   });
 
+  const resolvedCurrency = normalizeCurrency(details.currency, 'TRY');
+  const resolvedTargetCurrency = normalizeCurrency(details.targetCurrency ?? resolvedCurrency, resolvedCurrency);
+  const isCrossCurrency =
+    resolvedCurrency !== resolvedTargetCurrency &&
+    typeof details.exchangeRate === 'number' &&
+    details.exchangeRate > 1 &&
+    typeof details.convertedPrice === 'number' &&
+    details.convertedPrice > 0;
+  const fxSummary = isCrossCurrency
+    ? `TCMB / Platform Günlük Kuru (1 € = ${formatExchangeRateTr(details.exchangeRate!)} ₺${
+        details.exchangeRateDate ? ` · Bülten: ${details.exchangeRateDate}` : ''
+      }) üzerinden ilan para birimi karşılığı: ${formatCurrency(details.convertedPrice!, resolvedTargetCurrency)}`
+    : `Doğrudan ${getCurrencyFullName(resolvedCurrency)} üzerinden mutabık kalınmıştır (çapraz kur çevrimi gerekmemektedir).`;
+
   const replacements: Record<string, string> = {
     '{{SOZLESME_TARIHI}}': details.contractDate || formatTurkishDate(),
     '{{MUSTERI_UNVAN}}': details.customerTitle || 'Belirtilmedi',
@@ -427,6 +457,8 @@ export function renderContractFromTemplate(
     '{{YUK_CINSI}}': details.cargoType || 'Genel Ticari Yük',
     '{{YUK_AGIRLIK}}': details.weightKg || '-',
     '{{TEKLIF_TUTARI}}': details.agreedPrice || '-',
+    '{{PARA_BIRIMI}}': getCurrencyFullName(resolvedCurrency),
+    '{{DOVIZ_KURU_BILGISI}}': fxSummary,
     '{{HEDEF_TARIH}}': details.targetDate || details.contractDate || formatTurkishDate(),
     '{{ODEME_SEKLI_OZET}}': paymentSummary,
     '{{ODEME_VADE_BILGISI}}': paymentTermLabel,

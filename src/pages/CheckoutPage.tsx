@@ -21,12 +21,13 @@ import { TenderHybridPaymentCard } from '@/components/TenderHybridPaymentCard';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
 import { apiFetch } from '@/lib/api';
+import { formatCurrency, normalizeCurrency, type AppCurrency } from '@/lib/currency';
+import { formatExchangeRateTr } from '@/lib/exchange-rates';
 import {
   calculateMarketplaceSplit,
   canCarrierAcceptCardPayments,
   findCarrierSubMerchantProfile,
   formatIbanDisplay,
-  formatTry,
   loadBddkFinanceState,
 } from '@/lib/bddk-finance-store';
 import {
@@ -52,6 +53,7 @@ interface CheckoutLoadApiResponse {
   assignedCarrierName?: string | null;
   assignedCarrierCompanyName?: string | null;
   finalPrice?: number | null;
+  currency?: AppCurrency | string | null;
   paymentStatus?: string | null;
   paymentMethod?: string | null;
   paymentTerm?: string | null;
@@ -65,10 +67,18 @@ interface CheckoutLoadApiResponse {
     carrierName?: string;
     carrierCompanyName?: string | null;
     price: number;
+    currency?: AppCurrency | string | null;
+    targetCurrency?: AppCurrency | string | null;
+    exchangeRate?: number | null;
+    convertedAmount?: number | null;
     status: string;
   }>;
   contract?: {
     price?: number;
+    currency?: AppCurrency | string | null;
+    targetCurrency?: AppCurrency | string | null;
+    exchangeRate?: number | null;
+    convertedAmount?: number | null;
     partyDetails?: {
       customerTitle?: string;
       customerTaxId?: string;
@@ -81,7 +91,7 @@ export function CheckoutPage() {
   const { ilanId } = useParams<{ ilanId: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { user, dbUser } = useAuth();
+  const { user, dbUser, isDemo } = useAuth();
   const { t } = useLanguage();
 
   const [confirmedState, setConfirmedState] = useState<{
@@ -103,7 +113,7 @@ export function CheckoutPage() {
       state.bids.find((b) => b.load_id === load.id && b.status === 'accepted') ||
       state.bids
         .filter((b) => b.load_id === load.id)
-        .sort((a, b) => a.amount - b.amount)[0] ||
+        .sort((a, b) => (a.convertedAmount ?? a.amount) - (b.convertedAmount ?? b.amount))[0] ||
       null;
     const carrier = winningBid
       ? state.users.find((u) => u.id === winningBid.bidder_id) || null
@@ -131,6 +141,18 @@ export function CheckoutPage() {
         Number(acceptedOffer?.price || 0) ||
         Number(firestoreLoad.contract?.price || 0) ||
         0;
+      const resolvedCurrency = normalizeCurrency(
+        acceptedOffer?.currency ?? firestoreLoad.contract?.currency ?? firestoreLoad.currency
+      );
+      const targetCurrency = acceptedOffer?.targetCurrency
+        ? normalizeCurrency(acceptedOffer.targetCurrency)
+        : firestoreLoad.contract?.targetCurrency
+          ? normalizeCurrency(firestoreLoad.contract.targetCurrency)
+          : null;
+      const exchangeRate =
+        acceptedOffer?.exchangeRate ?? firestoreLoad.contract?.exchangeRate ?? null;
+      const convertedAmount =
+        acceptedOffer?.convertedAmount ?? firestoreLoad.contract?.convertedAmount ?? null;
       return {
         source: 'firestore' as const,
         id: firestoreLoad.id,
@@ -149,6 +171,10 @@ export function CheckoutPage() {
         pickupPin: firestoreLoad.pickupPin || null,
         deliveryPin: firestoreLoad.deliveryPin || null,
         finalPrice: grossAmount,
+        currency: resolvedCurrency,
+        targetCurrency,
+        exchangeRate,
+        convertedAmount,
         customerName:
           firestoreLoad.contract?.partyDetails?.customerTitle ||
           firestoreLoad.customerName ||
@@ -170,6 +196,10 @@ export function CheckoutPage() {
 
     if (demoAuctionMatch) {
       const { load, winningBid, carrier, customer } = demoAuctionMatch;
+      const resolvedCurrency = normalizeCurrency(winningBid?.currency ?? load.currency);
+      const targetCurrency = winningBid?.targetCurrency
+        ? normalizeCurrency(winningBid.targetCurrency)
+        : null;
       return {
         source: 'demo' as const,
         id: load.id,
@@ -188,6 +218,10 @@ export function CheckoutPage() {
         pickupPin: load.pickup_pin || null,
         deliveryPin: load.delivery_pin || null,
         finalPrice: winningBid?.amount || 0,
+        currency: resolvedCurrency,
+        targetCurrency,
+        exchangeRate: winningBid?.exchangeRate ?? null,
+        convertedAmount: winningBid?.convertedAmount ?? null,
         customerName: customer?.name || 'Yük Sahibi',
         customerTaxNo: customer?.taxId,
         carrierUid: carrier?.id || null,
@@ -206,6 +240,8 @@ export function CheckoutPage() {
 
   const cardEligibility = canCarrierAcceptCardPayments(bddkProfile);
   const split = calculateMarketplaceSplit(normalized?.finalPrice || 0);
+  const checkoutCurrency: AppCurrency = normalized?.currency ?? 'TRY';
+  const formatCheckoutMoney = (amount: number) => formatCurrency(amount, checkoutCurrency);
 
   const isEscrowCompleted = Boolean(
     confirmedState || normalized?.paymentStatus === 'escrow_held'
@@ -377,6 +413,26 @@ export function CheckoutPage() {
 
   return (
     <div className="container mx-auto max-w-5xl px-4 py-8 space-y-6">
+      {isDemo && (
+        <div
+          role="note"
+          className="flex flex-wrap items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 text-xs text-amber-950"
+        >
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <div className="space-y-0.5">
+            <div className="font-bold">
+              {t('Demo Önizleme / Ödeme Simülasyonu', 'Demo Preview / Payment Simulation')}
+            </div>
+            <p className="leading-relaxed">
+              {t(
+                'Kayıtsız Demo Modunda gerçek kredi kartı tahsilatı yapılmaz ve canlı finans kayıtlarına veri yazılmaz. Ödeme adımları yalnızca önizleme ve PIN akışını test etmek amacıyla simüle edilir.',
+                'In Guest Demo Mode, no real credit card is charged and no live financial records are written. Checkout runs purely in simulation mode to preview the Escrow and PIN flow.'
+              )}
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <Link
@@ -608,8 +664,17 @@ export function CheckoutPage() {
                 {t('Onaylanan Brüt Tutar (finalPrice)', 'Approved Gross Total')}
               </span>
               <p className="mt-0.5 text-2xl font-extrabold tabular-nums text-slate-900">
-                {formatTry(split.grossAmountTry)}
+                {formatCheckoutMoney(split.grossAmountTry)}
               </p>
+              {normalized.exchangeRate &&
+                normalized.convertedAmount &&
+                normalized.targetCurrency &&
+                normalized.targetCurrency !== checkoutCurrency && (
+                  <p className="mt-1 text-[11px] text-slate-600 tabular-nums">
+                    ≈ {formatCurrency(normalized.convertedAmount, normalized.targetCurrency)} · 1 € ={' '}
+                    {formatExchangeRateTr(normalized.exchangeRate)} ₺
+                  </p>
+                )}
             </div>
 
             <div className="space-y-2 text-xs">
@@ -618,7 +683,7 @@ export function CheckoutPage() {
                   {t('Platform Hizmet Bedeli (%5)', 'Platform Service Fee (5%)')}
                 </span>
                 <span className="font-bold tabular-nums text-blue-800">
-                  {formatTry(split.platformCommissionTry)}
+                  {formatCheckoutMoney(split.platformCommissionTry)}
                 </span>
               </div>
 
@@ -627,7 +692,7 @@ export function CheckoutPage() {
                   {t('Taşıyıcı Emanet Payı (%95)', 'Carrier Escrow Share (95%)')}
                 </span>
                 <span className="font-bold tabular-nums text-emerald-800">
-                  {formatTry(split.carrierPayoutTry)}
+                  {formatCheckoutMoney(split.carrierPayoutTry)}
                 </span>
               </div>
             </div>
@@ -666,6 +731,7 @@ export function CheckoutPage() {
             requestCode={normalized.requestCode}
             routeLabel={`${normalized.pickupAddress} → ${normalized.deliveryAddress}`}
             tenderAmountTry={normalized.finalPrice}
+            currency={checkoutCurrency}
             customerName={normalized.customerName}
             customerTaxNo={normalized.customerTaxNo}
             carrierUid={normalized.carrierUid}

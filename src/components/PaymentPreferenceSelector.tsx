@@ -94,12 +94,12 @@ export function PaymentPreferenceSelector({
         {isCorporateVerified ? (
           <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-            Vergi Levhası Onaylı Kurumsal Hesap
+            Kurumsal Müşteri (Vergi Levhalı)
           </span>
         ) : (
           <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">
             <Building2 className="h-3.5 w-3.5 text-slate-500" />
-            Kurumsal Vergi Onayı Bekliyor
+            Bireysel Müşteri (T.C. Kimlikli)
           </span>
         )}
       </div>

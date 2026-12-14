@@ -68,6 +68,18 @@ import {
   type LoadPaymentTerm,
 } from '@/lib/payment-terms';
 import { useLanguage } from '@/hooks/useLanguage';
+import { useCurrency } from '@/hooks/useCurrency';
+import { useExchangeRate } from '@/hooks/useExchangeRate';
+import {
+  formatCurrency,
+  getCurrencySymbol,
+  normalizeCurrency,
+  type AppCurrency,
+} from '@/lib/currency';
+import {
+  convertCurrencyAmount,
+  formatBidAmountWithConversion,
+} from '@/lib/exchange-rates';
 
 function roleDisplayLabel(u: AuctionUser, lang: 'tr' | 'en'): string {
   if (u.role === 'customer') return lang === 'en' ? 'Customer (Shipper)' : 'Müşteri (Yük Sahibi)';
@@ -78,6 +90,8 @@ function roleDisplayLabel(u: AuctionUser, lang: 'tr' | 'en'): string {
 
 export function ReverseAuctionPage() {
   const { lang, t } = useLanguage();
+  const { currency: activeCurrency } = useCurrency();
+  const { eurToTry, formattedRate } = useExchangeRate();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
@@ -117,6 +131,7 @@ export function ReverseAuctionPage() {
 
   // Bid form (new or renew)
   const [bidAmount, setBidAmount] = useState('');
+  const [bidCurrency, setBidCurrency] = useState<AppCurrency>(activeCurrency);
   const [bidEstDelivery, setBidEstDelivery] = useState('16 Saat');
   const [bidNote, setBidNote] = useState('');
   const [renewPriceMap, setRenewPriceMap] = useState<Record<string, string>>({});
@@ -157,6 +172,12 @@ export function ReverseAuctionPage() {
     const found = visibleLoads.find((l) => l.id === selectedLoadId);
     return found ?? visibleLoads[0] ?? null;
   }, [visibleLoads, selectedLoadId]);
+
+  useEffect(() => {
+    if (selectedLoad) {
+      setBidCurrency(normalizeCurrency(selectedLoad.currency, 'TRY'));
+    }
+  }, [selectedLoad?.id, selectedLoad?.currency]);
 
   const companyVehicles = useMemo(
     () => state.vehicles.filter((v) => v.company_id === activeUser.id),
@@ -244,6 +265,7 @@ export function ReverseAuctionPage() {
         weight: Number(weight),
         vehicle_type: vehicleType,
         target_date: targetDate,
+        currency: activeCurrency,
         payment_method: paymentMethod,
         payment_term: paymentTerm,
       });
@@ -273,7 +295,12 @@ export function ReverseAuctionPage() {
     e.preventDefault();
     const numericAmount = Number(bidAmount);
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
-      toast.error(t('Geçerli bir teklif fiyatı (TL) girin.', 'Enter a valid bid amount (TL).'));
+      toast.error(
+        t(
+          `Geçerli bir teklif fiyatı (${bidCurrency}) girin.`,
+          `Enter a valid bid amount (${bidCurrency}).`
+        )
+      );
       return;
     }
     try {
@@ -281,6 +308,8 @@ export function ReverseAuctionPage() {
         load_id: loadId,
         bidder_id: activeUser.id,
         amount: numericAmount,
+        currency: bidCurrency,
+        eurToTry,
         estimated_delivery: bidEstDelivery,
         note: bidNote,
       });
@@ -301,7 +330,7 @@ export function ReverseAuctionPage() {
     }
   };
 
-  const handleRenewBid = (loadId: string, currentPrice: number) => {
+  const handleRenewBid = (loadId: string, currentPrice: number, currentCurrency: AppCurrency = 'TRY') => {
     const raw = renewPriceMap[loadId];
     const nextAmount = Number(raw);
     if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
@@ -322,8 +351,10 @@ export function ReverseAuctionPage() {
         load_id: loadId,
         bidder_id: activeUser.id,
         amount: nextAmount,
+        currency: currentCurrency,
+        eurToTry,
         estimated_delivery: bidEstDelivery,
-        note: `Teklif yenilendi (${nextAmount.toLocaleString(numLocale)} TL)`,
+        note: `Teklif yenilendi (${formatCurrency(nextAmount, currentCurrency)})`,
       });
       setState(next);
       setRenewPriceMap((prev) => ({ ...prev, [loadId]: '' }));
@@ -670,7 +701,7 @@ export function ReverseAuctionPage() {
                           )}
                         </span>
                         <span className="text-muted-foreground tabular-nums">
-                          · {c.price.toLocaleString('tr-TR')} TL
+                          · {formatCurrency(c.price, normalizeCurrency(c.currency, 'TRY'))}
                         </span>
                       </div>
                       <div className="font-medium text-foreground truncate">{c.loadTitle}</div>
@@ -913,7 +944,16 @@ export function ReverseAuctionPage() {
                       </span>
                       <span className="font-semibold text-foreground tabular-nums">
                         {ranked.length} {t('teklif', 'bids')}
-                        {best ? ` · ${t('En iyi', 'Best')}: ${best.amount.toLocaleString(numLocale)} TL` : ''}
+                        {best
+                          ? ` · ${t('En iyi', 'Best')}: ${
+                              formatBidAmountWithConversion(
+                                best.amount,
+                                best.currency,
+                                best.convertedAmount,
+                                best.targetCurrency ?? load.currency
+                              ).combined
+                            }`
+                          : ''}
                       </span>
                     </div>
                   </button>
@@ -1038,9 +1078,24 @@ export function ReverseAuctionPage() {
                                   </div>
 
                                   <div className="flex flex-wrap items-baseline gap-2">
-                                    <span className="text-xl font-bold text-foreground tabular-nums">
-                                      {bid.amount.toLocaleString(numLocale)} TL
-                                    </span>
+                                    {(() => {
+                                      const bidFmt = formatBidAmountWithConversion(
+                                        bid.amount,
+                                        bid.currency,
+                                        bid.convertedAmount,
+                                        bid.targetCurrency ?? selectedLoad.currency
+                                      );
+                                      return (
+                                        <span className="text-xl font-bold text-foreground tabular-nums">
+                                          {bidFmt.primary}
+                                          {bidFmt.secondary && (
+                                            <span className="ml-1.5 text-xs font-medium text-muted-foreground">
+                                              (≈ {bidFmt.secondary})
+                                            </span>
+                                          )}
+                                        </span>
+                                      );
+                                    })()}
                                     <span className="text-sm font-medium text-foreground">
                                       · {bidder?.name ?? bid.bidder_id}
                                     </span>
@@ -1266,7 +1321,14 @@ export function ReverseAuctionPage() {
                               </div>
                               <span className="text-base font-bold text-foreground tabular-nums">
                                 {t('Mevcut Teklifiniz', 'Your Bid')}:{' '}
-                                {standing.myBid.amount.toLocaleString(numLocale)} TL
+                                {
+                                  formatBidAmountWithConversion(
+                                    standing.myBid.amount,
+                                    standing.myBid.currency,
+                                    standing.myBid.convertedAmount,
+                                    standing.myBid.targetCurrency ?? selectedLoad.currency
+                                  ).combined
+                                }
                               </span>
                             </div>
 
@@ -1274,7 +1336,7 @@ export function ReverseAuctionPage() {
                               {getLiveRankMessage(
                                 standing.rank,
                                 standing.totalBids,
-                                standing.myBid.amount,
+                                standing.myBid.convertedAmount ?? standing.myBid.amount,
                                 standing.leaderAmount,
                                 lang
                               )}
@@ -1286,92 +1348,150 @@ export function ReverseAuctionPage() {
                               )}
                             </p>
 
-                            {selectedLoad.status === 'open' && standing.myBid.status === 'pending' && (
-                              <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
-                                <Input
-                                  type="number"
-                                  min="1"
-                                  max={standing.myBid.amount - 1}
-                                  value={renewPriceMap[selectedLoad.id] ?? ''}
-                                  onChange={(e) =>
-                                    setRenewPriceMap((prev) => ({
-                                      ...prev,
-                                      [selectedLoad.id]: e.target.value,
-                                    }))
-                                  }
-                                  placeholder={t(
-                                    `Daha düşük tutar (< ${standing.myBid.amount.toLocaleString(numLocale)} TL)`,
-                                    `Lower price (< ${standing.myBid.amount.toLocaleString(numLocale)} TL)`
-                                  )}
-                                  className="max-w-xs bg-background"
-                                />
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="hero"
-                                  className="whitespace-nowrap"
-                                  onClick={() => handleRenewBid(selectedLoad.id, standing.myBid!.amount)}
-                                >
-                                  <TrendingDown className="h-4 w-4" />
-                                  {t('Teklif Yenile', 'Renew Bid')}
-                                </Button>
-                              </div>
-                            )}
+                            {selectedLoad.status === 'open' && standing.myBid.status === 'pending' && (() => {
+                              const myBidCur = normalizeCurrency(
+                                standing.myBid.currency,
+                                normalizeCurrency(selectedLoad.currency, 'TRY')
+                              );
+                              return (
+                                <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
+                                  <Input
+                                    type="number"
+                                    min="1"
+                                    step="any"
+                                    max={standing.myBid.amount - 1}
+                                    value={renewPriceMap[selectedLoad.id] ?? ''}
+                                    onChange={(e) =>
+                                      setRenewPriceMap((prev) => ({
+                                        ...prev,
+                                        [selectedLoad.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder={t(
+                                      `Daha düşük tutar (< ${formatCurrency(standing.myBid.amount, myBidCur)})`,
+                                      `Lower price (< ${formatCurrency(standing.myBid.amount, myBidCur)})`
+                                    )}
+                                    className="max-w-xs bg-background"
+                                  />
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="hero"
+                                    className="whitespace-nowrap"
+                                    onClick={() =>
+                                      handleRenewBid(selectedLoad.id, standing.myBid!.amount, myBidCur)
+                                    }
+                                  >
+                                    <TrendingDown className="h-4 w-4" />
+                                    {t('Teklif Yenile', 'Renew Bid')}
+                                  </Button>
+                                </div>
+                              );
+                            })()}
                           </div>
                         )}
 
                         {/* Submit New Bid Form */}
-                        {selectedLoad.status === 'open' && !standing.myBid && (
-                          <form
-                            onSubmit={(e) => handlePlaceBid(e, selectedLoad.id)}
-                            className="rounded-xl border border-border bg-muted/20 p-4 space-y-3"
-                          >
-                            <div className="text-sm font-semibold text-foreground">
-                              {isCompany
-                                ? t('Şirket Adına Teklif Ver', 'Submit Bid as Logistics Company')
-                                : t('Bireysel Aracınızla Teklif Verin', 'Submit Direct Driver Bid')}
-                            </div>
-                            <div className="grid gap-3 sm:grid-cols-2">
-                              <div className="space-y-1">
-                                <Label htmlFor="ra-bid-amount">{t('Fiyat Teklifi (TL) *', 'Bid Price (TL) *')}</Label>
-                                <Input
-                                  id="ra-bid-amount"
-                                  type="number"
-                                  min="1"
-                                  required
-                                  value={bidAmount}
-                                  onChange={(e) => setBidAmount(e.target.value)}
-                                  placeholder="23500"
-                                />
+                        {selectedLoad.status === 'open' && !standing.myBid && (() => {
+                          const selectedLoadCur = normalizeCurrency(selectedLoad.currency, 'TRY');
+                          const numBid = Number(bidAmount);
+                          const crossPreview =
+                            bidCurrency !== selectedLoadCur &&
+                            Number.isFinite(numBid) &&
+                            numBid > 0
+                              ? convertCurrencyAmount(numBid, bidCurrency, selectedLoadCur, eurToTry)
+                              : null;
+
+                          return (
+                            <form
+                              onSubmit={(e) => handlePlaceBid(e, selectedLoad.id)}
+                              className="rounded-xl border border-border bg-muted/20 p-4 space-y-3"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="text-sm font-semibold text-foreground">
+                                  {isCompany
+                                    ? t('Şirket Adına Teklif Ver', 'Submit Bid as Logistics Company')
+                                    : t('Bireysel Aracınızla Teklif Verin', 'Submit Direct Driver Bid')}
+                                </div>
+                                <div className="flex items-center gap-1 rounded-lg border border-border bg-background p-0.5 text-xs">
+                                  {(['TRY', 'EUR'] as const).map((cur) => (
+                                    <button
+                                      key={cur}
+                                      type="button"
+                                      onClick={() => setBidCurrency(cur)}
+                                      className={`rounded-md px-2.5 py-1 font-semibold transition-colors cursor-pointer ${
+                                        bidCurrency === cur
+                                          ? 'bg-primary text-primary-foreground shadow-xs'
+                                          : 'text-muted-foreground hover:text-foreground'
+                                      }`}
+                                    >
+                                      {cur === 'TRY' ? 'TRY (₺)' : 'EUR (€)'}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <div className="grid gap-3 sm:grid-cols-2">
+                                <div className="space-y-1">
+                                  <Label htmlFor="ra-bid-amount">
+                                    {t(
+                                      `Fiyat Teklifi (${bidCurrency} ${getCurrencySymbol(bidCurrency)}) *`,
+                                      `Bid Price (${bidCurrency} ${getCurrencySymbol(bidCurrency)}) *`
+                                    )}
+                                  </Label>
+                                  <Input
+                                    id="ra-bid-amount"
+                                    type="number"
+                                    min="1"
+                                    step="any"
+                                    required
+                                    value={bidAmount}
+                                    onChange={(e) => setBidAmount(e.target.value)}
+                                    placeholder={bidCurrency === 'EUR' ? '650' : '23500'}
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <Label htmlFor="ra-bid-eta">{t('Tahmini Teslim Süresi *', 'Estimated Delivery *')}</Label>
+                                  <Input
+                                    id="ra-bid-eta"
+                                    required
+                                    value={bidEstDelivery}
+                                    onChange={(e) => setBidEstDelivery(e.target.value)}
+                                    placeholder="14 Saat"
+                                  />
+                                </div>
                               </div>
                               <div className="space-y-1">
-                                <Label htmlFor="ra-bid-eta">{t('Tahmini Teslim Süresi *', 'Estimated Delivery *')}</Label>
+                                <Label htmlFor="ra-bid-note">{t('Teklif Notu', 'Bid Note')}</Label>
                                 <Input
-                                  id="ra-bid-eta"
-                                  required
-                                  value={bidEstDelivery}
-                                  onChange={(e) => setBidEstDelivery(e.target.value)}
-                                  placeholder="14 Saat"
+                                  id="ra-bid-note"
+                                  value={bidNote}
+                                  onChange={(e) => setBidNote(e.target.value)}
+                                  placeholder={t(
+                                    'Ör. Yarın sabah yükleyip aynı gün teslim edebiliriz.',
+                                    'e.g. Ready for pickup tomorrow morning.'
+                                  )}
                                 />
                               </div>
-                            </div>
-                            <div className="space-y-1">
-                              <Label htmlFor="ra-bid-note">{t('Teklif Notu', 'Bid Note')}</Label>
-                              <Input
-                                id="ra-bid-note"
-                                value={bidNote}
-                                onChange={(e) => setBidNote(e.target.value)}
-                                placeholder={t(
-                                  'Ör. Yarın sabah yükleyip aynı gün teslim edebiliriz.',
-                                  'e.g. Ready for pickup tomorrow morning.'
-                                )}
-                              />
-                            </div>
-                            <Button type="submit" size="sm" variant="hero">
-                              {t('Teklif Gönder', 'Submit Bid')}
-                            </Button>
-                          </form>
-                        )}
+                              {crossPreview && (
+                                <div className="rounded-lg border border-sky-300/80 bg-sky-50 px-3 py-2 text-xs font-medium text-sky-950 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-100">
+                                  {t(
+                                    `TCMB Güncel Kuru (1 € = ${formattedRate} ₺) üzerinden ilan para birimi karşılığı: ${formatCurrency(
+                                      crossPreview.convertedAmount,
+                                      selectedLoadCur
+                                    )}`,
+                                    `Equivalent in load currency via TCMB Rate (1 € = ${formattedRate} ₺): ${formatCurrency(
+                                      crossPreview.convertedAmount,
+                                      selectedLoadCur
+                                    )}`
+                                  )}
+                                </div>
+                              )}
+                              <Button type="submit" size="sm" variant="hero">
+                                {t('Teklif Gönder', 'Submit Bid')}
+                              </Button>
+                            </form>
+                          );
+                        })()}
                       </CardContent>
                     </Card>
                   );
@@ -1430,15 +1550,30 @@ export function ReverseAuctionPage() {
                           </div>
 
                           <div className="text-right">
-                            <div className="text-xl font-bold text-foreground tabular-nums">
-                              {bid.amount.toLocaleString(numLocale)} TL
-                            </div>
+                            {(() => {
+                              const bidFmt = formatBidAmountWithConversion(
+                                bid.amount,
+                                bid.currency,
+                                bid.convertedAmount,
+                                bid.targetCurrency ?? load.currency
+                              );
+                              return (
+                                <div className="text-xl font-bold text-foreground tabular-nums">
+                                  {bidFmt.primary}
+                                  {bidFmt.secondary && (
+                                    <div className="text-xs font-medium text-muted-foreground">
+                                      ≈ {bidFmt.secondary}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
                             {currentRank !== null && bid.status === 'pending' && (
                               <div className="text-xs text-muted-foreground mt-0.5">
                                 {getLiveRankMessage(
                                   currentRank,
                                   standing.totalBids,
-                                  bid.amount,
+                                  bid.convertedAmount ?? bid.amount,
                                   standing.leaderAmount,
                                   lang
                                 )}
@@ -1447,47 +1582,57 @@ export function ReverseAuctionPage() {
                           </div>
                         </div>
 
-                        {load.status === 'open' && bid.status === 'pending' && (
-                          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
-                            <span className="text-xs text-muted-foreground">
-                              {currentRank === 1
-                                ? t(
-                                    'Şu an en avantajlı fiyata sahipsiniz.',
-                                    'You currently hold the lowest price.'
-                                  )
-                                : t(
-                                    'Fiyatınızı düşürerek 1. sıraya yükselebilirsiniz:',
-                                    'Lower your price to climb to #1:'
+                        {load.status === 'open' && bid.status === 'pending' && (() => {
+                          const bidCur = normalizeCurrency(
+                            bid.currency,
+                            normalizeCurrency(load.currency, 'TRY')
+                          );
+                          return (
+                            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
+                              <span className="text-xs text-muted-foreground">
+                                {currentRank === 1
+                                  ? t(
+                                      'Şu an en avantajlı fiyata sahipsiniz.',
+                                      'You currently hold the lowest price.'
+                                    )
+                                  : t(
+                                      'Fiyatınızı düşürerek 1. sıraya yükselebilirsiniz:',
+                                      'Lower your price to climb to #1:'
+                                    )}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <Input
+                                  type="number"
+                                  min="1"
+                                  step="any"
+                                  max={bid.amount - 1}
+                                  value={renewPriceMap[load.id] ?? ''}
+                                  onChange={(e) =>
+                                    setRenewPriceMap((prev) => ({
+                                      ...prev,
+                                      [load.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder={t(
+                                    `Yeni fiyat (${getCurrencySymbol(bidCur)})`,
+                                    `New price (${getCurrencySymbol(bidCur)})`
                                   )}
-                            </span>
-                            <div className="flex items-center gap-2">
-                              <Input
-                                type="number"
-                                min="1"
-                                max={bid.amount - 1}
-                                value={renewPriceMap[load.id] ?? ''}
-                                onChange={(e) =>
-                                  setRenewPriceMap((prev) => ({
-                                    ...prev,
-                                    [load.id]: e.target.value,
-                                  }))
-                                }
-                                placeholder={t('Yeni fiyat (TL)', 'New price (TL)')}
-                                className="h-8 w-40"
-                              />
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="hero"
-                                className="whitespace-nowrap"
-                                onClick={() => handleRenewBid(load.id, bid.amount)}
-                              >
-                                <TrendingDown className="h-3.5 w-3.5" />
-                                {t('Teklif Yenile', 'Renew Bid')}
-                              </Button>
+                                  className="h-8 w-40"
+                                />
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="hero"
+                                  className="whitespace-nowrap"
+                                  onClick={() => handleRenewBid(load.id, bid.amount, bidCur)}
+                                >
+                                  <TrendingDown className="h-3.5 w-3.5" />
+                                  {t('Teklif Yenile', 'Renew Bid')}
+                                </Button>
+                              </div>
                             </div>
-                          </div>
-                        )}
+                          );
+                        })()}
                       </CardContent>
                     </Card>
                   );
@@ -1528,7 +1673,14 @@ export function ReverseAuctionPage() {
                             </span>
                             {winBid && (
                               <span className="text-sm font-bold text-primary tabular-nums">
-                                {winBid.amount.toLocaleString(numLocale)} TL
+                                {
+                                  formatBidAmountWithConversion(
+                                    winBid.amount,
+                                    winBid.currency,
+                                    winBid.convertedAmount,
+                                    winBid.targetCurrency ?? load.currency
+                                  ).combined
+                                }
                               </span>
                             )}
                           </div>

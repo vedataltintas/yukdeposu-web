@@ -13,7 +13,6 @@ export interface AssistantLoadCandidate {
   weightKg: number | null;
   cargoType?: string | null;
   status: string;
-  isOfficial?: boolean | null;
   paymentMethod?: string | null;
   paymentTerm?: string | null;
   auctionEndsAt?: string | null;
@@ -34,7 +33,6 @@ export interface MatchedReturnLoad {
   vehicleType: string;
   weightKg: number | null;
   cargoType: string | null;
-  isOfficial: boolean;
   auctionEndsAt: string | null;
   lowestOffer: number | null;
   offerCount: number;
@@ -56,7 +54,6 @@ export interface ReturnLoadSearchCriteria {
   originCity?: string | null;
   destinationCity?: string | null;
   vehicleType?: string | null;
-  officialFilter?: 'official' | 'informal' | 'all' | null;
   limit?: number;
 }
 
@@ -66,8 +63,7 @@ export interface ReturnLoadSearchResult {
   originCityResolved: string | null;
   destinationCityResolved: string | null;
   vehicleTypeResolved: string | null;
-  carrierCanTakeOfficial: boolean;
-  filteredOutOfficialCount: number;
+  carrierDocumentsApproved: boolean;
   offerAlertSubscription: boolean;
 }
 
@@ -209,11 +205,9 @@ export function extractTurkishCity(rawText: string | null | undefined): string |
   const folded = foldTurkish(rawText);
   if (!folded) return null;
 
-  // Direct full match
   const exact = PROVINCE_LOOKUP.get(folded);
   if (exact) return exact;
 
-  // Word-boundary check against 81 provinces (prefer longest match first)
   const sortedProvinces = Array.from(PROVINCE_LOOKUP.entries()).sort(
     (a, b) => b[0].length - a[0].length
   );
@@ -224,7 +218,6 @@ export function extractTurkishCity(rawText: string | null | undefined): string |
     }
   }
 
-  // Known industrial/logistics districts
   for (const [districtSlug, province] of Object.entries(DISTRICT_TO_PROVINCE)) {
     const regex = new RegExp(`(?:^|\\s)${districtSlug}(?:\\s|$|dan|den|tan|ten|a|e|da|de)`);
     if (regex.test(folded)) {
@@ -269,29 +262,11 @@ export function normalizeVehicleTypeFamily(raw?: string | null): string | null {
 export function vehicleTypeMatchesQuery(loadVehicleType: string, requestedFamily: string | null): boolean {
   if (!requestedFamily) return true;
   const loadFam = normalizeVehicleTypeFamily(loadVehicleType);
-  if (!loadFam) return true; // 'hepsi' matches any vehicle
+  if (!loadFam) return true;
   return loadFam === requestedFamily;
 }
 
-export function inferIsOfficialLoad(load: Pick<AssistantLoadCandidate, 'isOfficial' | 'paymentTerm' | 'weightKg' | 'vehicleType' | 'title'>): boolean {
-  if (typeof load.isOfficial === 'boolean') return load.isOfficial;
-  const term = (load.paymentTerm || '').toUpperCase();
-  if (term === 'INVOICE_PLUS_15' || term === 'INVOICE_PLUS_30') return true;
-  const titleFolded = foldTurkish(load.title || '');
-  if (titleFolded.includes('gayriresmi') || titleFolded.includes('bireysel') || titleFolded.includes('ev esya') || titleFolded.includes('parca esya')) {
-    return false;
-  }
-  if (titleFolded.includes('faturali') || titleFolded.includes('resmi') || titleFolded.includes('osb') || titleFolded.includes('fabrika')) {
-    return true;
-  }
-  const fam = normalizeVehicleTypeFamily(load.vehicleType);
-  if (fam === 'tir' || fam === 'soguk_zincir' || (typeof load.weightKg === 'number' && load.weightKg >= 2000)) {
-    return true;
-  }
-  return false;
-}
-
-export function canCarrierTakeOfficialLoads(carrier?: CarrierAuthContext | null): boolean {
+export function isCarrierDocumentsApproved(carrier?: CarrierAuthContext | null): boolean {
   if (!carrier) return true;
   const role = (carrier.role || '').toLowerCase();
   if (role === 'admin' || role === 'musteri' || role === 'customer') return true;
@@ -315,8 +290,7 @@ export function matchReturnLoads(
   const originCityResolved = extractTurkishCity(criteria.originCity ?? null);
   const destinationCityResolved = extractTurkishCity(criteria.destinationCity ?? null);
   const vehicleTypeResolved = normalizeVehicleTypeFamily(criteria.vehicleType ?? null);
-  const carrierCanTakeOfficial = canCarrierTakeOfficialLoads(carrier);
-  const requestedOfficialFilter = criteria.officialFilter ?? 'all';
+  const carrierDocumentsApproved = isCarrierDocumentsApproved(carrier);
   const maxItems = Math.min(Math.max(criteria.limit ?? 6, 1), 10);
 
   const nowMs = Date.now();
@@ -329,27 +303,7 @@ export function matchReturnLoads(
     return true;
   });
 
-  let filteredOutOfficialCount = 0;
-  const authorizedLoads = activeLoads.filter((load) => {
-    const isOff = inferIsOfficialLoad(load);
-    if (requestedOfficialFilter === 'official' && !isOff) return false;
-    if (requestedOfficialFilter === 'informal' && isOff) return false;
-
-    // For drivers/carriers who do NOT have full official approval, hide official-only loads
-    // unless they explicitly asked to inspect official loads.
-    if (
-      !carrierCanTakeOfficial &&
-      isOff &&
-      requestedOfficialFilter !== 'official' &&
-      (carrier?.role === 'surucu' || carrier?.role === 'driver' || carrier?.role === 'tasiyici' || carrier?.role === 'company')
-    ) {
-      filteredOutOfficialCount += 1;
-      return false;
-    }
-    return true;
-  });
-
-  const vehicleFiltered = authorizedLoads.filter((load) =>
+  const vehicleFiltered = activeLoads.filter((load) =>
     vehicleTypeMatchesQuery(load.vehicleType, vehicleTypeResolved)
   );
 
@@ -375,7 +329,6 @@ export function matchReturnLoads(
       vehicleType: load.vehicleType,
       weightKg: load.weightKg ?? null,
       cargoType: load.cargoType ?? null,
-      isOfficial: inferIsOfficialLoad(load),
       auctionEndsAt: load.auctionEndsAt ?? null,
       lowestOffer: typeof load.lowestOffer === 'number' ? load.lowestOffer : null,
       offerCount: typeof load.offerCount === 'number' ? load.offerCount : 0,
@@ -413,8 +366,7 @@ export function matchReturnLoads(
       originCityResolved,
       destinationCityResolved,
       vehicleTypeResolved,
-      carrierCanTakeOfficial,
-      filteredOutOfficialCount,
+      carrierDocumentsApproved,
       offerAlertSubscription: false,
     };
   }
@@ -424,7 +376,7 @@ export function matchReturnLoads(
   const destNeighbors = new Set(getNeighborCities(destinationCityResolved));
   const scoredAlternatives: Array<{ score: number; item: MatchedReturnLoad }> = [];
 
-  for (const load of authorizedLoads) {
+  for (const load of activeLoads) {
     const loadOrig = extractTurkishCity(load.pickupAddress);
     const loadDest = extractTurkishCity(load.deliveryAddress);
     const vehOk = vehicleTypeMatchesQuery(load.vehicleType, vehicleTypeResolved);
@@ -471,8 +423,7 @@ export function matchReturnLoads(
       originCityResolved,
       destinationCityResolved,
       vehicleTypeResolved,
-      carrierCanTakeOfficial,
-      filteredOutOfficialCount,
+      carrierDocumentsApproved,
       offerAlertSubscription: true,
     };
   }
@@ -483,8 +434,7 @@ export function matchReturnLoads(
     originCityResolved,
     destinationCityResolved,
     vehicleTypeResolved,
-    carrierCanTakeOfficial,
-    filteredOutOfficialCount,
+    carrierDocumentsApproved,
     offerAlertSubscription: true,
   };
 }

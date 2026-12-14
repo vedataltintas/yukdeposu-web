@@ -3,7 +3,6 @@ import { getFirebaseAuthOrNull } from '@/lib/firebase';
 import { loadReverseAuctionState } from '@/lib/reverse-auction-store';
 import {
   extractTurkishCity,
-  inferIsOfficialLoad,
   matchReturnLoads,
   type AssistantLoadCandidate,
   type CarrierAuthContext,
@@ -23,7 +22,6 @@ export interface AssistantQuickLoadDraft {
   cargoType: string;
   weightKg: number | null;
   vehicleType: string;
-  isOfficial: boolean;
   description: string;
 }
 
@@ -69,7 +67,6 @@ interface RawLoadDto {
   weightKg?: number | null;
   cargoType?: string | null;
   status?: string;
-  isOfficial?: boolean | null;
   paymentMethod?: string | null;
   paymentTerm?: string | null;
   auctionEndsAt?: string | null;
@@ -103,7 +100,6 @@ export async function collectLiveOpenLoads(isSignedIn: boolean): Promise<Assista
             weightKg: typeof l.weightKg === 'number' ? l.weightKg : null,
             cargoType: l.cargoType ?? null,
             status: 'open',
-            isOfficial: typeof l.isOfficial === 'boolean' ? l.isOfficial : null,
             paymentMethod: l.paymentMethod ?? null,
             paymentTerm: l.paymentTerm ?? null,
             auctionEndsAt: l.auctionEndsAt ?? null,
@@ -137,13 +133,6 @@ export async function collectLiveOpenLoads(isSignedIn: boolean): Promise<Assista
         weightKg: l.weight,
         cargoType: l.cargo_type,
         status: 'open',
-        isOfficial: inferIsOfficialLoad({
-          isOfficial: null,
-          paymentTerm: l.payment_term ?? null,
-          weightKg: l.weight,
-          vehicleType: l.vehicle_type,
-          title: `${l.cargo_type} ${l.cargo_info}`,
-        }),
         paymentMethod: l.payment_method ?? null,
         paymentTerm: l.payment_term ?? null,
         auctionEndsAt: null,

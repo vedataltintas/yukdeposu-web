@@ -15,9 +15,11 @@ import {
   Users,
   Building2,
   Award,
+  FlaskConical,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { LeadForm } from '@/components/LeadForm';
+import { QuickDemoLoginSection } from '@/components/QuickDemoLoginSection';
 import { SeoHead } from '@/components/SeoHead';
 import { RegionalCorridorsSection } from '@/components/RegionalCorridorsSection';
 import { SeoFaqSection } from '@/components/SeoFaqSection';
@@ -127,6 +129,22 @@ export function LandingPage() {
                   {t('Google ile Giriş / Kayıt', 'Sign In / Register with Google')}
                 </Link>
               </Button>
+              {!user && (
+                <Button
+                  size="lg"
+                  type="button"
+                  variant="outline"
+                  className="border-amber-300/60 bg-amber-500/20 text-white hover:bg-amber-500/35"
+                  onClick={() => {
+                    document
+                      .getElementById('demo-incele')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                >
+                  <FlaskConical className="h-4 w-4" aria-hidden="true" />
+                  {t('Kayıtsız Demo İncele', 'Try Instant Demo')}
+                </Button>
+              )}
               <Button
                 size="lg"
                 variant="outline"
@@ -182,6 +200,8 @@ export function LandingPage() {
           ))}
         </div>
       </section>
+
+      <QuickDemoLoginSection variant="landing" />
 
       {openLoads.length > 0 && (
         <section className="container mx-auto px-4 py-14">

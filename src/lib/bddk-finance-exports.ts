@@ -8,11 +8,15 @@
 
 import { jsPDF } from 'jspdf';
 import {
-  formatTry,
   round2,
   type CommissionInvoiceRecord,
   type ReconciliationLedgerEntry,
 } from '@/lib/bddk-finance-store';
+import {
+  formatCurrencyPdf,
+  getActiveCurrency,
+  getCurrencyTextCode,
+} from '@/lib/currency';
 
 let pdfFontCache: { regular: string; bold: string } | null = null;
 
@@ -119,6 +123,7 @@ export function exportReconciliationCsv(
   entries: ReconciliationLedgerEntry[],
   dateRangeLabel: string
 ): string {
+  const unitCode = getCurrencyTextCode();
   const headers = [
     'Kayıt No',
     'İşlem Tarihi',
@@ -129,11 +134,11 @@ export function exportReconciliationCsv(
     'Taşıyıcı Unvanı',
     'Taşıyıcı IBAN',
     'Ödeme Yöntemi',
-    'Sistem Tutarı (TL)',
-    'Banka Ekstre Tutarı (TL)',
-    'Mutabakat Farkı (TL)',
-    'Taşıyıcı Hak Ediş %95 (TL)',
-    'Platform Komisyonu %5 (TL)',
+    `Sistem Tutarı (${unitCode})`,
+    `Banka Ekstre Tutarı (${unitCode})`,
+    `Mutabakat Farkı (${unitCode})`,
+    `Taşıyıcı Hak Ediş %95 (${unitCode})`,
+    `Platform Komisyonu %5 (${unitCode})`,
     'Mutabakat Durumu',
     'Taşıyıcı Ödeme Durumu',
     'Havale / Dekont Ref',
@@ -318,6 +323,7 @@ export function exportReconciliationXlsx(
   invoices: CommissionInvoiceRecord[],
   dateRangeLabel: string
 ): string {
+  const unitCode = getCurrencyTextCode();
   const ledgerRows: Array<Array<string | number>> = [
     ['YÜK DEPOSU — 40 GÜNLÜK BANKA MUTABAKATI DEFTERİ', dateRangeLabel],
     [
@@ -329,11 +335,11 @@ export function exportReconciliationXlsx(
       'Taşıyıcı',
       'Taşıyıcı IBAN',
       'Ödeme Yöntemi',
-      'Sistem Tutarı (TL)',
-      'Banka Ekstresi (TL)',
-      'Fark (TL)',
-      'Taşıyıcı %95 (TL)',
-      'Komisyon %5 (TL)',
+      `Sistem Tutarı (${unitCode})`,
+      `Banka Ekstresi (${unitCode})`,
+      `Fark (${unitCode})`,
+      `Taşıyıcı %95 (${unitCode})`,
+      `Komisyon %5 (${unitCode})`,
       'Mutabakat Durumu',
       'Taşıyıcı Ödeme',
       'Referans / Dekont',
@@ -366,10 +372,10 @@ export function exportReconciliationXlsx(
       'Tarih',
       'Taşıyıcı Unvanı',
       'VKN / TCKN',
-      'Toplam İhale (TL)',
-      'Komisyon Matrahı (TL)',
-      'KDV %20 (TL)',
-      'Toplam %5 Komisyon (TL)',
+      `Toplam İhale (${unitCode})`,
+      `Komisyon Matrahı (${unitCode})`,
+      `KDV %20 (${unitCode})`,
+      `Toplam %5 Komisyon (${unitCode})`,
       'Durum',
       'Fatura No',
     ],
@@ -484,11 +490,13 @@ export async function exportReconciliationPdf(params: {
   );
 
   // Özet Kartları
+  const activeCurrency = getActiveCurrency();
+  const fmtPdf = (v: number) => formatCurrencyPdf(v, activeCurrency);
   let y = 80;
   const kpis = [
-    { label: 'Toplam İşlem Hacmi', value: formatTry(totalSystem) },
-    { label: 'Taşıyıcı Hak Ediş (%95)', value: formatTry(totalCarrier) },
-    { label: 'Net Komisyon Geliri (%5)', value: formatTry(totalCommission) },
+    { label: 'Toplam İşlem Hacmi', value: fmtPdf(totalSystem) },
+    { label: 'Taşıyıcı Hak Ediş (%95)', value: fmtPdf(totalCarrier) },
+    { label: 'Net Komisyon Geliri (%5)', value: fmtPdf(totalCommission) },
     { label: 'Mutabakat Farkı Uyarıları', value: `${discrepancyCount} Kayıt` },
   ];
   const cardW = (pageWidth - margin * 2 - 24) / 4;
@@ -568,11 +576,11 @@ export async function exportReconciliationPdf(params: {
       e.ihaleKodu,
       e.tasiyiciUnvan.slice(0, 24),
       methodLabelTr(e).slice(0, 18),
-      formatTry(e.sistemTutariTry),
-      e.bankaEkstreTutariTry === null ? 'Bekliyor' : formatTry(e.bankaEkstreTutariTry),
-      e.farkTutariTry === 0 ? '0,00 ₺' : formatTry(e.farkTutariTry),
-      formatTry(e.tasiyiciHakEdisTry),
-      formatTry(e.platformKomisyonTry),
+      fmtPdf(e.sistemTutariTry),
+      e.bankaEkstreTutariTry === null ? 'Bekliyor' : fmtPdf(e.bankaEkstreTutariTry),
+      e.farkTutariTry === 0 ? fmtPdf(0) : fmtPdf(e.farkTutariTry),
+      fmtPdf(e.tasiyiciHakEdisTry),
+      fmtPdf(e.platformKomisyonTry),
       statusLabelTr(e.mutabakatDurumu),
     ];
 

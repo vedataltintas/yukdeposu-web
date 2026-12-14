@@ -20,6 +20,9 @@ import {
   Gavel,
   FileCheck2,
   Landmark,
+  FlaskConical,
+  ChevronDown,
+  Building2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -37,6 +40,11 @@ import {
   isIndependentDriverProfile,
 } from '@/lib/identifiers';
 import { isNewLoadBroadcastNotification } from '@/lib/notifications';
+import {
+  DEMO_PERSONA_LIST,
+  getDemoLandingRoute,
+  type DemoPersona,
+} from '@/lib/demo-session';
 
 interface NotificationResponse {
   unreadCount: number;
@@ -51,25 +59,41 @@ interface NotificationResponse {
 }
 
 export function Navbar() {
-  const { user, dbUser, role, fullName, signOut } = useAuth();
+  const { user, dbUser, role, fullName, isDemo, enterDemoMode, signOut } = useAuth();
   const isCompanyDriver = isCompanyDriverProfile(dbUser);
   const isIndependentDriver = isIndependentDriverProfile(dbUser);
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [notifOpen, setNotifOpen] = useState(false);
+  const [demoMenuOpen, setDemoMenuOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const snapshotInitializedRef = useRef(false);
 
+  const handleQuickDemo = async (persona: DemoPersona) => {
+    setDemoMenuOpen(false);
+    setMenuOpen(false);
+    await enterDemoMode(persona);
+    qc.clear();
+    const item = DEMO_PERSONA_LIST.find((p) => p.persona === persona);
+    toast.success(
+      t(
+        `${item?.badgeTr ?? 'Demo'} oturumu açıldı! Kayıt olmadan keşfedebilirsiniz.`,
+        `${item?.badgeEn ?? 'Demo'} session started! Explore without registration.`
+      )
+    );
+    navigate(getDemoLandingRoute(persona));
+  };
+
   const { data: notifData } = useQuery({
-    queryKey: ['notifications', user?.uid, role],
+    queryKey: ['notifications', user?.uid, role, isDemo],
     queryFn: () => apiFetch<NotificationResponse>('/api/notifications'),
     enabled: !!user && !!role,
   });
 
   useEffect(() => {
-    if (!user?.uid || !role) {
+    if (!user?.uid || !role || isDemo) {
       seenNotifIdsRef.current.clear();
       snapshotInitializedRef.current = false;
       return;
@@ -149,7 +173,7 @@ export function Navbar() {
       active = false;
       unsubscribe?.();
     };
-  }, [user?.uid, role, qc, t]);
+  }, [user?.uid, role, isDemo, qc, t]);
 
   const handleOpenNotif = async (id: string, link: string | null) => {
     try {
@@ -326,7 +350,38 @@ export function Navbar() {
             <SheetHeader className="text-left">
               <SheetTitle>{t('Menü', 'Menu')}</SheetTitle>
             </SheetHeader>
-            <nav className="mt-4 flex flex-col gap-1">{renderNavButtons(true)}</nav>
+            <nav className="mt-4 flex flex-col gap-1">
+              {renderNavButtons(true)}
+              {!user && (
+                <div className="mt-3 space-y-1.5 border-t border-border pt-3">
+                  <div className="flex items-center gap-1.5 px-2 text-[11px] font-bold uppercase tracking-wide text-primary">
+                    <FlaskConical className="h-3.5 w-3.5" />
+                    {t('Kayıtsız Hızlı Demo Giriş', 'Quick Guest Demo')}
+                  </div>
+                  {DEMO_PERSONA_LIST.map((item) => (
+                    <Button
+                      key={item.persona}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="w-full justify-start text-xs font-medium"
+                      onClick={() => void handleQuickDemo(item.persona)}
+                    >
+                      {item.persona === 'shipper' ? (
+                        <Package className="h-3.5 w-3.5 text-blue-600" />
+                      ) : item.persona === 'carrier' ? (
+                        <Truck className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Building2 className="h-3.5 w-3.5 text-amber-600" />
+                      )}
+                      <span className="truncate">
+                        {lang === 'en' ? item.shortTitleEn : item.shortTitleTr}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </nav>
           </SheetContent>
         </Sheet>
 
@@ -402,6 +457,11 @@ export function Navbar() {
               </div>
 
               <span className="hidden text-xs text-muted-foreground lg:inline whitespace-nowrap">
+                {isDemo && (
+                  <span className="mr-1.5 inline-flex items-center rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                    DEMO
+                  </span>
+                )}
                 {fullName || user.email}
                 {role && (
                   <span className="ml-1.5 font-medium text-foreground">
@@ -423,13 +483,87 @@ export function Navbar() {
                 onClick={handleSignOut}
               >
                 <LogOut className="h-4 w-4" />
-                <span className="hidden sm:inline">{t('Çıkış', 'Sign Out')}</span>
+                <span className="hidden sm:inline">
+                  {isDemo ? t('Demo Çıkış', 'Exit Demo') : t('Çıkış', 'Sign Out')}
+                </span>
               </Button>
             </>
           ) : (
-            <Button variant="hero" size="sm" className="whitespace-nowrap shrink-0" asChild>
-              <Link to="/auth">{t('Giriş Yap', 'Sign In')}</Link>
-            </Button>
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <div className="relative">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="whitespace-nowrap shrink-0 border-primary/35 bg-primary/5 text-primary hover:bg-primary/10 font-semibold"
+                  onClick={() => setDemoMenuOpen((o) => !o)}
+                  aria-expanded={demoMenuOpen}
+                  aria-haspopup="menu"
+                >
+                  <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">{t('Demo İncele', 'Try Demo')}</span>
+                  <span className="sm:hidden">Demo</span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-75" aria-hidden="true" />
+                </Button>
+
+                {demoMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setDemoMenuOpen(false)}
+                      aria-hidden="true"
+                    />
+                    <div
+                      role="menu"
+                      className="absolute right-0 z-50 mt-2 w-[min(21rem,calc(100vw-1.5rem))] space-y-1.5 rounded-xl border border-border bg-card p-2.5 shadow-xl"
+                    >
+                      <div className="border-b border-border px-2 pb-2">
+                        <div className="text-xs font-bold text-foreground">
+                          {t('Kayıtsız Hızlı Demo Giriş', 'Instant Guest Demo Login')}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          {t(
+                            'Bilgi girmeden tek tıkla rol seçip paneli keşfedin.',
+                            'Pick a role in one click with zero registration.'
+                          )}
+                        </p>
+                      </div>
+                      {DEMO_PERSONA_LIST.map((item) => (
+                        <button
+                          key={item.persona}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => void handleQuickDemo(item.persona)}
+                          className="flex w-full items-start gap-2.5 rounded-lg p-2 text-left transition-colors hover:bg-muted"
+                        >
+                          <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+                            {item.persona === 'shipper' ? (
+                              <Package className="h-3.5 w-3.5" />
+                            ) : item.persona === 'carrier' ? (
+                              <Truck className="h-3.5 w-3.5" />
+                            ) : (
+                              <Building2 className="h-3.5 w-3.5" />
+                            )}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-xs font-semibold text-foreground">
+                              {lang === 'en' ? item.buttonTitleEn : item.buttonTitleTr}
+                            </span>
+                            <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">
+                              {lang === 'en' ? item.descriptionEn : item.descriptionTr}
+                            </span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <Button variant="hero" size="sm" className="whitespace-nowrap shrink-0" asChild>
+                <Link to="/auth">{t('Giriş Yap', 'Sign In')}</Link>
+              </Button>
+            </div>
           )}
         </div>
       </div>

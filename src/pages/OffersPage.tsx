@@ -14,6 +14,8 @@ import {
 } from '@/lib/identifiers';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
+import { getCurrencySymbol, normalizeCurrency, type AppCurrency } from '@/lib/currency';
+import { formatBidAmountWithConversion } from '@/lib/exchange-rates';
 import { getPaymentBadgeClasses, getPaymentBadgeLabel } from '@/lib/payment-terms';
 import { toast } from 'sonner';
 
@@ -42,6 +44,10 @@ interface OfferRow {
   leaderAmount?: number | null;
   isBestPrice?: boolean;
   price: number;
+  currency?: AppCurrency;
+  targetCurrency?: AppCurrency;
+  exchangeRate?: number;
+  convertedAmount?: number;
   counterPrice: number | null;
   counterBy: string | null;
   message: string | null;
@@ -54,7 +60,6 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
   const { lang, t } = useLanguage();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const numLocale = lang === 'en' ? 'en-US' : 'tr-TR';
   const [renewMap, setRenewMap] = useState<Record<string, string>>({});
   const isCompanyDriver = isCompanyDriverProfile(dbUser);
 
@@ -169,7 +174,10 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
     try {
       await apiFetch(`/api/offers/${offer.id}/counter`, {
         method: 'PATCH',
-        body: JSON.stringify({ counterPrice: val }),
+        body: JSON.stringify({
+          counterPrice: val,
+          currency: normalizeCurrency(offer.currency, 'TRY'),
+        }),
       });
       toast.success(
         mode === 'mine'
@@ -296,9 +304,24 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
                           </div>
 
                           <div className="flex flex-wrap items-baseline gap-2">
-                            <span className="text-lg font-bold text-foreground tabular-nums">
-                              {o.price.toLocaleString(numLocale)} TL
-                            </span>
+                            {(() => {
+                              const bidFmt = formatBidAmountWithConversion(
+                                o.price,
+                                o.currency,
+                                o.convertedAmount,
+                                o.targetCurrency
+                              );
+                              return (
+                                <span className="text-lg font-bold text-foreground tabular-nums">
+                                  {bidFmt.primary}
+                                  {bidFmt.secondary && (
+                                    <span className="ml-1.5 text-xs font-medium text-muted-foreground">
+                                      (≈ {bidFmt.secondary})
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })()}
                             <span className="text-sm text-muted-foreground">
                               · {o.carrierCompany || o.carrierName}
                             </span>
@@ -406,12 +429,33 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
                     </div>
 
                     <div className="text-right space-y-1">
-                      <div className="text-xl font-bold text-foreground tabular-nums">
-                        {o.price.toLocaleString(numLocale)} TL
-                      </div>
+                      {(() => {
+                        const bidFmt = formatBidAmountWithConversion(
+                          o.price,
+                          o.currency,
+                          o.convertedAmount,
+                          o.targetCurrency
+                        );
+                        return (
+                          <div className="text-xl font-bold text-foreground tabular-nums">
+                            {bidFmt.primary}
+                            {bidFmt.secondary && (
+                              <div className="text-xs font-medium text-muted-foreground">
+                                ≈ {bidFmt.secondary}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {rank !== null && o.status === 'pending' && (
                         <div className="text-xs font-medium text-foreground">
-                          {getLiveRankMessage(rank, totalBids, o.price, o.leaderAmount ?? null, lang)}
+                          {getLiveRankMessage(
+                            rank,
+                            totalBids,
+                            o.convertedAmount ?? o.price,
+                            o.leaderAmount ?? null,
+                            lang
+                          )}
                         </div>
                       )}
                     </div>
@@ -434,12 +478,16 @@ export function OffersPage({ mode }: { mode: 'incoming' | 'mine' }) {
                         <Input
                           type="number"
                           min="1"
+                          step="any"
                           max={o.price - 1}
                           value={renewMap[o.id] ?? ''}
                           onChange={(e) =>
                             setRenewMap((prev) => ({ ...prev, [o.id]: e.target.value }))
                           }
-                          placeholder={t('Yeni tutar (TL)', 'New price (TL)')}
+                          placeholder={t(
+                            `Yeni tutar (${getCurrencySymbol(o.currency)})`,
+                            `New price (${getCurrencySymbol(o.currency)})`
+                          )}
                           className="h-8 w-40"
                         />
                         <Button

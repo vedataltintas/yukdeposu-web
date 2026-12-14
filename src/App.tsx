@@ -5,6 +5,7 @@ import { Toaster } from 'sonner';
 import { AuthProvider, useAuth } from '@/hooks/useAuth';
 import { LanguageProvider, useLanguage } from '@/hooks/useLanguage';
 import { Navbar } from '@/components/Navbar';
+import { DemoModeBanner } from '@/components/DemoModeBanner';
 import { MobileBottomNav } from '@/components/MobileBottomNav';
 import { WhatsAppButton } from '@/components/WhatsAppButton';
 import { YukDeposuAssistantWidget } from '@/components/YukDeposuAssistantWidget';
@@ -32,7 +33,7 @@ import {
 const queryClient = new QueryClient();
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth();
+  const { user, isDemo, loading } = useAuth();
   const { t } = useLanguage();
   if (loading) {
     return (
@@ -41,7 +42,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
       </div>
     );
   }
-  if (!user) {
+  if (!user && !isDemo) {
     return <Navigate to="/auth" replace />;
   }
   return <>{children}</>;
@@ -87,6 +88,7 @@ export default function App() {
               <RouteSeoManager />
               <div className="min-h-dvh flex flex-col bg-background text-foreground">
                 {isOffline && <OfflineAlertBanner />}
+                <DemoModeBanner />
                 <Navbar />
                 <main className="flex-1">
                   <Routes>

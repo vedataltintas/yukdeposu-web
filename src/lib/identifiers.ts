@@ -54,17 +54,26 @@ export function toCanonicalRole(role?: string | null): CanonicalMarketplaceRole 
 export interface RankableBid {
   id: string;
   amount: number;
+  convertedAmount?: number | null;
   createdAt: string;
   status?: string;
 }
 
 /**
  * Reverse Auction Ranking Algorithm (Lowest Bid = 1st Place).
- * Sorts by amount ASC, breaking ties by createdAt ASC (earlier bidder ranks higher).
+ * Sorts by normalized convertedAmount (fallback: amount) ASC, breaking ties by createdAt ASC.
  */
 export function sortBidsReverseAuction<T extends RankableBid>(bids: T[]): T[] {
   return [...bids].sort((a, b) => {
-    const diff = Number(a.amount) - Number(b.amount);
+    const aNorm =
+      typeof a.convertedAmount === 'number' && Number.isFinite(a.convertedAmount) && a.convertedAmount > 0
+        ? a.convertedAmount
+        : Number(a.amount);
+    const bNorm =
+      typeof b.convertedAmount === 'number' && Number.isFinite(b.convertedAmount) && b.convertedAmount > 0
+        ? b.convertedAmount
+        : Number(b.amount);
+    const diff = aNorm - bNorm;
     if (diff !== 0) return diff;
     return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
   });
@@ -76,7 +85,14 @@ export function computeBidRankMap<T extends RankableBid>(
   const active = sortBidsReverseAuction(
     bids.filter((b) => !b.status || b.status === 'pending' || b.status === 'accepted')
   );
-  const leaderAmount = active.length > 0 ? active[0].amount : null;
+  const leaderAmount =
+    active.length > 0
+      ? typeof active[0].convertedAmount === 'number' &&
+        Number.isFinite(active[0].convertedAmount) &&
+        active[0].convertedAmount > 0
+        ? active[0].convertedAmount
+        : active[0].amount
+      : null;
   const map = new Map<string, { rank: number; totalActive: number; leaderAmount: number | null }>();
   active.forEach((b, idx) => {
     map.set(b.id, { rank: idx + 1, totalActive: active.length, leaderAmount });

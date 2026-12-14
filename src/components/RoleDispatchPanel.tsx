@@ -562,7 +562,7 @@ function AdminDispatchScreen({ isCarrierScoped }: { isCarrierScoped: boolean }) 
 }
 
 function DriverDispatchScreen() {
-  const { user } = useAuth();
+  const { user, isDemo } = useAuth();
   const { lang, t } = useLanguage();
   const qc = useQueryClient();
   const locale = lang === 'en' ? 'en-US' : 'tr-TR';
@@ -585,7 +585,7 @@ function DriverDispatchScreen() {
 
   // Real-time background listener: WHERE driver_id == current_user_id AND status == 'bekliyor'
   useEffect(() => {
-    if (!user?.uid) {
+    if (!user?.uid || isDemo) {
       setRealtimePending([]);
       return;
     }

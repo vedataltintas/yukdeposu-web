@@ -7,7 +7,6 @@ import {
   Bot,
   CheckCircle2,
   Clock,
-  FileCheck2,
   Loader2,
   MapPin,
   Mic,
@@ -23,6 +22,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/hooks/useAuth';
 import { vehicleLabel } from '@/lib/constants';
+import { formatCurrencyWhole } from '@/lib/currency';
 import { isCompanyRole, isCustomerRole, isDriverRole } from '@/lib/identifiers';
 import type { MatchedReturnLoad } from '@/lib/return-load-matcher';
 import {
@@ -131,12 +131,12 @@ export function YukDeposuAssistantWidget() {
         {
           id: 'docs',
           label: '📄 Hangi Belgeler Gerekli?',
-          prompt: 'Resmi ve gayriresmi ilanlara teklif vermek için hangi belgeler gerekli, nereden yüklenir?',
+          prompt: 'İhalelere teklif verebilmek için hangi yasal belgeler gerekli, nereden yüklenir?',
         },
         {
           id: 'payout',
           label: '💰 Hakediş & Komisyon Nasıl İşler?',
-          prompt: 'Kredi kartı komisyon oranı, emanet ödemesi ve hakediş süreci nasıl işliyor?',
+          prompt: 'Kredi kartı komisyon oranı, emanet ödemesi ve resmi faturalı hakediş süreci nasıl işliyor?',
         },
         {
           id: 'qr-pin',
@@ -153,9 +153,9 @@ export function YukDeposuAssistantWidget() {
           prompt: "İstanbul'dan Ankara'ya 5 ton paletli kuru yük göndermek istiyorum, hızlı ilan taslağı hazırlar mısın?",
         },
         {
-          id: 'official-diff',
-          label: '⚖️ Resmi / Gayriresmi İlan Farkı',
-          prompt: 'Resmi (faturalı) ve gayriresmi (bireysel) yük ilanları arasındaki fark nedir?',
+          id: 'customer-types',
+          label: '🏢 Kurumsal / Bireysel Müşteri',
+          prompt: 'Kurumsal Müşteri (Vergi Levhalı) ile Bireysel Müşteri (T.C. Kimlikli) arasındaki farklar ve fatura kuralları nelerdir?',
         },
         {
           id: 'payment-terms',
@@ -172,9 +172,9 @@ export function YukDeposuAssistantWidget() {
         prompt: 'Şu an aktif olan en güncel dönüş yüklerini listeler misin?',
       },
       {
-        id: 'guest-diff',
-        label: '⚖️ Resmi / Gayriresmi İlan Farkı',
-        prompt: 'Resmi ve gayriresmi yük ilanları arasındaki farklar ve belge kuralları nelerdir?',
+        id: 'guest-customer-types',
+        label: '🏢 Kurumsal / Bireysel Müşteri',
+        prompt: 'Kurumsal Müşteri (Vergi Levhalı) ve Bireysel Müşteri (T.C. Kimlikli) için taşıma ve e-Fatura/e-Arşiv kuralları nelerdir?',
       },
       {
         id: 'guest-auction',
@@ -193,7 +193,7 @@ export function YukDeposuAssistantWidget() {
         ? `Merhaba${dbUser?.fullName ? ` ${dbUser.fullName.split(' ')[0]}` : ''}! Ben Yükdeposu Akıllı Asistanı. Güzergahını yaz veya mikrofonla söyle, sana uygun canlı dönüş yüklerini hemen bulayım.`
         : isCustomer
           ? `Merhaba${dbUser?.fullName ? ` ${dbUser.fullName.split(' ')[0]}` : ''}! Yük göndermek istediğin güzergah ve tonajı yaz, saniyeler içinde ilan özetini hazırlayayım veya ödeme/ihale kurallarında destek olayım.`
-          : 'Merhaba! Ben Yükdeposu 7/24 Akıllı Asistanı. Dönüş yükü arama, resmi/gayriresmi ilan kuralları, evrak onayı veya ödeme süreçleri hakkında her şeyi sorabilirsin.';
+          : 'Merhaba! Ben Yükdeposu 7/24 Akıllı Asistanı. Dönüş yükü arama, Kurumsal/Bireysel müşteri kuralları, evrak onayı veya e-Fatura/ödeme süreçleri hakkında her şeyi sorabilirsin.';
       return [
         {
           id: 'welcome',
@@ -570,24 +570,9 @@ export function YukDeposuAssistantWidget() {
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
-                                    load.isOfficial
-                                      ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
-                                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                                  }`}
-                                >
-                                  {load.isOfficial ? (
-                                    <>
-                                      <ShieldCheck className="h-3 w-3" />
-                                      Resmi (Faturalı)
-                                    </>
-                                  ) : (
-                                    <>
-                                      <FileCheck2 className="h-3 w-3" />
-                                      Gayriresmi
-                                    </>
-                                  )}
+                                <span className="inline-flex items-center gap-1 rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 dark:bg-blue-950/60 dark:text-blue-300">
+                                  <ShieldCheck className="h-3 w-3" />
+                                  Resmi Faturalı
                                 </span>
                                 <span className="inline-flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                                   <Clock className="h-3 w-3" />
@@ -617,7 +602,7 @@ export function YukDeposuAssistantWidget() {
                               ) : null}
                               {load.lowestOffer ? (
                                 <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                                  • En iyi: {load.lowestOffer.toLocaleString('tr-TR')} ₺
+                                  • En iyi: {formatCurrencyWhole(load.lowestOffer)}
                                 </span>
                               ) : null}
                             </div>

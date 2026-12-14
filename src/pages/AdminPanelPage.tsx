@@ -41,8 +41,10 @@ import { AdminBddkAccountingModule } from '@/components/admin/AdminBddkAccountin
 import { AdminKycFleetBlacklist } from '@/components/admin/AdminKycFleetBlacklist';
 import { AdminCmsTickets } from '@/components/admin/AdminCmsTickets';
 import { AdminAuditLogs, type LiveRoleAuditRow } from '@/components/admin/AdminAuditLogs';
+import { AdminExchangeRateCard } from '@/components/admin/AdminExchangeRateCard';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
+import { useCurrency } from '@/hooks/useCurrency';
 import { apiFetch } from '@/lib/api';
 import { departmentLabel } from '@/lib/admin-permissions';
 import { statusLabel, vehicleLabel } from '@/lib/constants';
@@ -94,8 +96,9 @@ function sectionToAdminPath(key: AdminModuleKey): string {
 }
 
 export function AdminPanelPage() {
-  const { role } = useAuth();
+  const { role, isDemo } = useAuth();
   const { t } = useLanguage();
+  const { textCode: currencyTextCode } = useCurrency();
   const qc = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();
@@ -201,7 +204,7 @@ export function AdminPanelPage() {
         // Best-effort Firestore salt-eklenir denetim koleksiyonuna yaz (update/delete kurallarda kapalıdır)
         try {
           const db = getFirestoreDbOrNull();
-          if (db && role === 'admin') {
+          if (db && role === 'admin' && !isDemo) {
             await setDoc(doc(db, 'immutable_audit_logs', auditRow.id), {
               id: auditRow.id,
               timestamp: auditRow.timestamp,
@@ -219,7 +222,7 @@ export function AdminPanelPage() {
         }
       })();
     },
-    [activeStaff?.fullName, activeDepartmentName, clientIp, enterpriseState.auditLogs, role]
+    [activeStaff?.fullName, activeDepartmentName, clientIp, enterpriseState.auditLogs, isDemo, role]
   );
 
   // Canlı Firestore / API Sorguları (Mevcut operasyon ekranlarının tamamı korunur)
@@ -857,12 +860,20 @@ export function AdminPanelPage() {
         <main className="min-w-0 space-y-6">
           {/* MODÜL 1: YÖNETİCİ GÖREV TANIMLARI VE GENEL BAKIŞ */}
           {section === 'executive' && (
-            <AdminExecutiveOverview
-              state={enterpriseState}
-              liveOverview={liveOverview}
-              activeStaff={activeStaff}
-              onNavigate={setSection}
-            />
+            <div className="space-y-6">
+              <AdminExecutiveOverview
+                state={enterpriseState}
+                liveOverview={liveOverview}
+                activeStaff={activeStaff}
+                onNavigate={setSection}
+              />
+              <AdminExchangeRateCard
+                actorName={activeStaff?.fullName ?? 'Süper Yönetici'}
+                canApprove={staffHasPermission(activeStaff, 'finance', 'approve')}
+                compact
+                onForwardAudit={handleRecordAudit}
+              />
+            </div>
           )}
 
           {/* MODÜL 2: DEPARTMAN OLUŞTURMA, RBAC, PAZARLAMA & TEKNİK DESTEK */}
@@ -931,6 +942,12 @@ export function AdminPanelPage() {
                   /admin/finans
                 </span>
               </div>
+
+              <AdminExchangeRateCard
+                actorName={activeStaff?.fullName ?? 'Süper Yönetici'}
+                canApprove={staffHasPermission(activeStaff, 'finance', 'approve')}
+                onForwardAudit={handleRecordAudit}
+              />
 
               {financeView === 'settlements' && (() => {
                 const bddkState = loadBddkFinanceState();
@@ -1888,7 +1905,9 @@ export function AdminPanelPage() {
                         className="grid gap-3 md:grid-cols-3 items-end"
                       >
                         <div className="space-y-1">
-                          <Label htmlFor="inv-amount">Tutar (TL)</Label>
+                          <Label htmlFor="inv-amount">
+                            {t(`Tutar (${currencyTextCode})`, `Amount (${currencyTextCode})`)}
+                          </Label>
                           <Input
                             id="inv-amount"
                             type="number"

@@ -1,6 +1,8 @@
 // BDDK (6493 Sayılı Kanun) Pazaryeri Alt Üye İşyeri, Hibrit Ödeme (%95/%5 Split),
 // 40 Günlük Banka Mutabakatı, Komisyon Faturalandırma ve Değiştirilemez Finansal Denetim Deposu
 
+import { formatCurrency, type AppCurrency } from '@/lib/currency';
+
 export type TaxpayerType = 'sahis' | 'sirket' | 'bireysel';
 export type SubMerchantKycStatus = 'Bekliyor' | 'Onaylandı' | 'Eksik Evrak';
 export type PaymentGatewayProvider = 'iyzico' | 'paytr';
@@ -151,14 +153,8 @@ export function round2(value: number): number {
   return Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
 }
 
-export function formatTry(value: number): string {
-  const num = Number.isFinite(value) ? value : 0;
-  return new Intl.NumberFormat('tr-TR', {
-    style: 'currency',
-    currency: 'TRY',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(num);
+export function formatTry(value: number, currency?: AppCurrency | string | null): string {
+  return formatCurrency(value, currency);
 }
 
 export function taxpayerTypeLabel(type: TaxpayerType): string {

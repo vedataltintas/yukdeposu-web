@@ -125,7 +125,7 @@ export async function downloadDisputeCancellationPdf(params: {
     'Uygulanan Cayma Bedeli',
     dispute.appliedPenaltyAmount
       ? `${formatTrMoney(dispute.appliedPenaltyAmount)} (%${dispute.penaltyRatePercent} oranında kesilip mağdur tarafa aktarıldı)`
-      : '0 TL (Cayma bedeli uygulanmadı)'
+      : `${formatTrMoney(0)} (Cayma bedeli uygulanmadı)`
   );
   writeRow('Karar Gerekçesi', dispute.resolutionNote || dispute.summary);
   writeRow('Karar Tarihi / Saati', formatTurkishDateTime(dispute.resolvedAt || new Date().toISOString()));

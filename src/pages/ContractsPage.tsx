@@ -36,6 +36,8 @@ import {
 } from '@/lib/payment-terms';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
+import { formatCurrency } from '@/lib/currency';
+import { formatBidAmountWithConversion } from '@/lib/exchange-rates';
 
 interface ContractRow extends ContractViewModel {
   driverName?: string | null;
@@ -43,7 +45,7 @@ interface ContractRow extends ContractViewModel {
 }
 
 export function ContractsPage() {
-  const { dbUser, role } = useAuth();
+  const { dbUser, role, isDemo } = useAuth();
   const { lang, t } = useLanguage();
   const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
@@ -224,6 +226,26 @@ export function ContractsPage() {
 
   return (
     <div className="container mx-auto px-4 py-8 space-y-6">
+      {isDemo && (
+        <div
+          role="note"
+          className="flex flex-wrap items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 text-xs text-amber-950"
+        >
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <div className="space-y-0.5">
+            <div className="font-bold">
+              {t('Demo Önizleme · Simüle Edilmiş E-Sözleşme Onayı', 'Demo Preview · Simulated E-Contract Approval')}
+            </div>
+            <p className="leading-relaxed">
+              {t(
+                'Demo modunda yapılan sözleşme onayları yalnızca bu tarayıcı oturumunda önizleme olarak saklanır; canlı veritabanına veya resmi ticari kayıtlara yazılmaz.',
+                'Contract approvals performed in Demo Mode are stored locally for preview only and are never written to live legal or database records.'
+              )}
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
@@ -311,8 +333,15 @@ export function ContractsPage() {
                         )}
                         {localizedStatus(c)}
                       </span>
-                      <span className="font-bold text-foreground tabular-nums">
-                        {c.price.toLocaleString(lang === 'en' ? 'en-US' : 'tr-TR')} TL
+                      <span className="font-bold text-foreground tabular-nums text-right">
+                        {c.convertedAmount && c.targetCurrency && c.currency && c.currency !== c.targetCurrency
+                          ? formatBidAmountWithConversion(
+                              c.price,
+                              c.currency,
+                              c.convertedAmount,
+                              c.targetCurrency
+                            ).combined
+                          : formatCurrency(c.price, c.currency)}
                       </span>
                     </div>
 

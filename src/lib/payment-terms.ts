@@ -197,8 +197,8 @@ export function buildServiceContractPaymentClause(params: {
 
   if (method === 'CREDIT_CARD') {
     const text =
-      "ÖDEME ŞEKLİ: Müşteri (Yük Veren), işbu sözleşmeye konu taşıma bedelini Yük Deposu güvenli ödeme altyapısı üzerinden Kredi Kartı ile peşin olarak ödeyecektir. Teslimatın QR/PIN kodu ile onaylanmasının ardından platform hizmet bedeli (%5) düşülerek kalan net tutar Taşıyıcı'nın sistemde kayıtlı banka hesabına aktarılacaktır.";
-    const html = `<p><strong>ÖDEME ŞEKLİ:</strong> Müşteri (Yük Veren), işbu sözleşmeye konu taşıma bedelini Yük Deposu güvenli ödeme altyapısı üzerinden Kredi Kartı ile peşin olarak ödeyecektir. Teslimatın QR/PIN kodu ile onaylanmasının ardından platform hizmet bedeli (%5) düşülerek kalan net tutar Taşıyıcı'nın sistemde kayıtlı banka hesabına aktarılacaktır.</p>`;
+      "ÖDEME ŞEKLİ: Müşteri (Yük Veren), işbu sözleşmeye konu taşıma bedelini Yük Deposu güvenli ödeme altyapısı üzerinden Kredi Kartı ile peşin olarak ödeyecektir. Teslimatın QR/PIN kodu ile onaylanması ve resmi e-Fatura / e-Arşiv düzenlenmesinin ardından platform hizmet bedeli (%5) düşülerek kalan net tutar Taşıyıcı'nın sistemde kayıtlı banka hesabına aktarılacaktır.";
+    const html = `<p><strong>ÖDEME ŞEKLİ:</strong> Müşteri (Yük Veren), işbu sözleşmeye konu taşıma bedelini Yük Deposu güvenli ödeme altyapısı üzerinden Kredi Kartı ile peşin olarak ödeyecektir. Teslimatın QR/PIN kodu ile onaylanması ve resmi e-Fatura / e-Arşiv düzenlenmesinin ardından platform hizmet bedeli (%5) düşülerek kalan net tutar Taşıyıcı'nın sistemde kayıtlı banka hesabına aktarılacaktır.</p>`;
     return { html, text };
   }
 
@@ -208,14 +208,14 @@ export function buildServiceContractPaymentClause(params: {
   const ibanFormatted = formatIbanSpaced(params.carrierIban);
 
   const text = [
-    `ÖDEME ŞEKLİ VE VADE: Müşteri (Yük Veren), işbu sözleşmeye konu taşıma bedelini, ${termPhrase} doğrudan Taşıyıcı'nın (Tek Araçlı Sürücü / Lojistik Şirketi) aşağıda belirtilen banka hesabına Bankalararası Havale / EFT yoluyla ödeyecektir.`,
+    `ÖDEME ŞEKLİ VE VADE: Müşteri (Yük Veren), işbu sözleşmeye konu resmi e-Fatura / e-Arşiv kapsamındaki taşıma bedelini, ${termPhrase} doğrudan Taşıyıcı'nın (Tek Araçlı Sürücü / Lojistik Şirketi) aşağıda belirtilen banka hesabına Bankalararası Havale / EFT yoluyla ödeyecektir.`,
     `- Hesap Sahibi / Firma Unvanı: ${holder}`,
     `- Banka Adı: ${bankName}`,
     `- IBAN: ${ibanFormatted}`,
     `- Açıklama: ${requestCode} Nolu Sefer Taşıma Bedeli`,
   ].join('\n');
 
-  const html = `<p><strong>ÖDEME ŞEKLİ VE VADE:</strong> Müşteri (Yük Veren), işbu sözleşmeye konu taşıma bedelini, <strong>${escapeHtmlBasic(termPhrase)}</strong> doğrudan Taşıyıcı'nın (Tek Araçlı Sürücü / Lojistik Şirketi) aşağıda belirtilen banka hesabına Bankalararası Havale / EFT yoluyla ödeyecektir.</p><ul><li><strong>Hesap Sahibi / Firma Unvanı:</strong> ${escapeHtmlBasic(holder)}</li><li><strong>Banka Adı:</strong> ${escapeHtmlBasic(bankName)}</li><li><strong>IBAN:</strong> ${escapeHtmlBasic(ibanFormatted)}</li><li><strong>Açıklama:</strong> ${escapeHtmlBasic(requestCode)} Nolu Sefer Taşıma Bedeli</li></ul>`;
+  const html = `<p><strong>ÖDEME ŞEKLİ VE VADE:</strong> Müşteri (Yük Veren), işbu sözleşmeye konu resmi e-Fatura / e-Arşiv kapsamındaki taşıma bedelini, <strong>${escapeHtmlBasic(termPhrase)}</strong> doğrudan Taşıyıcı'nın (Tek Araçlı Sürücü / Lojistik Şirketi) aşağıda belirtilen banka hesabına Bankalararası Havale / EFT yoluyla ödeyecektir.</p><ul><li><strong>Hesap Sahibi / Firma Unvanı:</strong> ${escapeHtmlBasic(holder)}</li><li><strong>Banka Adı:</strong> ${escapeHtmlBasic(bankName)}</li><li><strong>IBAN:</strong> ${escapeHtmlBasic(ibanFormatted)}</li><li><strong>Açıklama:</strong> ${escapeHtmlBasic(requestCode)} Nolu Sefer Taşıma Bedeli</li></ul>`;
 
   return { html, text };
 }

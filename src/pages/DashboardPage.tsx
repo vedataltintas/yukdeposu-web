@@ -26,6 +26,7 @@ import { MapTracker } from '@/components/MapTracker';
 import { RoleDispatchPanel } from '@/components/RoleDispatchPanel';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
+import { useCurrency } from '@/hooks/useCurrency';
 import { apiFetch } from '@/lib/api';
 import { statusLabel, vehicleLabel } from '@/lib/constants';
 import {
@@ -103,6 +104,7 @@ interface DashboardSummary {
 export function DashboardPage() {
   const { dbUser, role, refreshProfile } = useAuth();
   const { lang, t } = useLanguage();
+  const { formatWhole: formatMoneyWhole } = useCurrency();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const [fullName, setFullName] = useState('');
@@ -316,7 +318,7 @@ export function DashboardPage() {
           },
           {
             label: t('Taşıma Hacmi', 'Freight Volume'),
-            value: `${(kpis?.totalVolume ?? 0).toLocaleString(numLocale)} TL`,
+            value: formatMoneyWhole(kpis?.totalVolume ?? 0),
             to: '/sozlesmeler',
           },
         ]
@@ -348,7 +350,7 @@ export function DashboardPage() {
           },
           {
             label: t('Toplam İşlem Hacmi', 'Total Volume'),
-            value: `${(kpis?.totalVolume ?? 0).toLocaleString(numLocale)} TL`,
+            value: formatMoneyWhole(kpis?.totalVolume ?? 0),
             to: '/sozlesmeler',
           },
         ];
@@ -700,21 +702,23 @@ export function DashboardPage() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
                         <Building2 className="h-4 w-4 text-primary" />
-                        Kurumsal Vergi Levhası Doğrulaması (Vadeli İlan Yetkisi)
+                        Müşteri Tipi &amp; Kurumsal Vergi Levhası Doğrulaması
                       </span>
                       {dbUser?.isCorporateVerified ? (
                         <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                          Kurumsal Onaylı
+                          Kurumsal Müşteri (Vergi Levhalı)
                         </span>
                       ) : (
-                        <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                          {taxCertificateFileName ? 'Admin Onayı Bekliyor' : 'Onaylı Değil'}
+                        <span className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                          {taxCertificateFileName
+                            ? 'Bireysel Müşteri (T.C. Kimlikli) · Vergi Levhası Onay Bekliyor'
+                            : 'Bireysel Müşteri (T.C. Kimlikli)'}
                         </span>
                       )}
                     </div>
                     <p className="text-[11px] text-muted-foreground">
-                      Fatura +15 Gün ve Fatura +30 Gün vadeli Havale/EFT ilanları açabilmek için güncel vergi levhanızı yükleyip kurumsal onay almalısınız.
+                      Tüm taşımalar resmi e-Fatura / e-Arşiv kayıtları üzerinden yürütülür. Bireysel Müşteri (T.C. Kimlikli) olarak peşin ilan açabilir; Fatura +15 Gün ve Fatura +30 Gün vadeli ilanlar için vergi levhanızı yükleyerek Kurumsal Müşteri (Vergi Levhalı) onayı alabilirsiniz.
                     </p>
                     <div className="flex flex-wrap items-center gap-2">
                       <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50">

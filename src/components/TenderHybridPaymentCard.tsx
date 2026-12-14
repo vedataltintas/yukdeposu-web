@@ -16,6 +16,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useLanguage } from '@/hooks/useLanguage';
+import { useCurrency } from '@/hooks/useCurrency';
+import { formatCurrency, normalizeCurrency, type AppCurrency } from '@/lib/currency';
 import {
   PLATFORM_BANK_INFO,
   appendHybridPaymentToLedger,
@@ -25,7 +27,6 @@ import {
   createFinancialAuditEntry,
   findCarrierSubMerchantProfile,
   formatIbanDisplay,
-  formatTry,
   loadBddkFinanceState,
   saveBddkFinanceState,
   type PaymentGatewayProvider,
@@ -38,6 +39,7 @@ interface TenderHybridPaymentCardProps {
   requestCode?: string;
   routeLabel: string;
   tenderAmountTry: number;
+  currency?: AppCurrency | string | null;
   customerName: string;
   customerTaxNo?: string;
   carrierUid?: string | null;
@@ -54,6 +56,7 @@ export function TenderHybridPaymentCard({
   requestCode,
   routeLabel,
   tenderAmountTry,
+  currency,
   customerName,
   customerTaxNo,
   carrierUid,
@@ -61,6 +64,9 @@ export function TenderHybridPaymentCard({
   onPaymentSuccess,
 }: TenderHybridPaymentCardProps) {
   const { t } = useLanguage();
+  const { currency: uiCurrency } = useCurrency();
+  const resolvedCurrency: AppCurrency = currency ? normalizeCurrency(currency) : uiCurrency;
+  const formatAmount = (amount: number) => formatCurrency(amount, resolvedCurrency);
   const [method, setMethod] = useState<'kredi_karti' | 'havale_eft'>('kredi_karti');
   const [provider, setProvider] = useState<PaymentGatewayProvider>('iyzico');
   const [carrierProfile, setCarrierProfile] = useState<SubMerchantProfile | null>(null);
@@ -170,7 +176,7 @@ export function TenderHybridPaymentCard({
         actorName: customerName || 'Müşteri',
         actorDepartment: 'Müşteri Ödeme Akışı',
         actionType: 'TAHSILAT_KAYDI',
-        summary: `${ihaleKodu} için ${provider.toUpperCase()} Pazaryeri %95/%5 Split tahsilatı başlatıldı (${formatTry(split.grossAmountTry)}).`,
+        summary: `${ihaleKodu} için ${provider.toUpperCase()} Pazaryeri %95/%5 Split tahsilatı başlatıldı (${formatAmount(split.grossAmountTry)}).`,
         targetRef: entry.id,
         amountTry: split.grossAmountTry,
         ipAddress: 'Doğrulanmış Oturum',
@@ -232,7 +238,7 @@ export function TenderHybridPaymentCard({
         actorName: customerName || 'Müşteri',
         actorDepartment: 'Müşteri Ödeme Akışı',
         actionType: 'TAHSILAT_KAYDI',
-        summary: `${ihaleKodu} için Banka Havalesi/EFT dekontu yüklendi (${formatTry(split.grossAmountTry)}) — Muhasebe Havale Onayı Bekliyor.`,
+        summary: `${ihaleKodu} için Banka Havalesi/EFT dekontu yüklendi (${formatAmount(split.grossAmountTry)}) — Muhasebe Havale Onayı Bekliyor.`,
         targetRef: entry.id,
         amountTry: split.grossAmountTry,
         ipAddress: 'Doğrulanmış Oturum',
@@ -298,7 +304,7 @@ export function TenderHybridPaymentCard({
               {t('Toplam İhale Tutarı', 'Total Tender Amount')}
             </span>
             <p className="mt-0.5 font-bold tabular-nums text-slate-900">
-              {formatTry(existingEntry.sistemTutariTry)}
+              {formatAmount(existingEntry.sistemTutariTry)}
             </p>
           </div>
           <div className="rounded-lg border border-slate-200 bg-white p-2.5">
@@ -306,7 +312,7 @@ export function TenderHybridPaymentCard({
               {t('Taşıyıcı Hak Edişi (%95)', 'Carrier Payout (95%)')}
             </span>
             <p className="mt-0.5 font-bold tabular-nums text-emerald-700">
-              {formatTry(existingEntry.tasiyiciHakEdisTry)}
+              {formatAmount(existingEntry.tasiyiciHakEdisTry)}
             </p>
           </div>
           <div className="rounded-lg border border-slate-200 bg-white p-2.5">
@@ -314,7 +320,7 @@ export function TenderHybridPaymentCard({
               {t('Platform Komisyonu (%5)', 'Platform Fee (5%)')}
             </span>
             <p className="mt-0.5 font-bold tabular-nums text-slate-900">
-              {formatTry(existingEntry.platformKomisyonTry)}
+              {formatAmount(existingEntry.platformKomisyonTry)}
             </p>
           </div>
           <div className="rounded-lg border border-slate-200 bg-white p-2.5">
@@ -361,13 +367,13 @@ export function TenderHybridPaymentCard({
 
         <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
           <span className="rounded-md bg-slate-100 px-2.5 py-1 font-semibold text-slate-900">
-            {t('Toplam:', 'Total:')} {formatTry(split.grossAmountTry)}
+            {t('Toplam:', 'Total:')} {formatAmount(split.grossAmountTry)}
           </span>
           <span className="rounded-md bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800">
-            {t('%95 Taşıyıcı:', '95% Carrier:')} {formatTry(split.carrierPayoutTry)}
+            {t('%95 Taşıyıcı:', '95% Carrier:')} {formatAmount(split.carrierPayoutTry)}
           </span>
           <span className="rounded-md bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-800">
-            {t('%5 Komisyon:', '5% Fee:')} {formatTry(split.platformCommissionTry)}
+            {t('%5 Komisyon:', '5% Fee:')} {formatAmount(split.platformCommissionTry)}
           </span>
         </div>
       </div>
@@ -521,8 +527,8 @@ export function TenderHybridPaymentCard({
                 />
                 <span>
                   {t(
-                    `Toplam ${formatTry(split.grossAmountTry)} tutarının ${formatTry(split.carrierPayoutTry)} (%95) kısmının teslimat onayına kadar emanet havuzunda tutulup taşıyıcı Alt Üye İşyeri hesabına, ${formatTry(split.platformCommissionTry)} (%5) kısmının platform komisyonu olarak ayrıştırılmasını onaylıyorum.`,
-                    `I authorize holding ${formatTry(split.carrierPayoutTry)} (95%) of the ${formatTry(split.grossAmountTry)} total in escrow for the carrier Sub-Merchant until delivery confirmation, with ${formatTry(split.platformCommissionTry)} (5%) split as platform commission.`
+                    `Toplam ${formatAmount(split.grossAmountTry)} tutarının ${formatAmount(split.carrierPayoutTry)} (%95) kısmının teslimat onayına kadar emanet havuzunda tutulup taşıyıcı Alt Üye İşyeri hesabına, ${formatAmount(split.platformCommissionTry)} (%5) kısmının platform komisyonu olarak ayrıştırılmasını onaylıyorum.`,
+                    `I authorize holding ${formatAmount(split.carrierPayoutTry)} (95%) of the ${formatAmount(split.grossAmountTry)} total in escrow for the carrier Sub-Merchant until delivery confirmation, with ${formatAmount(split.platformCommissionTry)} (5%) split as platform commission.`
                   )}
                 </span>
               </label>
@@ -536,8 +542,8 @@ export function TenderHybridPaymentCard({
                   {submitting
                     ? t('Pazaryeri Split Ödeme İşleniyor...', 'Processing Split Payment...')
                     : t(
-                        `${formatTry(split.grossAmountTry)} Kredi Kartı ile Güvenli Öde`,
-                        `Pay ${formatTry(split.grossAmountTry)} Securely by Card`
+                        `${formatAmount(split.grossAmountTry)} Kredi Kartı ile Güvenli Öde`,
+                        `Pay ${formatAmount(split.grossAmountTry)} Securely by Card`
                       )}
                 </Button>
               </div>
@@ -602,7 +608,7 @@ export function TenderHybridPaymentCard({
               </div>
               <p className="text-[11px] font-semibold tabular-nums text-amber-950">
                 {t('Gönderilecek Tam Tutar:', 'Exact Amount to Transfer:')}{' '}
-                {formatTry(split.grossAmountTry)}
+                {formatAmount(split.grossAmountTry)}
               </p>
             </div>
           </div>

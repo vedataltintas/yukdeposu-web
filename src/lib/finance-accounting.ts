@@ -6,6 +6,20 @@
 import { jsPDF } from 'jspdf';
 import { getDownloadURL, ref as storageRef, uploadBytes } from 'firebase/storage';
 import { getFirebaseStorageOrNull } from '@/lib/firebase';
+import {
+  formatCurrency,
+  formatCurrencyPdf,
+  getActiveCurrency,
+  getCurrencyLocale,
+  getCurrencyTextCode,
+  getCurrencyUnitPerKm,
+  normalizeCurrency,
+  type AppCurrency,
+} from '@/lib/currency';
+import {
+  DEFAULT_FALLBACK_EUR_TO_TRY,
+  convertCurrencyAmount,
+} from '@/lib/exchange-rates';
 
 export type FinanceCardType = 'COMPANY_MASTER' | 'VEHICLE' | 'DRIVER' | 'SOLO_DRIVER';
 export type FinanceTransactionType = 'INCOME' | 'EXPENSE' | 'ADVANCE';
@@ -35,6 +49,7 @@ export interface FinanceCard {
   totalIncome: number;
   totalExpense: number;
   netBalance: number;
+  currency?: AppCurrency;
   createdAt: string;
   updatedAt: string;
 }
@@ -50,6 +65,7 @@ export interface FinanceTransaction {
   source: FinanceTransactionSource;
   category: string;
   amount: number;
+  currency?: AppCurrency;
   vatRate: VatRate;
   vatAmount: number;
   netAmount: number;
@@ -141,19 +157,13 @@ export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
-export function formatCurrencyTry(value: number): string {
-  const safe = Number.isFinite(value) ? value : 0;
-  return new Intl.NumberFormat('tr-TR', {
-    style: 'currency',
-    currency: 'TRY',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(safe);
+export function formatCurrencyTry(value: number, currency?: AppCurrency | string | null): string {
+  return formatCurrency(value, currency);
 }
 
-export function formatCompactNumber(value: number): string {
+export function formatCompactNumber(value: number, currency?: AppCurrency | string | null): string {
   const safe = Number.isFinite(value) ? value : 0;
-  return new Intl.NumberFormat('tr-TR', {
+  return new Intl.NumberFormat(getCurrencyLocale(currency), {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   }).format(safe);
@@ -259,6 +269,8 @@ export function resolvePnlDateRange(
 export interface PnlReport {
   periodLabel: string;
   scopeLabel: string;
+  currency: AppCurrency;
+  hasMixedCurrencies: boolean;
   transactionCount: number;
   // 1. BRÜT GELİRLER (Ciro)
   platformIncome: number;
@@ -340,14 +352,28 @@ export function computeProfitAndLoss(
     vehicleCardId?: string | null;
     periodLabel?: string;
     scopeLabel?: string;
+    targetCurrency?: AppCurrency;
+    eurToTry?: number;
   } = {}
 ): PnlReport {
+  const targetCurrency: AppCurrency = options.targetCurrency ?? getActiveCurrency();
+  const safeRate =
+    typeof options.eurToTry === 'number' && Number.isFinite(options.eurToTry) && options.eurToTry > 1
+      ? options.eurToTry
+      : DEFAULT_FALLBACK_EUR_TO_TRY;
+
   const approved = filterFinanceTransactions(transactions, {
     fromDate: options.fromDate,
     toDate: options.toDate,
     vehicleCardId: options.vehicleCardId,
     onlyApproved: true,
   });
+
+  const seenCurrencies = new Set<AppCurrency>();
+  for (const tx of approved) {
+    seenCurrencies.add(normalizeCurrency(tx.currency, 'TRY'));
+  }
+  const hasMixedCurrencies = seenCurrencies.size > 1 || (seenCurrencies.size === 1 && !seenCurrencies.has(targetCurrency));
 
   let platformIncome = 0;
   let externalIncome = 0;
@@ -368,8 +394,17 @@ export function computeProfitAndLoss(
   let totalAdvancesGiven = 0;
 
   for (const tx of approved) {
-    const amt = Number(tx.amount) || 0;
-    const vat = Number(tx.vatAmount) || 0;
+    const txCur = normalizeCurrency(tx.currency, 'TRY');
+    const rawAmt = Number(tx.amount) || 0;
+    const rawVat = Number(tx.vatAmount) || 0;
+    const amt =
+      txCur === targetCurrency
+        ? rawAmt
+        : convertCurrencyAmount(rawAmt, txCur, targetCurrency, safeRate).convertedAmount;
+    const vat =
+      txCur === targetCurrency
+        ? rawVat
+        : convertCurrencyAmount(rawVat, txCur, targetCurrency, safeRate).convertedAmount;
 
     if (tx.type === 'INCOME') {
       outputVat += vat;
@@ -500,6 +535,8 @@ export function computeProfitAndLoss(
   return {
     periodLabel: options.periodLabel ?? 'Tüm Dönemler',
     scopeLabel: options.scopeLabel ?? 'Tüm Filo / Genel',
+    currency: targetCurrency,
+    hasMixedCurrencies,
     transactionCount: approved.length,
     platformIncome,
     externalIncome,
@@ -556,8 +593,19 @@ export interface VehicleUnitAnalytics {
 export function computeVehicleUnitAnalytics(
   vehicleCards: FinanceCard[],
   transactions: FinanceTransaction[],
-  options: { fromDate?: Date | null; toDate?: Date | null } = {}
+  options: {
+    fromDate?: Date | null;
+    toDate?: Date | null;
+    targetCurrency?: AppCurrency;
+    eurToTry?: number;
+  } = {}
 ): VehicleUnitAnalytics[] {
+  const targetCurrency: AppCurrency = options.targetCurrency ?? getActiveCurrency();
+  const safeRate =
+    typeof options.eurToTry === 'number' && Number.isFinite(options.eurToTry) && options.eurToTry > 1
+      ? options.eurToTry
+      : DEFAULT_FALLBACK_EUR_TO_TRY;
+
   const approved = filterFinanceTransactions(transactions, {
     fromDate: options.fromDate,
     toDate: options.toDate,
@@ -576,7 +624,12 @@ export function computeVehicleUnitAnalytics(
     const odometers: number[] = [];
 
     for (const tx of vehicleTxs) {
-      const amt = Number(tx.amount) || 0;
+      const txCur = normalizeCurrency(tx.currency, 'TRY');
+      const rawAmt = Number(tx.amount) || 0;
+      const amt =
+        txCur === targetCurrency
+          ? rawAmt
+          : convertCurrencyAmount(rawAmt, txCur, targetCurrency, safeRate).convertedAmount;
       if (tx.type === 'INCOME') {
         totalIncome += amt;
       } else if (tx.type === 'EXPENSE') {
@@ -756,19 +809,22 @@ export function exportFinancePnlCsv(
   report: PnlReport,
   transactions: FinanceTransaction[],
   cardTitleMap: Map<string, string>,
-  ownerName: string
+  ownerName: string,
+  currency?: AppCurrency
 ): string {
+  const activeCurrency = currency ?? getActiveCurrency();
+  const unitCode = getCurrencyTextCode(activeCurrency);
   const pnlLines: Array<Array<string | number>> = [
     [`YÜK DEPOSU — KAR / ZARAR (P&L) VE FİNANS RAPORU (${ownerName})`],
-    [`Dönem: ${report.periodLabel}`, `Kapsam: ${report.scopeLabel}`],
+    [`Dönem: ${report.periodLabel}`, `Kapsam: ${report.scopeLabel}`, `Para Birimi: ${unitCode}`],
     [],
-    ['1. BRÜT GELİRLER (CİRO)', 'Tutar (TL)'],
+    ['1. BRÜT GELİRLER (CİRO)', `Tutar (${unitCode})`],
     ['Platform İhale Gelirleri (Net Hakediş)', report.platformIncome],
     ['Harici Yük / Navlun Gelirleri', report.externalIncome],
     ['Diğer Gelirler', report.otherIncome],
     ['TOPLAM BRÜT GELİR (A)', report.totalGrossIncome],
     [],
-    ['2. DOĞRUDAN SEFER / YOL MALİYETLERİ (COGS)', 'Tutar (TL)'],
+    ['2. DOĞRUDAN SEFER / YOL MALİYETLERİ (COGS)', `Tutar (${unitCode})`],
     ['Akaryakıt (Motorin/Benzin)', report.fuelCost],
     ['HGS / OGS / Köprü / Otoyol', report.tollsCost],
     ['Sürücü Harcırah & Yemek', report.driverAllowanceCost],
@@ -777,14 +833,14 @@ export function exportFinancePnlCsv(
     ['BRÜT OPERASYON KARI (B = A - COGS)', report.grossOperatingProfit],
     ['Brüt Kar Marjı (%)', report.grossMarginPct],
     [],
-    ['3. İŞLETME VE GENEL YÖNETİM GİDERLERİ (OPEX)', 'Tutar (TL)'],
+    ['3. İŞLETME VE GENEL YÖNETİM GİDERLERİ (OPEX)', `Tutar (${unitCode})`],
     ['Araç Bakım, Lastik, Sigorta, MTV & Muayene', report.vehicleMaintenanceAndInsuranceCost],
     ['Personel Maaş, Prim & SGK / Bağ-Kur', report.personnelAndSocialSecurityCost],
     ['Ofis, Kira, Muhasebe & Diğer Giderler', report.officeAndGeneralCost],
     ['TOPLAM İŞLETME GİDERİ (OPEX)', report.totalOpex],
     ['FAVÖK / EBITDA (C = B - OPEX)', report.ebitda],
     [],
-    ['4. VERGİ, KDV MAHSUPLAŞMA VE NET DÖNEM KARI', 'Tutar (TL)'],
+    ['4. VERGİ, KDV MAHSUPLAŞMA VE NET DÖNEM KARI', `Tutar (${unitCode})`],
     ['Hesaplanan KDV (Gelir)', report.outputVat],
     ['İndirilecek KDV (Gider)', report.inputVat],
     ['Net KDV Dengesi (+ Ödenecek / - Devreden)', report.netVatPayable],
@@ -798,10 +854,10 @@ export function exportFinancePnlCsv(
       'Kaynak',
       'Kart',
       'Kategori',
-      'Matrah (TL)',
+      `Matrah (${unitCode})`,
       'KDV Oranı (%)',
-      'KDV Tutarı (TL)',
-      'Brüt Tutar (TL)',
+      `KDV Tutarı (${unitCode})`,
+      `Brüt Tutar (${unitCode})`,
       'Kilometre',
       'Durum',
       'Açıklama',
@@ -989,13 +1045,17 @@ export function exportFinancePnlXlsx(
   vehicleAnalytics: VehicleUnitAnalytics[],
   transactions: FinanceTransaction[],
   cardTitleMap: Map<string, string>,
-  ownerName: string
+  ownerName: string,
+  currency?: AppCurrency
 ): string {
+  const activeCurrency = currency ?? getActiveCurrency();
+  const unitCode = getCurrencyTextCode(activeCurrency);
+  const perKmUnit = getCurrencyUnitPerKm(activeCurrency);
   const sheet1Rows: Array<Array<string | number>> = [
     [`YÜK DEPOSU — KURUMSAL KAR / ZARAR (P&L) TABLOSU`, ownerName],
-    ['Dönem', report.periodLabel, 'Kapsam', report.scopeLabel],
+    ['Dönem', report.periodLabel, 'Kapsam', `${report.scopeLabel} (${unitCode})`],
     [],
-    ['Kalem', 'Tutar (TL)', 'Not / Oran'],
+    ['Kalem', `Tutar (${unitCode})`, 'Not / Oran'],
     ['1. BRÜT GELİRLER (CİRO)', '', ''],
     ['Platform İhale Gelirleri (Net Hakediş)', report.platformIncome, 'Yük Deposu'],
     ['Harici Yük / Navlun Gelirleri', report.externalIncome, 'Platform Dışı'],
@@ -1028,16 +1088,16 @@ export function exportFinancePnlXlsx(
   const sheet2Rows: Array<Array<string | number>> = [
     [
       'Plaka / Araç',
-      'Toplam Gelir (TL)',
-      'Toplam Gider (TL)',
-      'Akaryakıt (TL)',
-      'HGS / Otoyol (TL)',
-      'Bakım / Sigorta (TL)',
-      'Net Kar / Zarar (TL)',
+      `Toplam Gelir (${unitCode})`,
+      `Toplam Gider (${unitCode})`,
+      `Akaryakıt (${unitCode})`,
+      `HGS / Otoyol (${unitCode})`,
+      `Bakım / Sigorta (${unitCode})`,
+      `Net Kar / Zarar (${unitCode})`,
       'Kar Marjı (%)',
       'İzlenen KM',
-      'KM Başı Yakıt (TL/km)',
-      'KM Başı Toplam (TL/km)',
+      `KM Başı Yakıt (${perKmUnit})`,
+      `KM Başı Toplam (${perKmUnit})`,
     ],
     ...vehicleAnalytics.map((v) => [
       v.plateNumber,
@@ -1061,10 +1121,10 @@ export function exportFinancePnlXlsx(
       'Kaynak',
       'Kart / Plaka',
       'Kategori',
-      'Matrah (TL)',
+      `Matrah (${unitCode})`,
       'KDV (%)',
-      'KDV Tutarı (TL)',
-      'Brüt Tutar (TL)',
+      `KDV Tutarı (${unitCode})`,
+      `Brüt Tutar (${unitCode})`,
       'KM',
       'Durum',
       'Açıklama',
@@ -1195,8 +1255,12 @@ async function ensureTurkishPdfFonts(doc: jsPDF): Promise<string> {
 export async function exportFinancePnlPdf(
   report: PnlReport,
   vehicleAnalytics: VehicleUnitAnalytics[],
-  ownerName: string
+  ownerName: string,
+  currency?: AppCurrency
 ): Promise<string> {
+  const activeCurrency = currency ?? getActiveCurrency();
+  const perKmUnit = getCurrencyUnitPerKm(activeCurrency);
+  const fmtPdf = (val: number) => formatCurrencyPdf(val, activeCurrency);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const fontName = await ensureTurkishPdfFonts(doc);
 
@@ -1210,8 +1274,8 @@ export async function exportFinancePnlPdf(
   doc.setFont(fontName, 'normal');
   doc.setFontSize(9);
   doc.text(`İşletme / Hesap: ${ownerName}`, 14, 19);
-  doc.text(`Dönem: ${report.periodLabel}  |  Kapsam: ${report.scopeLabel}`, 14, 24);
-  doc.text(`Oluşturulma: ${new Date().toLocaleDateString('tr-TR')}`, 160, 19);
+  doc.text(`Dönem: ${report.periodLabel}  |  Kapsam: ${report.scopeLabel}  |  Para Birimi: ${getCurrencyTextCode(activeCurrency)}`, 14, 24);
+  doc.text(`Oluşturulma: ${new Date().toLocaleDateString(getCurrencyLocale(activeCurrency))}`, 160, 19);
 
   let y = 36;
   const drawSectionHeader = (title: string) => {
@@ -1246,21 +1310,21 @@ export async function exportFinancePnlPdf(
   };
 
   drawSectionHeader('1. BRÜT GELİRLER (CİRO)');
-  drawRow('Platform İhale Gelirleri (Net Hakediş)', formatCurrencyTry(report.platformIncome));
-  drawRow('Harici Yük / Navlun Gelirleri', formatCurrencyTry(report.externalIncome));
-  drawRow('Diğer Gelirler', formatCurrencyTry(report.otherIncome));
-  drawRow('TOPLAM BRÜT GELİR (A)', formatCurrencyTry(report.totalGrossIncome), { bold: true });
+  drawRow('Platform İhale Gelirleri (Net Hakediş)', fmtPdf(report.platformIncome));
+  drawRow('Harici Yük / Navlun Gelirleri', fmtPdf(report.externalIncome));
+  drawRow('Diğer Gelirler', fmtPdf(report.otherIncome));
+  drawRow('TOPLAM BRÜT GELİR (A)', fmtPdf(report.totalGrossIncome), { bold: true });
   y += 2;
 
   drawSectionHeader('2. DOĞRUDAN SEFER / YOL MALİYETLERİ (COGS)');
-  drawRow('Akaryakıt (Motorin/Benzin)', formatCurrencyTry(report.fuelCost));
-  drawRow('HGS / OGS / Köprü / Otoyol', formatCurrencyTry(report.tollsCost));
-  drawRow('Sürücü Harcırah & Yemek', formatCurrencyTry(report.driverAllowanceCost));
-  drawRow('Yükleme / Boşaltma & Trafik Cezası', formatCurrencyTry(report.handlingAndFinesCost));
-  drawRow('TOPLAM DOĞRUDAN MALİYET (COGS)', formatCurrencyTry(report.totalCogs), { bold: true });
+  drawRow('Akaryakıt (Motorin/Benzin)', fmtPdf(report.fuelCost));
+  drawRow('HGS / OGS / Köprü / Otoyol', fmtPdf(report.tollsCost));
+  drawRow('Sürücü Harcırah & Yemek', fmtPdf(report.driverAllowanceCost));
+  drawRow('Yükleme / Boşaltma & Trafik Cezası', fmtPdf(report.handlingAndFinesCost));
+  drawRow('TOPLAM DOĞRUDAN MALİYET (COGS)', fmtPdf(report.totalCogs), { bold: true });
   drawRow(
     `BRÜT OPERASYON KARI (B = A - COGS)  [Marj: %${report.grossMarginPct}]`,
-    formatCurrencyTry(report.grossOperatingProfit),
+    fmtPdf(report.grossOperatingProfit),
     { bold: true, accent: report.grossOperatingProfit >= 0 ? 'profit' : 'loss' }
   );
   y += 2;
@@ -1268,28 +1332,28 @@ export async function exportFinancePnlPdf(
   drawSectionHeader('3. İŞLETME VE GENEL YÖNETİM GİDERLERİ (OPEX)');
   drawRow(
     'Araç Bakım, Lastik, Sigorta, MTV & Muayene',
-    formatCurrencyTry(report.vehicleMaintenanceAndInsuranceCost)
+    fmtPdf(report.vehicleMaintenanceAndInsuranceCost)
   );
   drawRow(
     'Personel Maaş, Prim & SGK / Bağ-Kur',
-    formatCurrencyTry(report.personnelAndSocialSecurityCost)
+    fmtPdf(report.personnelAndSocialSecurityCost)
   );
-  drawRow('Ofis, Kira, Muhasebe & Diğer Giderler', formatCurrencyTry(report.officeAndGeneralCost));
-  drawRow('TOPLAM İŞLETME GİDERİ (OPEX)', formatCurrencyTry(report.totalOpex), { bold: true });
-  drawRow('FAVÖK / EBITDA (C = B - OPEX)', formatCurrencyTry(report.ebitda), { bold: true });
+  drawRow('Ofis, Kira, Muhasebe & Diğer Giderler', fmtPdf(report.officeAndGeneralCost));
+  drawRow('TOPLAM İŞLETME GİDERİ (OPEX)', fmtPdf(report.totalOpex), { bold: true });
+  drawRow('FAVÖK / EBITDA (C = B - OPEX)', fmtPdf(report.ebitda), { bold: true });
   y += 2;
 
   drawSectionHeader('4. VERGİ, KDV MAHSUPLAŞMA VE NET DÖNEM KARI / ZARARI');
-  drawRow('Hesaplanan KDV (Gelirler)', formatCurrencyTry(report.outputVat));
-  drawRow('İndirilecek KDV (Giderler)', formatCurrencyTry(report.inputVat));
+  drawRow('Hesaplanan KDV (Gelirler)', fmtPdf(report.outputVat));
+  drawRow('İndirilecek KDV (Giderler)', fmtPdf(report.inputVat));
   drawRow(
     report.netVatPayable >= 0 ? 'Ödenecek Net KDV Dengesi' : 'Devreden KDV Dengesi',
-    formatCurrencyTry(Math.abs(report.netVatPayable))
+    fmtPdf(Math.abs(report.netVatPayable))
   );
-  drawRow('Vergi / KDV / Stopaj Ödemeleri', formatCurrencyTry(report.taxAndWithholdingCost));
+  drawRow('Vergi / KDV / Stopaj Ödemeleri', fmtPdf(report.taxAndWithholdingCost));
   drawRow(
     `NET DÖNEM KARI / ZARARI (D)  [Net Marj: %${report.netMarginPct}]`,
-    formatCurrencyTry(report.netPeriodProfit),
+    fmtPdf(report.netPeriodProfit),
     { bold: true, accent: report.netPeriodProfit >= 0 ? 'profit' : 'loss' }
   );
 
@@ -1300,7 +1364,7 @@ export async function exportFinancePnlPdf(
     } else {
       y += 5;
     }
-    drawSectionHeader('ARAÇ BAZLI KARLILIK VE BİRİM MALİYET (TL/KM) SIRALAMASI');
+    drawSectionHeader(`ARAÇ BAZLI KARLILIK VE BİRİM MALİYET (${perKmUnit.toUpperCase()}) SIRALAMASI`);
     doc.setFont(fontName, 'bold');
     doc.setFontSize(8);
     doc.setTextColor(71, 85, 105);
@@ -1309,7 +1373,7 @@ export async function exportFinancePnlPdf(
     doc.text('Gider', 106, y, { align: 'right' });
     doc.text('Net Kar', 140, y, { align: 'right' });
     doc.text('Marj', 160, y, { align: 'right' });
-    doc.text('Yakıt TL/km', 194, y, { align: 'right' });
+    doc.text(`Yakıt ${perKmUnit}`, 194, y, { align: 'right' });
     y += 5;
 
     doc.setFont(fontName, 'normal');
@@ -1320,13 +1384,13 @@ export async function exportFinancePnlPdf(
       }
       doc.setTextColor(15, 23, 42);
       doc.text(v.plateNumber.slice(0, 18), 16, y);
-      doc.text(formatCurrencyTry(v.totalIncome), 74, y, { align: 'right' });
-      doc.text(formatCurrencyTry(v.totalExpense), 106, y, { align: 'right' });
+      doc.text(fmtPdf(v.totalIncome), 74, y, { align: 'right' });
+      doc.text(fmtPdf(v.totalExpense), 106, y, { align: 'right' });
       doc.setTextColor(v.netProfit >= 0 ? 5 : 220, v.netProfit >= 0 ? 150 : 38, v.netProfit >= 0 ? 105 : 38);
-      doc.text(formatCurrencyTry(v.netProfit), 140, y, { align: 'right' });
+      doc.text(fmtPdf(v.netProfit), 140, y, { align: 'right' });
       doc.setTextColor(30, 41, 59);
       doc.text(`%${v.marginPct}`, 160, y, { align: 'right' });
-      doc.text(v.fuelCostPerKm !== null ? `₺${v.fuelCostPerKm.toFixed(2)}` : '-', 194, y, {
+      doc.text(v.fuelCostPerKm !== null ? fmtPdf(v.fuelCostPerKm) : '-', 194, y, {
         align: 'right',
       });
       y += 5.5;

@@ -60,6 +60,11 @@ import {
   type VatRate,
 } from './finance-accounting';
 import {
+  convertCurrencyAmount,
+  formatBidAmountWithConversion,
+  getDailyExchangeRate,
+} from './exchange-rates';
+import {
   getPaymentBadgeLabel,
   getPaymentTermShortLabel,
   isDeferredPaymentTerm,
@@ -71,6 +76,15 @@ import {
   findCarrierSubMerchantProfile,
   loadBddkFinanceState,
 } from './bddk-finance-store';
+import { isDemoSessionActive } from './demo-session';
+import { handleDemoApiFetch } from './demo-sandbox-api';
+import {
+  formatAmountInWords,
+  formatCurrency,
+  formatCurrencyWhole,
+  getActiveCurrency,
+  normalizeCurrency,
+} from './currency';
 
 const VERIFIED_ADMIN_EMAIL = 'pedroalenzinho@gmail.com';
 
@@ -475,6 +489,8 @@ function mapContractPartyDetails(c: DocumentData, load?: DocumentData, assign?: 
   const requestCode = resolveEntityCode(assign?.requestCode ?? load?.requestCode, 'TLP', reqId);
   const tripCode = resolveEntityCode(assign?.tripCode ?? load?.tripCode, 'TRP', reqId);
   const priceNum = Number(c.price ?? 0);
+  const currency = normalizeCurrency(c.currency ?? load?.currency, 'TRY');
+  const targetCurrency = normalizeCurrency(c.targetCurrency ?? load?.currency, currency);
   const paymentMethod = normalizeLoadPaymentMethod(
     (c.paymentMethod as string | null) ?? (load?.paymentMethod as string | null)
   );
@@ -505,7 +521,12 @@ function mapContractPartyDetails(c: DocumentData, load?: DocumentData, assign?: 
     weightKg: String(
       c.weightKgText ?? (typeof load?.weightKg === 'number' ? `${load.weightKg.toLocaleString('tr-TR')} kg` : '-')
     ),
-    agreedPrice: `${priceNum.toLocaleString('tr-TR')} TL + KDV`,
+    agreedPrice: `${formatCurrency(priceNum, currency)} (${formatAmountInWords(priceNum, currency)}) + KDV`,
+    currency,
+    targetCurrency,
+    exchangeRate: typeof c.exchangeRate === 'number' ? c.exchangeRate : 1,
+    convertedPrice: typeof c.convertedPrice === 'number' ? c.convertedPrice : priceNum,
+    exchangeRateDate: (c.exchangeRateDate as string | null) ?? null,
     targetDate: String(c.targetDate ?? load?.targetDate ?? formatTurkishDate(toIso(c.createdAt))),
     paymentMethod,
     paymentTerm,
@@ -804,6 +825,9 @@ export async function firestoreApiFetch<T>(
   rawPath: string,
   options: RequestInit = {}
 ): Promise<T> {
+  if (isDemoSessionActive()) {
+    return handleDemoApiFetch<T>(rawPath, options);
+  }
   const method = (options.method || 'GET').toUpperCase();
   const url = new URL(rawPath, window.location.origin);
   const pathname = url.pathname;
@@ -1429,7 +1453,11 @@ export async function firestoreApiFetch<T>(
       .map((l) => {
         const loadOffers = offers.filter((o) => o.requestId === l.id && o.status !== 'withdrawn');
         const prices = loadOffers
-          .map((o) => Number(o.price))
+          .map((o) =>
+            typeof o.convertedAmount === 'number' && o.convertedAmount > 0
+              ? Number(o.convertedAmount)
+              : Number(o.price)
+          )
           .filter((n) => Number.isFinite(n) && n > 0);
         const statusStr = String(l.status ?? 'open');
         const hasTrip =
@@ -1466,12 +1494,13 @@ export async function firestoreApiFetch<T>(
             typeof l.auctionExtendedCount === 'number' ? l.auctionExtendedCount : 0,
           lastExtensionAt: typeof l.lastExtensionAt === 'string' ? l.lastExtensionAt : null,
           finalPrice: typeof l.finalPrice === 'number' ? l.finalPrice : null,
+          budgetAmount: typeof l.budgetAmount === 'number' ? l.budgetAmount : null,
+          currency: normalizeCurrency(l.currency, 'TRY'),
           paymentMethod: normalizeLoadPaymentMethod(l.paymentMethod as string | null),
           paymentTerm: normalizeLoadPaymentTerm(
             l.paymentTerm as string | null,
             normalizeLoadPaymentMethod(l.paymentMethod as string | null)
           ),
-          isOfficial: typeof l.isOfficial === 'boolean' ? l.isOfficial : null,
           status: statusStr,
           customerName: String(l.customerName ?? 'Müşteri'),
           carrierName: (l.assignedCarrierName as string | null) ?? null,
@@ -1579,9 +1608,10 @@ export async function firestoreApiFetch<T>(
           auctionDurationMinutes,
           auctionEndsAt,
           auctionExtendedCount: 0,
+          currency: normalizeCurrency(body.currency, getActiveCurrency()),
+          budgetAmount: toOptionalPositive(body.budgetAmount),
           paymentMethod,
           paymentTerm,
-          isOfficial: typeof body.isOfficial === 'boolean' ? body.isOfficial : undefined,
           status: 'open',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -1678,12 +1708,17 @@ export async function firestoreApiFetch<T>(
       ).catch(() => null),
     ]);
 
+    const detailLoadCurrency = normalizeCurrency(l.currency, 'TRY');
     const sortedOffersRaw = sortBidsReverseAuction(
       offersAll
         .filter((o) => o.requestId === requestId)
         .map((o) => ({
           id: o.id,
           amount: Number(o.price ?? 0),
+          convertedAmount:
+            typeof o.convertedAmount === 'number' && o.convertedAmount > 0
+              ? Number(o.convertedAmount)
+              : Number(o.price ?? 0),
           createdAt: toIso(o.createdAt),
           raw: o,
         }))
@@ -1693,11 +1728,16 @@ export async function firestoreApiFetch<T>(
       (rankSnap?.docs ?? [])
         .map((d) => {
           const r = d.data();
+          const normAmt =
+            typeof r.convertedAmount === 'number' && r.convertedAmount > 0
+              ? Number(r.convertedAmount)
+              : Number(r.amount ?? 0);
           return {
             id: d.id,
             offerId: String(r.offerId ?? d.id),
             bidderId: String(r.bidderId ?? ''),
-            amount: Number(r.amount ?? 0),
+            amount: normAmt,
+            convertedAmount: normAmt,
             status: String(r.status ?? 'pending'),
             createdAt: toIso(r.createdAt),
           };
@@ -1720,6 +1760,14 @@ export async function firestoreApiFetch<T>(
           : typeof p?.rating === 'number'
           ? p.rating
           : 4.8;
+      const offerCurrency = normalizeCurrency(o.currency ?? detailLoadCurrency, detailLoadCurrency);
+      const offerTargetCurrency = normalizeCurrency(o.targetCurrency ?? detailLoadCurrency, detailLoadCurrency);
+      const offerPrice = Number(o.price ?? 0);
+      const offerConverted =
+        typeof o.convertedAmount === 'number' && o.convertedAmount > 0
+          ? Number(o.convertedAmount)
+          : offerPrice;
+      const offerRate = typeof o.exchangeRate === 'number' && o.exchangeRate > 0 ? o.exchangeRate : 1;
       return {
         id: o.id,
         rank,
@@ -1732,7 +1780,12 @@ export async function firestoreApiFetch<T>(
         estimatedDelivery: (o.estimatedDelivery as string | null) ?? null,
         vehiclePlate: (o.vehiclePlate as string | null) ?? null,
         vehicleBrandModel: (o.vehicleBrandModel as string | null) ?? null,
-        price: Number(o.price ?? 0),
+        price: offerPrice,
+        amount: offerPrice,
+        currency: offerCurrency,
+        targetCurrency: offerTargetCurrency,
+        exchangeRate: offerRate,
+        convertedAmount: offerConverted,
         counterPrice: null,
         counterBy: null,
         message: (o.message as string | null) ?? null,
@@ -2054,7 +2107,9 @@ export async function firestoreApiFetch<T>(
         (l.assignedCarrierId && (x.carrierId === l.assignedCarrierId || x.id === l.assignedCarrierId))
     );
 
-    const prices = loadOffers.filter((o) => o.status !== 'withdrawn').map((o) => o.price);
+    const prices = loadOffers
+      .filter((o) => o.status !== 'withdrawn')
+      .map((o) => o.convertedAmount ?? o.price);
     const lowestOffer =
       activeBidRanks.length > 0
         ? activeBidRanks[0].amount
@@ -2175,6 +2230,8 @@ export async function firestoreApiFetch<T>(
           typeof l.auctionExtendedCount === 'number' ? l.auctionExtendedCount : 0,
         lastExtensionAt: typeof l.lastExtensionAt === 'string' ? l.lastExtensionAt : null,
         finalPrice: typeof l.finalPrice === 'number' ? l.finalPrice : null,
+        budgetAmount: typeof l.budgetAmount === 'number' ? l.budgetAmount : null,
+        currency: normalizeCurrency(l.currency, 'TRY'),
         paymentStatus: (l.paymentStatus as string | null) ?? null,
         paymentMethod: normalizeLoadPaymentMethod(l.paymentMethod as string | null),
         paymentTerm: normalizeLoadPaymentTerm(
@@ -2285,21 +2342,26 @@ export async function firestoreApiFetch<T>(
       );
     }
 
-    // 3. Minimum Decrement Step (%2 or ₺50 lower than current lowest active bid)
+    const loadCurrency = normalizeCurrency(load.currency, 'TRY');
+    const bidCurrency = normalizeCurrency(body.currency ?? loadCurrency, loadCurrency);
+    const rateDoc = await getDailyExchangeRate();
+    const conv = convertCurrencyAmount(price, bidCurrency, loadCurrency, rateDoc.eurToTry);
+
+    // 3. Minimum Decrement Step (%2 or 50 units lower than current lowest active bid in load currency)
     const rankSnap = await getDocs(
       query(collection(db, 'load_requests', requestId, 'bid_ranks'), where('requestId', '==', requestId), limit(100))
     ).catch(() => null);
     const activeRankAmounts = (rankSnap?.docs ?? [])
       .map((d) => d.data())
-      .filter((r) => r.status === 'pending' && Number(r.amount) > 0)
-      .map((r) => Number(r.amount));
+      .filter((r) => r.status === 'pending' && Number(r.convertedAmount ?? r.amount) > 0)
+      .map((r) => Number(r.convertedAmount ?? r.amount));
     const currentLowest = activeRankAmounts.length > 0 ? Math.min(...activeRankAmounts) : null;
     if (currentLowest !== null) {
       const minStep = getMinimumDecrementStep(currentLowest);
       const maxAllowed = getMinimumNextAllowedBid(currentLowest);
-      if (price > maxAllowed) {
+      if (conv.convertedAmount > maxAllowed) {
         throw new Error(
-          `Yeni teklif mevcut en düşük tekliften (₺${currentLowest.toLocaleString('tr-TR')}) en az %2 veya ₺50 (en az ₺${minStep.toLocaleString('tr-TR')}) daha düşük olmalıdır. En yüksek geçerli teklif: ₺${maxAllowed.toLocaleString('tr-TR')}.`
+          `Yeni teklif (ilan para birimi karşılığı: ${formatCurrency(conv.convertedAmount, loadCurrency)}) mevcut en düşük tekliften (${formatCurrencyWhole(currentLowest, loadCurrency)}) en az %2 veya ${formatCurrencyWhole(50, loadCurrency)} (en az ${formatCurrencyWhole(minStep, loadCurrency)}) daha düşük olmalıdır. En yüksek geçerli karşılık: ${formatCurrencyWhole(maxAllowed, loadCurrency)}.`
         );
       }
     }
@@ -2346,7 +2408,12 @@ export async function firestoreApiFetch<T>(
     if (pendingDoc) {
       offerId = pendingDoc.id;
       const updatePayload: Record<string, unknown> = {
-        price,
+        price: conv.amount,
+        amount: conv.amount,
+        currency: conv.currency,
+        targetCurrency: conv.targetCurrency,
+        exchangeRate: conv.exchangeRate,
+        convertedAmount: conv.convertedAmount,
         status: 'pending',
         vehicleId: vehicleId ?? deleteField(),
         vehiclePlate: vehiclePlate ?? deleteField(),
@@ -2364,7 +2431,12 @@ export async function firestoreApiFetch<T>(
       const existingRank = await getDoc(rankRef).catch(() => null);
       if (existingRank?.exists()) {
         batch.update(rankRef, {
-          amount: price,
+          amount: conv.convertedAmount,
+          originalAmount: conv.amount,
+          currency: conv.currency,
+          targetCurrency: conv.targetCurrency,
+          exchangeRate: conv.exchangeRate,
+          convertedAmount: conv.convertedAmount,
           status: 'pending',
           updatedAt: serverTimestamp(),
         });
@@ -2373,7 +2445,12 @@ export async function firestoreApiFetch<T>(
           offerId,
           requestId,
           bidderId: uid,
-          amount: price,
+          amount: conv.convertedAmount,
+          originalAmount: conv.amount,
+          currency: conv.currency,
+          targetCurrency: conv.targetCurrency,
+          exchangeRate: conv.exchangeRate,
+          convertedAmount: conv.convertedAmount,
           status: 'pending',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -2398,7 +2475,12 @@ export async function firestoreApiFetch<T>(
           carrierBankAccountHolder,
           carrierBankName,
           carrierIban,
-          price,
+          price: conv.amount,
+          amount: conv.amount,
+          currency: conv.currency,
+          targetCurrency: conv.targetCurrency,
+          exchangeRate: conv.exchangeRate,
+          convertedAmount: conv.convertedAmount,
           message: cleanMsg,
           status: 'pending',
           createdAt: serverTimestamp(),
@@ -2409,7 +2491,12 @@ export async function firestoreApiFetch<T>(
         offerId,
         requestId,
         bidderId: uid,
-        amount: price,
+        amount: conv.convertedAmount,
+        originalAmount: conv.amount,
+        currency: conv.currency,
+        targetCurrency: conv.targetCurrency,
+        exchangeRate: conv.exchangeRate,
+        convertedAmount: conv.convertedAmount,
         status: 'pending',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -2419,7 +2506,7 @@ export async function firestoreApiFetch<T>(
     // 4. Anti-Sniping (+60s auto-extension if < 60s left on new lowest bid)
     let auctionExtended = false;
     let newAuctionEndsAt: string | null = auctionEndsAtIso;
-    const isNewLowest = currentLowest === null || price < currentLowest;
+    const isNewLowest = currentLowest === null || conv.convertedAmount < currentLowest;
     if (
       isNewLowest &&
       auctionEndMs !== null &&
@@ -2440,6 +2527,12 @@ export async function firestoreApiFetch<T>(
 
     try {
       await batch.commit();
+      const bidLabel = formatBidAmountWithConversion(
+        conv.amount,
+        conv.currency,
+        conv.convertedAmount,
+        conv.targetCurrency
+      ).combined;
       await pushNotification(
         String(load.customerId),
         uid,
@@ -2448,7 +2541,7 @@ export async function firestoreApiFetch<T>(
           : pendingDoc
           ? 'Teklif Güncellendi'
           : 'Yeni Teklif Geldi',
-        `${carrierName} · ${price.toLocaleString('tr-TR')} TL (${load.title})${
+        `${carrierName} · ${bidLabel} (${load.title})${
           auctionExtended ? ' · Yeni teklif geldi, süre 1 dakika uzatıldı.' : ''
         }`,
         '/gelen-teklifler'
@@ -3176,6 +3269,10 @@ export async function firestoreApiFetch<T>(
           .map((o) => ({
             id: o.id,
             amount: Number(o.price ?? 0),
+            convertedAmount:
+              typeof o.convertedAmount === 'number' && o.convertedAmount > 0
+                ? Number(o.convertedAmount)
+                : Number(o.price ?? 0),
             createdAt: toIso(o.createdAt),
             status: String(o.status ?? 'pending'),
           }))
@@ -3199,6 +3296,13 @@ export async function firestoreApiFetch<T>(
             : typeof p?.rating === 'number'
             ? p.rating
             : 4.8;
+        const offerCurrency = normalizeCurrency(o.currency ?? load?.currency, 'TRY');
+        const targetCurrency = normalizeCurrency(o.targetCurrency ?? load?.currency, offerCurrency);
+        const offerPrice = Number(o.price ?? 0);
+        const convertedAmount =
+          typeof o.convertedAmount === 'number' && o.convertedAmount > 0
+            ? Number(o.convertedAmount)
+            : offerPrice;
         return {
           id: o.id,
           requestId: rid,
@@ -3224,7 +3328,12 @@ export async function firestoreApiFetch<T>(
           rank: rInfo.rank,
           totalForLoad: rInfo.totalForLoad,
           isBestPrice: rInfo.rank === 1 && (o.status === 'pending' || o.status === 'accepted'),
-          price: Number(o.price ?? 0),
+          price: offerPrice,
+          amount: offerPrice,
+          currency: offerCurrency,
+          targetCurrency,
+          exchangeRate: typeof o.exchangeRate === 'number' && o.exchangeRate > 0 ? o.exchangeRate : 1,
+          convertedAmount,
           counterPrice: null,
           counterBy: null,
           message: (o.message as string | null) ?? null,
@@ -3234,7 +3343,7 @@ export async function firestoreApiFetch<T>(
       })
       .sort((a, b) => {
         if (a.requestId !== b.requestId) return a.requestId.localeCompare(b.requestId);
-        if (a.price !== b.price) return a.price - b.price;
+        if (a.convertedAmount !== b.convertedAmount) return a.convertedAmount - b.convertedAmount;
         return a.createdAt.localeCompare(b.createdAt);
       });
     return incoming as unknown as T;
@@ -3315,6 +3424,13 @@ export async function firestoreApiFetch<T>(
       const load = loadMap.get(rid);
       const board = ranksByRequest.get(rid) ?? [];
       const myIdx = board.findIndex((r) => r.offerId === o.id || r.bidderId === uid);
+      const offerCurrency = normalizeCurrency(o.currency ?? load?.currency, 'TRY');
+      const targetCurrency = normalizeCurrency(o.targetCurrency ?? load?.currency, offerCurrency);
+      const offerPrice = Number(o.price ?? 0);
+      const convertedAmount =
+        typeof o.convertedAmount === 'number' && o.convertedAmount > 0
+          ? Number(o.convertedAmount)
+          : offerPrice;
       return {
         id: o.id,
         requestId: rid,
@@ -3332,7 +3448,12 @@ export async function firestoreApiFetch<T>(
         rank: myIdx >= 0 ? myIdx + 1 : null,
         totalBids: board.length,
         leaderAmount: board.length > 0 ? board[0].amount : null,
-        price: Number(o.price ?? 0),
+        price: offerPrice,
+        amount: offerPrice,
+        currency: offerCurrency,
+        targetCurrency,
+        exchangeRate: typeof o.exchangeRate === 'number' && o.exchangeRate > 0 ? o.exchangeRate : 1,
+        convertedAmount,
         counterPrice: null,
         counterBy: null,
         message: (o.message as string | null) ?? null,
@@ -3395,31 +3516,48 @@ export async function firestoreApiFetch<T>(
         );
       }
 
-      // 3. Minimum decrement (%2 or ₺50 below lowest active bid)
+      const loadCurrency = normalizeCurrency(load.currency, 'TRY');
+      const bidCurrency = normalizeCurrency(body.currency ?? offer.currency ?? loadCurrency, loadCurrency);
+      const rateDoc = await getDailyExchangeRate();
+      const conv = convertCurrencyAmount(counterPrice, bidCurrency, loadCurrency, rateDoc.eurToTry);
+
+      // 3. Minimum decrement (%2 or 50 units below lowest active bid in load currency)
       const rankListSnap = await getDocs(
         query(collection(db, 'load_requests', requestId, 'bid_ranks'), where('requestId', '==', requestId), limit(100))
       ).catch(() => null);
       const activeRankAmounts = (rankListSnap?.docs ?? [])
         .map((d) => d.data())
-        .filter((r) => r.status === 'pending' && Number(r.amount) > 0)
-        .map((r) => Number(r.amount));
+        .filter((r) => r.status === 'pending' && Number(r.convertedAmount ?? r.amount) > 0)
+        .map((r) => Number(r.convertedAmount ?? r.amount));
       const currentLowest = activeRankAmounts.length > 0 ? Math.min(...activeRankAmounts) : null;
       if (currentLowest !== null) {
         const minStep = getMinimumDecrementStep(currentLowest);
         const maxAllowed = getMinimumNextAllowedBid(currentLowest);
-        if (counterPrice > maxAllowed) {
+        if (conv.convertedAmount > maxAllowed) {
           throw new Error(
-            `Yeni teklif mevcut en düşük tekliften (₺${currentLowest.toLocaleString('tr-TR')}) en az %2 veya ₺50 (en az ₺${minStep.toLocaleString('tr-TR')}) daha düşük olmalıdır. En yüksek geçerli teklif: ₺${maxAllowed.toLocaleString('tr-TR')}.`
+            `Yeni teklif (ilan para birimi karşılığı: ${formatCurrency(conv.convertedAmount, loadCurrency)}) mevcut en düşük tekliften (${formatCurrencyWhole(currentLowest, loadCurrency)}) en az %2 veya ${formatCurrencyWhole(50, loadCurrency)} (en az ${formatCurrencyWhole(minStep, loadCurrency)}) daha düşük olmalıdır. En yüksek geçerli karşılık: ${formatCurrencyWhole(maxAllowed, loadCurrency)}.`
           );
         }
       }
+
+      const bidFormatted = formatBidAmountWithConversion(
+        conv.amount,
+        conv.currency,
+        conv.convertedAmount,
+        conv.targetCurrency
+      ).combined;
 
       const cleanEst = cleanString(body.estimatedDelivery, 80);
       const cleanNote = cleanString(body.message, 1000);
       const batch = writeBatch(db);
       const offerUpdate: Record<string, unknown> = {
-        price: counterPrice,
-        message: cleanNote ?? `Güncel teklif: ${counterPrice.toLocaleString('tr-TR')} TL`,
+        price: conv.amount,
+        amount: conv.amount,
+        currency: conv.currency,
+        targetCurrency: conv.targetCurrency,
+        exchangeRate: conv.exchangeRate,
+        convertedAmount: conv.convertedAmount,
+        message: cleanNote ?? `Güncel teklif: ${bidFormatted}`,
         status: 'pending',
         updatedAt: serverTimestamp(),
       };
@@ -3430,7 +3568,12 @@ export async function firestoreApiFetch<T>(
       const rankSnap = await getDoc(rankRef).catch(() => null);
       if (rankSnap?.exists()) {
         batch.update(rankRef, {
-          amount: counterPrice,
+          amount: conv.convertedAmount,
+          originalAmount: conv.amount,
+          currency: conv.currency,
+          targetCurrency: conv.targetCurrency,
+          exchangeRate: conv.exchangeRate,
+          convertedAmount: conv.convertedAmount,
           status: 'pending',
           updatedAt: serverTimestamp(),
         });
@@ -3439,7 +3582,12 @@ export async function firestoreApiFetch<T>(
           offerId,
           requestId,
           bidderId: uid,
-          amount: counterPrice,
+          amount: conv.convertedAmount,
+          originalAmount: conv.amount,
+          currency: conv.currency,
+          targetCurrency: conv.targetCurrency,
+          exchangeRate: conv.exchangeRate,
+          convertedAmount: conv.convertedAmount,
           status: 'pending',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -3449,7 +3597,7 @@ export async function firestoreApiFetch<T>(
       // 4. Anti-Sniping (+60s auto-extension if < 60s left on new lowest bid)
       let auctionExtended = false;
       let newAuctionEndsAt: string | null = auctionEndsAtIso;
-      const isNewLowest = currentLowest === null || counterPrice < currentLowest;
+      const isNewLowest = currentLowest === null || conv.convertedAmount < currentLowest;
       if (
         isNewLowest &&
         auctionEndMs !== null &&
@@ -3474,7 +3622,7 @@ export async function firestoreApiFetch<T>(
           String(offer.customerId),
           uid,
           auctionExtended ? 'Son Dakika Teklifi — Süre +1 Dakika Uzatıldı' : 'Teklif Yenilendi',
-          `${offer.carrierName} teklifini ${counterPrice.toLocaleString('tr-TR')} TL olarak güncelledi.${
+          `${offer.carrierName} teklifini ${bidFormatted} olarak güncelledi.${
             auctionExtended ? ' Yeni teklif geldi, süre 1 dakika uzatıldı.' : ''
           }`,
           '/gelen-teklifler'
@@ -3491,6 +3639,8 @@ export async function firestoreApiFetch<T>(
     } else {
       // Customer counter-offer: notify carrier & log in load chat (firestore.rules locks customer offer updates to status only)
       const requestId = String(offer.requestId);
+      const offerCurrency = normalizeCurrency(offer.currency, 'TRY');
+      const formattedCounter = formatCurrency(counterPrice, offerCurrency);
       const msgRef = doc(collection(db, 'load_requests', requestId, 'messages'));
       try {
         await setDoc(msgRef, {
@@ -3498,7 +3648,7 @@ export async function firestoreApiFetch<T>(
           senderId: uid,
           participantIds: Array.from(new Set([uid, String(offer.carrierId)])),
           kind: 'user',
-          content: `Müşteri karşı teklifi: ${counterPrice.toLocaleString('tr-TR')} TL`,
+          content: `Müşteri karşı teklifi: ${formattedCounter}`,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -3506,7 +3656,7 @@ export async function firestoreApiFetch<T>(
           String(offer.carrierId),
           uid,
           'Müşteriden Karşı Teklif',
-          `Müşteri ${counterPrice.toLocaleString('tr-TR')} TL karşı teklif iletti.`,
+          `Müşteri ${formattedCounter} karşı teklif iletti.`,
           '/tekliflerim'
         );
         return { ok: true } as unknown as T;
@@ -3792,6 +3942,7 @@ export async function firestoreApiFetch<T>(
       }
       carrierBankAccountHolder = carrierBankAccountHolder ?? carrierTitle;
 
+      const contractCurrency = normalizeCurrency(load.currency ?? offer.currency, 'TRY');
       const partyDetails: ContractPartyDetails = {
         contractDate: formatTurkishDate(),
         requestCode,
@@ -3811,7 +3962,14 @@ export async function firestoreApiFetch<T>(
         deliveryAddress: destinationText,
         cargoType: cargoTypeText,
         weightKg: weightText,
-        agreedPrice: `${agreedPriceNum.toLocaleString('tr-TR')} TL + KDV`,
+        agreedPrice: `${formatCurrency(agreedPriceNum, contractCurrency)} (${formatAmountInWords(agreedPriceNum, contractCurrency)}) + KDV`,
+        currency: contractCurrency,
+        targetCurrency: normalizeCurrency(offer.targetCurrency ?? load.currency, contractCurrency),
+        exchangeRate: typeof offer.exchangeRate === 'number' && offer.exchangeRate > 0 ? offer.exchangeRate : 1,
+        convertedPrice:
+          typeof offer.convertedAmount === 'number' && offer.convertedAmount > 0
+            ? Number(offer.convertedAmount)
+            : agreedPriceNum,
         targetDate: targetDateText,
         paymentMethod: loadPaymentMethod,
         paymentTerm: loadPaymentTerm,
@@ -3835,6 +3993,10 @@ export async function firestoreApiFetch<T>(
           customerId: String(load.customerId),
           carrierId: String(offer.carrierId),
           price: agreedPriceNum,
+          currency: contractCurrency,
+          targetCurrency: partyDetails.targetCurrency,
+          exchangeRate: partyDetails.exchangeRate,
+          convertedPrice: partyDetails.convertedPrice,
           paymentMethod: loadPaymentMethod,
           paymentTerm: loadPaymentTerm,
           carrierBankAccountHolder: carrierBankAccountHolder?.slice(0, 160),
@@ -4006,6 +4168,7 @@ export async function firestoreApiFetch<T>(
           customerId: String(c.customerId ?? ''),
           carrierId: String(c.carrierId ?? ''),
           price: Number(c.price ?? 0),
+          currency: normalizeCurrency(c.currency ?? load?.currency, 'TRY'),
           templateVersion: typeof c.templateVersion === 'number' ? c.templateVersion : 1,
           contentHtml: (c.contentHtml as string | null) ?? null,
           content: String(c.content ?? ''),
@@ -5457,6 +5620,7 @@ export async function firestoreApiFetch<T>(
     title: String(d.title ?? 'Finans Kartı'),
     plateNumber: (d.plateNumber as string | null) ?? null,
     driverId: (d.driverId as string | null) ?? null,
+    currency: normalizeCurrency(d.currency, 'TRY'),
     totalIncome: round2(Number(d.totalIncome ?? 0)),
     totalExpense: round2(Number(d.totalExpense ?? 0)),
     netBalance: round2(Number(d.netBalance ?? 0)),
@@ -5474,6 +5638,7 @@ export async function firestoreApiFetch<T>(
     type: (d.type as FinanceTransactionType) ?? 'EXPENSE',
     source: (d.source as FinanceTransactionSource) ?? 'MANUAL_ENTRY',
     category: String(d.category ?? 'Diğer Giderler'),
+    currency: normalizeCurrency(d.currency, 'TRY'),
     amount: round2(Number(d.amount ?? 0)),
     vatRate: (Number(d.vatRate) === 10 ? 10 : Number(d.vatRate) === 20 ? 20 : 0) as VatRate,
     vatAmount: round2(Number(d.vatAmount ?? 0)),
@@ -5563,6 +5728,7 @@ export async function firestoreApiFetch<T>(
         title: ownerDisplayTitle.slice(0, 160),
         plateNumber: null,
         driverId: isCompanyOwner ? null : ownerId,
+        currency: getActiveCurrency(),
         totalIncome: 0,
         totalExpense: 0,
         netBalance: 0,
@@ -5682,6 +5848,7 @@ export async function firestoreApiFetch<T>(
       type: 'INCOME',
       source: 'PLATFORM_SETTLEMENT',
       category: 'Platform İhale Geliri (Net)',
+      currency: normalizeCurrency(stl.currency, 'TRY'),
       amount: vat.amount,
       vatRate: vat.vatRate,
       vatAmount: vat.vatAmount,
@@ -5932,6 +6099,7 @@ export async function firestoreApiFetch<T>(
         title,
         plateNumber,
         driverId,
+        currency: normalizeCurrency(body.currency, getActiveCurrency()),
         totalIncome: 0,
         totalExpense: 0,
         netBalance: 0,
@@ -6022,6 +6190,7 @@ export async function firestoreApiFetch<T>(
         type,
         source,
         category,
+        currency: normalizeCurrency(body.currency, getActiveCurrency()),
         amount: vat.amount,
         vatRate: vat.vatRate,
         vatAmount: vat.vatAmount,

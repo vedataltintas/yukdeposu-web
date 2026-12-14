@@ -19,12 +19,14 @@ import {
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { apiFetch } from '@/lib/api';
+import { formatCurrency, type AppCurrency } from '@/lib/currency';
 import { generateQrMatrix } from '@/lib/qr-encoder';
 
 export interface LoadSettlementInfo {
   id: string;
   settlementCode: string;
   finalPrice: number;
+  currency?: AppCurrency | string | null;
   commissionRate: number;
   commissionAmount: number;
   netPayoutAmount: number;
@@ -41,6 +43,7 @@ export interface DualPinLoadData {
   deliveryLat?: number | null;
   deliveryLng?: number | null;
   finalPrice?: number | null;
+  currency?: AppCurrency | string | null;
   paymentStatus?: string | null;
   pickupPin?: string | null;
   deliveryPin?: string | null;
@@ -449,10 +452,11 @@ export const DualPinVerificationCard: React.FC<DualPinVerificationCardProps> = (
       setPinInput('');
       setPodPhotoUrl(null);
       stopScanner();
+      const settlementCurrency = res.settlement?.currency ?? load.currency ?? (lang === 'en' ? 'EUR' : 'TRY');
       const payoutMsg = res.settlement
         ? lang === 'tr'
-          ? ` Hakediş oluşturuldu: Net ₺${res.settlement.netPayoutAmount.toLocaleString('tr-TR')} (%5 komisyon: ₺${res.settlement.commissionAmount.toLocaleString('tr-TR')}).`
-          : ` Settlement recorded: Net ₺${res.settlement.netPayoutAmount.toLocaleString('en-US')} (5% fee: ₺${res.settlement.commissionAmount.toLocaleString('en-US')}).`
+          ? ` Hakediş oluşturuldu: Net ${formatCurrency(res.settlement.netPayoutAmount, settlementCurrency)} (%5 komisyon: ${formatCurrency(res.settlement.commissionAmount, settlementCurrency)}).`
+          : ` Settlement recorded: Net ${formatCurrency(res.settlement.netPayoutAmount, settlementCurrency)} (5% fee: ${formatCurrency(res.settlement.commissionAmount, settlementCurrency)}).`
         : '';
       onVerified(
         (lang === 'tr' ? 'Teslimat doğrulandı ve tamamlandı!' : 'Delivery verified and completed!') +
@@ -975,8 +979,11 @@ export const DualPinVerificationCard: React.FC<DualPinVerificationCardProps> = (
                   <div className="text-[10px] font-semibold text-slate-500">
                     {lang === 'tr' ? 'Final Tutar' : 'Final Price'}
                   </div>
-                  <div className="text-sm font-black text-slate-900">
-                    ₺{settlement.finalPrice.toLocaleString(lang === 'en' ? 'en-US' : 'tr-TR')}
+                  <div className="text-sm font-black text-slate-900 tabular-nums">
+                    {formatCurrency(
+                      settlement.finalPrice,
+                      settlement.currency ?? load.currency ?? (lang === 'en' ? 'EUR' : 'TRY'),
+                    )}
                   </div>
                 </div>
                 <div className="rounded-lg bg-amber-50/70 p-2 border border-amber-100">
@@ -985,16 +992,23 @@ export const DualPinVerificationCard: React.FC<DualPinVerificationCardProps> = (
                       ? `Komisyon (%${Math.round(settlement.commissionRate * 100)})`
                       : `Fee (${Math.round(settlement.commissionRate * 100)}%)`}
                   </div>
-                  <div className="text-sm font-black text-amber-800">
-                    -₺{settlement.commissionAmount.toLocaleString(lang === 'en' ? 'en-US' : 'tr-TR')}
+                  <div className="text-sm font-black text-amber-800 tabular-nums">
+                    -
+                    {formatCurrency(
+                      settlement.commissionAmount,
+                      settlement.currency ?? load.currency ?? (lang === 'en' ? 'EUR' : 'TRY'),
+                    )}
                   </div>
                 </div>
                 <div className="rounded-lg bg-emerald-50 p-2 border border-emerald-100">
                   <div className="text-[10px] font-semibold text-emerald-700">
                     {lang === 'tr' ? 'Net Hakediş (%95)' : 'Net Payout (95%)'}
                   </div>
-                  <div className="text-sm font-black text-emerald-800">
-                    ₺{settlement.netPayoutAmount.toLocaleString(lang === 'en' ? 'en-US' : 'tr-TR')}
+                  <div className="text-sm font-black text-emerald-800 tabular-nums">
+                    {formatCurrency(
+                      settlement.netPayoutAmount,
+                      settlement.currency ?? load.currency ?? (lang === 'en' ? 'EUR' : 'TRY'),
+                    )}
                   </div>
                 </div>
               </div>

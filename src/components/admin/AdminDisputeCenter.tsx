@@ -34,6 +34,8 @@ import {
 } from '@/lib/enterprise-admin-store';
 import { formatTurkishDateTime } from '@/lib/service-contract';
 
+import { useCurrency } from '@/hooks/useCurrency';
+
 interface AdminDisputeCenterProps {
   state: EnterpriseAdminState;
   activeStaff: StaffMember;
@@ -89,6 +91,7 @@ export function AdminDisputeCenter({
   onUpdateState,
   onRecordAudit,
 }: AdminDisputeCenterProps) {
+  const { textCode: currencyTextCode } = useCurrency();
   const [selectedId, setSelectedId] = useState<string>(state.disputes[0]?.id ?? '');
   const [decisionTab, setDecisionTab] = useState<DecisionTab>('cancel_penalty');
   const [showNewForm, setShowNewForm] = useState(false);
@@ -375,7 +378,7 @@ export function AdminDisputeCenter({
     }
     const nextPrice = Number(revisedPriceInput);
     if (!Number.isFinite(nextPrice) || nextPrice <= 0) {
-      toast.error('Lütfen geçerli bir revize tutar (TL) girin.');
+      toast.error(`Lütfen geçerli bir revize tutar (${currencyTextCode}) girin.`);
       return;
     }
     const resolvedAt = new Date().toISOString();
@@ -588,7 +591,7 @@ export function AdminDisputeCenter({
                   <Input id="nd-req" value={newReqCode} onChange={(e) => setNewReqCode(e.target.value)} required />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor="nd-amt">İhale Tutarı (TL)</Label>
+                  <Label htmlFor="nd-amt">İhale Tutarı ({currencyTextCode})</Label>
                   <Input id="nd-amt" type="number" value={newAmount} onChange={(e) => setNewAmount(e.target.value)} required />
                 </div>
                 <div className="space-y-1">

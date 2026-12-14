@@ -66,7 +66,6 @@ import {
   exportFinancePnlXlsx,
   filterFinanceTransactions,
   formatCompactNumber,
-  formatCurrencyTry,
   resolvePnlDateRange,
   uploadFinanceReceiptFile,
   type FinanceCard,
@@ -78,6 +77,9 @@ import {
   type PnlDatePreset,
   type VatRate,
 } from '@/lib/finance-accounting';
+import { useCurrency } from '@/hooks/useCurrency';
+import { useExchangeRate } from '@/hooks/useExchangeRate';
+import { formatCurrency, normalizeCurrency } from '@/lib/currency';
 
 type CompanyTab = 'cards' | 'pnl' | 'ledger' | 'approvals';
 type SoloTab = 'expenses' | 'pnl';
@@ -123,6 +125,8 @@ const defaultTxForm = (
 
 export function FinanceCenterPage() {
   const qc = useQueryClient();
+  const { currency, symbol, perKmLabel, format: formatMoney } = useCurrency();
+  const { eurToTry, formattedRate } = useExchangeRate();
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['finance-dashboard'],
@@ -200,8 +204,10 @@ export function FinanceCenterPage() {
           : data?.mode === 'solo'
             ? 'Bireysel Araç & İşletme'
             : 'Tüm Şirket ve Filo (Konsolide)',
+        targetCurrency: currency,
+        eurToTry,
       }),
-    [transactions, resolvedRange, pnlVehicleFilter, selectedVehicleCard, data?.mode]
+    [transactions, resolvedRange, pnlVehicleFilter, selectedVehicleCard, data?.mode, currency, eurToTry]
   );
 
   const vehicleAnalytics = useMemo(() => {
@@ -210,8 +216,10 @@ export function FinanceCenterPage() {
     return computeVehicleUnitAnalytics(targetCards, transactions, {
       fromDate: resolvedRange.fromDate,
       toDate: resolvedRange.toDate,
+      targetCurrency: currency,
+      eurToTry,
     });
-  }, [data?.mode, data?.masterCard, vehicleCards, transactions, resolvedRange]);
+  }, [data?.mode, data?.masterCard, vehicleCards, transactions, resolvedRange, currency, eurToTry]);
 
   const filteredLedgerTxs = useMemo(() => {
     const q = ledgerSearch.trim().toLowerCase();
@@ -283,6 +291,7 @@ export function FinanceCenterPage() {
           source: form.type === 'INCOME' ? form.source : 'MANUAL_ENTRY',
           category: form.category,
           amount,
+          currency,
           vatRate: form.vatRate,
           transactionDate: form.transactionDate || todayIsoDate(),
           odometerKm: form.odometerKm ? Number(form.odometerKm) : null,
@@ -319,6 +328,7 @@ export function FinanceCenterPage() {
               ? `${newCardPlate.trim().toUpperCase()} — Araç Finans Kartı`
               : ''),
           plateNumber: newCardType === 'VEHICLE' ? newCardPlate.trim().toUpperCase() : null,
+          currency,
         }),
       });
     },
@@ -392,7 +402,8 @@ export function FinanceCenterPage() {
       pnlReport,
       periodFilteredTxs,
       cardTitleMap,
-      data?.ownerName ?? 'Yük Deposu'
+      data?.ownerName ?? 'Yük Deposu',
+      currency
     );
     toast.success(`CSV raporu indirildi: ${name}`);
   };
@@ -403,7 +414,8 @@ export function FinanceCenterPage() {
       vehicleAnalytics,
       periodFilteredTxs,
       cardTitleMap,
-      data?.ownerName ?? 'Yük Deposu'
+      data?.ownerName ?? 'Yük Deposu',
+      currency
     );
     toast.success(`Excel (.xlsx) raporu indirildi: ${name}`);
   };
@@ -413,7 +425,8 @@ export function FinanceCenterPage() {
       const name = await exportFinancePnlPdf(
         pnlReport,
         vehicleAnalytics,
-        data?.ownerName ?? 'Yük Deposu'
+        data?.ownerName ?? 'Yük Deposu',
+        currency
       );
       toast.success(`Kurumsal PDF raporu oluşturuldu: ${name}`);
     } catch (err) {
@@ -534,12 +547,12 @@ export function FinanceCenterPage() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label>Tutar (KDV Dahil ₺)</Label>
+                  <Label>Tutar (KDV Dahil {symbol})</Label>
                   <Input
                     type="number"
                     min="1"
                     step="0.01"
-                    placeholder="Örn. 3250"
+                    placeholder={currency === 'EUR' ? 'Örn. 120' : 'Örn. 3250'}
                     value={driverForm.amount}
                     onChange={(e) =>
                       setDriverForm((prev) => ({ ...prev, amount: e.target.value }))
@@ -568,10 +581,10 @@ export function FinanceCenterPage() {
               {driverVatPreview && (
                 <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
                   <span>
-                    Matrah: <strong className="tabular-nums">{formatCurrencyTry(driverVatPreview.netAmount)}</strong>
+                    Matrah: <strong className="tabular-nums">{formatMoney(driverVatPreview.netAmount)}</strong>
                   </span>
                   <span>
-                    KDV: <strong className="tabular-nums">{formatCurrencyTry(driverVatPreview.vatAmount)}</strong>
+                    KDV: <strong className="tabular-nums">{formatMoney(driverVatPreview.vatAmount)}</strong>
                   </span>
                 </div>
               )}
@@ -699,7 +712,7 @@ export function FinanceCenterPage() {
                               setPreviewReceipt({
                                 url: tx.receiptUrl!,
                                 title: tx.category,
-                                subtitle: `${new Date(tx.transactionDate).toLocaleDateString('tr-TR')} · ${formatCurrencyTry(tx.amount)}`,
+                                subtitle: `${new Date(tx.transactionDate).toLocaleDateString('tr-TR')} · ${formatCurrency(tx.amount, normalizeCurrency(tx.currency, 'TRY'))}`,
                               })
                             }
                           >
@@ -708,7 +721,7 @@ export function FinanceCenterPage() {
                           </Button>
                         )}
                         <div className="text-right font-semibold tabular-nums text-foreground">
-                          {formatCurrencyTry(tx.amount)}
+                          {formatCurrency(tx.amount, normalizeCurrency(tx.currency, 'TRY'))}
                         </div>
                       </div>
                     </div>
@@ -865,6 +878,11 @@ export function FinanceCenterPage() {
                 <CardDescription>
                   {pnlReport.periodLabel} · {pnlReport.scopeLabel} ({pnlReport.transactionCount}{' '}
                   onaylı hareket)
+                  {pnlReport.hasMixedCurrencies && (
+                    <span className="ml-1.5 font-medium text-sky-700">
+                      · Konsolide ({currency}, 1 € = {formattedRate} ₺)
+                    </span>
+                  )}
                 </CardDescription>
               </div>
               <div className="text-right">
@@ -898,7 +916,7 @@ export function FinanceCenterPage() {
                       Platform İhale Gelirleri (Yük Deposu Net Hakediş)
                     </td>
                     <td className="px-5 py-2.5 text-right font-medium tabular-nums">
-                      {formatCurrencyTry(pnlReport.platformIncome)}
+                      {formatMoney(pnlReport.platformIncome)}
                     </td>
                   </tr>
                   <tr>
@@ -906,21 +924,21 @@ export function FinanceCenterPage() {
                       Harici Yük / Navlun Gelirleri
                     </td>
                     <td className="px-5 py-2.5 text-right font-medium tabular-nums">
-                      {formatCurrencyTry(pnlReport.externalIncome)}
+                      {formatMoney(pnlReport.externalIncome)}
                     </td>
                   </tr>
                   {pnlReport.otherIncome > 0 && (
                     <tr>
                       <td className="px-5 py-2.5 text-muted-foreground">Diğer Gelirler</td>
                       <td className="px-5 py-2.5 text-right font-medium tabular-nums">
-                        {formatCurrencyTry(pnlReport.otherIncome)}
+                        {formatMoney(pnlReport.otherIncome)}
                       </td>
                     </tr>
                   )}
                   <tr className="bg-slate-100/70 font-semibold">
                     <td className="px-5 py-3 text-foreground">TOPLAM BRÜT GELİR (A)</td>
                     <td className="px-5 py-3 text-right tabular-nums text-foreground">
-                      {formatCurrencyTry(pnlReport.totalGrossIncome)}
+                      {formatMoney(pnlReport.totalGrossIncome)}
                     </td>
                   </tr>
 
@@ -936,7 +954,7 @@ export function FinanceCenterPage() {
                   <tr>
                     <td className="px-5 py-2.5 text-muted-foreground">Akaryakıt (Motorin/Benzin)</td>
                     <td className="px-5 py-2.5 text-right tabular-nums text-rose-700">
-                      -{formatCurrencyTry(pnlReport.fuelCost)}
+                      -{formatMoney(pnlReport.fuelCost)}
                     </td>
                   </tr>
                   <tr>
@@ -944,13 +962,13 @@ export function FinanceCenterPage() {
                       HGS / OGS / Köprü / Otoyol Geçişleri
                     </td>
                     <td className="px-5 py-2.5 text-right tabular-nums text-rose-700">
-                      -{formatCurrencyTry(pnlReport.tollsCost)}
+                      -{formatMoney(pnlReport.tollsCost)}
                     </td>
                   </tr>
                   <tr>
                     <td className="px-5 py-2.5 text-muted-foreground">Sürücü Harcırah & Yemek</td>
                     <td className="px-5 py-2.5 text-right tabular-nums text-rose-700">
-                      -{formatCurrencyTry(pnlReport.driverAllowanceCost)}
+                      -{formatMoney(pnlReport.driverAllowanceCost)}
                     </td>
                   </tr>
                   <tr>
@@ -958,7 +976,7 @@ export function FinanceCenterPage() {
                       Yükleme / Boşaltma (Hammaliye) & Trafik Cezası
                     </td>
                     <td className="px-5 py-2.5 text-right tabular-nums text-rose-700">
-                      -{formatCurrencyTry(pnlReport.handlingAndFinesCost)}
+                      -{formatMoney(pnlReport.handlingAndFinesCost)}
                     </td>
                   </tr>
                   <tr className="bg-slate-100/70 font-semibold">
@@ -973,7 +991,7 @@ export function FinanceCenterPage() {
                         pnlReport.grossOperatingProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
                       }`}
                     >
-                      {formatCurrencyTry(pnlReport.grossOperatingProfit)}
+                      {formatMoney(pnlReport.grossOperatingProfit)}
                     </td>
                   </tr>
 
@@ -991,7 +1009,7 @@ export function FinanceCenterPage() {
                       Araç Bakım, Lastik, Kasko / Sigorta, MTV & Muayene
                     </td>
                     <td className="px-5 py-2.5 text-right tabular-nums text-rose-700">
-                      -{formatCurrencyTry(pnlReport.vehicleMaintenanceAndInsuranceCost)}
+                      -{formatMoney(pnlReport.vehicleMaintenanceAndInsuranceCost)}
                     </td>
                   </tr>
                   <tr>
@@ -999,7 +1017,7 @@ export function FinanceCenterPage() {
                       Personel Maaş, Prim & SGK / Bağ-Kur
                     </td>
                     <td className="px-5 py-2.5 text-right tabular-nums text-rose-700">
-                      -{formatCurrencyTry(pnlReport.personnelAndSocialSecurityCost)}
+                      -{formatMoney(pnlReport.personnelAndSocialSecurityCost)}
                     </td>
                   </tr>
                   <tr>
@@ -1007,7 +1025,7 @@ export function FinanceCenterPage() {
                       Ofis, Kira, Muhasebe & Diğer Genel Giderler
                     </td>
                     <td className="px-5 py-2.5 text-right tabular-nums text-rose-700">
-                      -{formatCurrencyTry(pnlReport.officeAndGeneralCost)}
+                      -{formatMoney(pnlReport.officeAndGeneralCost)}
                     </td>
                   </tr>
                   <tr className="bg-slate-100/70 font-semibold">
@@ -1017,7 +1035,7 @@ export function FinanceCenterPage() {
                         pnlReport.ebitda >= 0 ? 'text-foreground' : 'text-rose-700'
                       }`}
                     >
-                      {formatCurrencyTry(pnlReport.ebitda)}
+                      {formatMoney(pnlReport.ebitda)}
                     </td>
                   </tr>
 
@@ -1032,12 +1050,12 @@ export function FinanceCenterPage() {
                   </tr>
                   <tr>
                     <td className="px-5 py-2.5 text-muted-foreground">
-                      KDV Mahsuplaşma Özeti (Hesaplanan {formatCurrencyTry(pnlReport.outputVat)} −
-                      İndirilecek {formatCurrencyTry(pnlReport.inputVat)})
+                      KDV Mahsuplaşma Özeti (Hesaplanan {formatMoney(pnlReport.outputVat)} −
+                      İndirilecek {formatMoney(pnlReport.inputVat)})
                     </td>
                     <td className="px-5 py-2.5 text-right text-xs font-semibold tabular-nums text-slate-700">
                       {pnlReport.netVatPayable >= 0 ? 'Ödenecek: ' : 'Devreden: '}
-                      {formatCurrencyTry(Math.abs(pnlReport.netVatPayable))}
+                      {formatMoney(Math.abs(pnlReport.netVatPayable))}
                     </td>
                   </tr>
                   <tr>
@@ -1045,7 +1063,7 @@ export function FinanceCenterPage() {
                       Vergi / KDV / Stopaj Ödemeleri
                     </td>
                     <td className="px-5 py-2.5 text-right tabular-nums text-rose-700">
-                      -{formatCurrencyTry(pnlReport.taxAndWithholdingCost)}
+                      -{formatMoney(pnlReport.taxAndWithholdingCost)}
                     </td>
                   </tr>
                   <tr
@@ -1064,7 +1082,7 @@ export function FinanceCenterPage() {
                         pnlReport.netPeriodProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
                       }`}
                     >
-                      {formatCurrencyTry(pnlReport.netPeriodProfit)}
+                      {formatMoney(pnlReport.netPeriodProfit)}
                     </td>
                   </tr>
                 </tbody>
@@ -1091,10 +1109,10 @@ export function FinanceCenterPage() {
                     <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#475569' }} />
                     <YAxis
                       tick={{ fontSize: 11, fill: '#475569' }}
-                      tickFormatter={(v) => `₺${Math.round(Number(v) / 1000)}k`}
+                      tickFormatter={(v) => `${symbol}${Math.round(Number(v) / 1000)}k`}
                     />
                     <Tooltip
-                      formatter={(val: unknown) => [formatCurrencyTry(Number(val) || 0), 'Tutar']}
+                      formatter={(val: unknown) => [formatMoney(Number(val) || 0), 'Tutar']}
                     />
                     <Bar dataKey="tutar" radius={[6, 6, 0, 0]} maxBarSize={48}>
                       {pnlReport.summaryBars.map((entry, idx) => (
@@ -1111,7 +1129,7 @@ export function FinanceCenterPage() {
             <CardHeader className="pb-3">
               <CardTitle className="text-base">Gider Kalemleri Dağılımı</CardTitle>
               <CardDescription>
-                Toplam Onaylı Gider: {formatCurrencyTry(pnlReport.totalExpenses)}
+                Toplam Onaylı Gider: {formatMoney(pnlReport.totalExpenses)}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -1127,7 +1145,7 @@ export function FinanceCenterPage() {
                         <span className="font-medium text-foreground">{item.name}</span>
                         <span className="tabular-nums text-muted-foreground">
                           <strong className="text-foreground">
-                            {formatCurrencyTry(item.tutar)}
+                            {formatMoney(item.tutar)}
                           </strong>{' '}
                           (%{item.payPct.toFixed(1)})
                         </span>
@@ -1147,14 +1165,14 @@ export function FinanceCenterPage() {
         </div>
       </div>
 
-      {/* Birim Maliyet (TL/km) & Araç Bazlı Net Karlılık Sıralaması */}
+      {/* Birim Maliyet (TL/km veya €/km) & Araç Bazlı Net Karlılık Sıralaması */}
       <Card>
         <CardHeader className="border-b border-border pb-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="flex items-center gap-2 text-lg">
                 <Gauge className="h-5 w-5 text-slate-700" />
-                Birim Maliyet (TL/km) ve Araç Bazlı Net Karlılık Sıralaması
+                Birim Maliyet ({perKmLabel}) ve Araç Bazlı Net Karlılık Sıralaması
               </CardTitle>
               <CardDescription>
                 Kilometre verisi girilen akaryakıt ve bakım kayıtları üzerinden KM başına yakıt
@@ -1178,7 +1196,7 @@ export function FinanceCenterPage() {
                     <th className="px-4 py-3 text-right">Toplam Gider</th>
                     <th className="px-4 py-3 text-right">Akaryakıt</th>
                     <th className="px-4 py-3 text-right">İzlenen KM</th>
-                    <th className="px-4 py-3 text-right">Yakıt (TL/km)</th>
+                    <th className="px-4 py-3 text-right">Yakıt ({perKmLabel})</th>
                     <th className="px-4 py-3 text-right">Net Kar / Zarar</th>
                     <th className="px-5 py-3 text-right">Kar Marjı</th>
                   </tr>
@@ -1198,26 +1216,26 @@ export function FinanceCenterPage() {
                         </div>
                       </td>
                       <td className="px-4 py-3.5 text-right font-medium tabular-nums">
-                        {formatCurrencyTry(v.totalIncome)}
+                        {formatMoney(v.totalIncome)}
                       </td>
                       <td className="px-4 py-3.5 text-right tabular-nums text-rose-700">
-                        {formatCurrencyTry(v.totalExpense)}
+                        {formatMoney(v.totalExpense)}
                       </td>
                       <td className="px-4 py-3.5 text-right tabular-nums text-muted-foreground">
-                        {formatCurrencyTry(v.fuelExpense)}
+                        {formatMoney(v.fuelExpense)}
                       </td>
                       <td className="px-4 py-3.5 text-right tabular-nums text-muted-foreground">
                         {v.trackedKm > 0 ? `${formatCompactNumber(v.trackedKm)} km` : '—'}
                       </td>
                       <td className="px-4 py-3.5 text-right font-semibold tabular-nums text-slate-800">
-                        {v.fuelCostPerKm !== null ? `₺${v.fuelCostPerKm.toFixed(2)} / km` : '—'}
+                        {v.fuelCostPerKm !== null ? `${formatMoney(v.fuelCostPerKm)} / km` : '—'}
                       </td>
                       <td
                         className={`px-4 py-3.5 text-right font-bold tabular-nums ${
                           v.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
                         }`}
                       >
-                        {formatCurrencyTry(v.netProfit)}
+                        {formatMoney(v.netProfit)}
                       </td>
                       <td className="px-5 py-3.5 text-right font-semibold tabular-nums">
                         %{v.marginPct.toFixed(1)}
@@ -1352,9 +1370,9 @@ export function FinanceCenterPage() {
                         </div>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3.5 text-right text-xs tabular-nums text-muted-foreground">
-                        <div>{formatCurrencyTry(tx.netAmount)}</div>
+                        <div>{formatCurrency(tx.netAmount, normalizeCurrency(tx.currency, 'TRY'))}</div>
                         <div className="text-[11px]">
-                          KDV %{tx.vatRate}: {formatCurrencyTry(tx.vatAmount)}
+                          KDV %{tx.vatRate}: {formatCurrency(tx.vatAmount, normalizeCurrency(tx.currency, 'TRY'))}
                         </div>
                       </td>
                       <td
@@ -1367,7 +1385,7 @@ export function FinanceCenterPage() {
                         }`}
                       >
                         {isIncome ? '+' : '-'}
-                        {formatCurrencyTry(tx.amount)}
+                        {formatCurrency(tx.amount, normalizeCurrency(tx.currency, 'TRY'))}
                       </td>
                       <td className="whitespace-nowrap px-5 py-3.5 text-right">
                         <div className="inline-flex items-center gap-1.5">
@@ -1380,7 +1398,7 @@ export function FinanceCenterPage() {
                                 setPreviewReceipt({
                                   url: tx.receiptUrl!,
                                   title: tx.category,
-                                  subtitle: `${new Date(tx.transactionDate).toLocaleDateString('tr-TR')} · ${formatCurrencyTry(tx.amount)}`,
+                                  subtitle: `${new Date(tx.transactionDate).toLocaleDateString('tr-TR')} · ${formatCurrency(tx.amount, normalizeCurrency(tx.currency, 'TRY'))}`,
                                 })
                               }
                             >
@@ -1486,11 +1504,11 @@ export function FinanceCenterPage() {
               <ArrowUpRight className="h-4 w-4 text-emerald-600" />
             </div>
             <div className="mt-2 text-2xl font-bold tracking-tight tabular-nums text-foreground">
-              {formatCurrencyTry(pnlReport.totalGrossIncome)}
+              {formatMoney(pnlReport.totalGrossIncome)}
             </div>
             <div className="mt-1.5 text-xs text-muted-foreground tabular-nums">
-              Platform: {formatCurrencyTry(pnlReport.platformIncome)} · Harici:{' '}
-              {formatCurrencyTry(pnlReport.externalIncome)}
+              Platform: {formatMoney(pnlReport.platformIncome)} · Harici:{' '}
+              {formatMoney(pnlReport.externalIncome)}
             </div>
           </CardContent>
         </Card>
@@ -1502,11 +1520,11 @@ export function FinanceCenterPage() {
               <ArrowDownRight className="h-4 w-4 text-rose-600" />
             </div>
             <div className="mt-2 text-2xl font-bold tracking-tight tabular-nums text-rose-700">
-              {formatCurrencyTry(pnlReport.totalExpenses)}
+              {formatMoney(pnlReport.totalExpenses)}
             </div>
             <div className="mt-1.5 text-xs text-muted-foreground tabular-nums">
-              Yol (COGS): {formatCurrencyTry(pnlReport.totalCogs)} · OPEX:{' '}
-              {formatCurrencyTry(pnlReport.totalOpex)}
+              Yol (COGS): {formatMoney(pnlReport.totalCogs)} · OPEX:{' '}
+              {formatMoney(pnlReport.totalOpex)}
             </div>
           </CardContent>
         </Card>
@@ -1526,7 +1544,7 @@ export function FinanceCenterPage() {
                 pnlReport.netPeriodProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
               }`}
             >
-              {formatCurrencyTry(pnlReport.netPeriodProfit)}
+              {formatMoney(pnlReport.netPeriodProfit)}
             </div>
             <div className="mt-1.5 text-xs text-muted-foreground tabular-nums">
               Net Marj: %{pnlReport.netMarginPct.toFixed(1)} · Brüt Marj: %
@@ -1565,7 +1583,7 @@ export function FinanceCenterPage() {
             ) : (
               <>
                 <div className="mt-2 text-2xl font-bold tracking-tight tabular-nums text-foreground">
-                  {formatCurrencyTry(Math.abs(pnlReport.netVatPayable))}
+                  {formatMoney(Math.abs(pnlReport.netVatPayable))}
                 </div>
                 <div className="mt-1.5 text-xs text-muted-foreground">
                   {pnlReport.netVatPayable >= 0 ? 'Ödenecek Net KDV' : 'Devreden KDV Alacağı'}
@@ -1636,19 +1654,19 @@ export function FinanceCenterPage() {
                       <div>
                         <div className="text-xs text-slate-400">Toplam Gelir</div>
                         <div className="mt-1 text-lg font-semibold tabular-nums text-emerald-400 sm:text-xl">
-                          {formatCurrencyTry(data.masterCard.totalIncome)}
+                          {formatMoney(data.masterCard.totalIncome)}
                         </div>
                       </div>
                       <div>
                         <div className="text-xs text-slate-400">Toplam Gider</div>
                         <div className="mt-1 text-lg font-semibold tabular-nums text-rose-400 sm:text-xl">
-                          {formatCurrencyTry(data.masterCard.totalExpense)}
+                          {formatMoney(data.masterCard.totalExpense)}
                         </div>
                       </div>
                       <div>
                         <div className="text-xs text-slate-400">Konsolide Net Bakiye</div>
                         <div className="mt-1 text-lg font-bold tabular-nums text-white sm:text-xl">
-                          {formatCurrencyTry(data.masterCard.netBalance)}
+                          {formatMoney(data.masterCard.netBalance)}
                         </div>
                       </div>
                     </div>
@@ -1709,7 +1727,7 @@ export function FinanceCenterPage() {
                                 vc.netBalance >= 0 ? 'text-emerald-700' : 'text-rose-700'
                               }`}
                             >
-                              {formatCurrencyTry(vc.netBalance)}
+                              {formatMoney(vc.netBalance)}
                             </span>
                           </div>
                         </CardHeader>
@@ -1718,13 +1736,13 @@ export function FinanceCenterPage() {
                             <div>
                               <div className="text-muted-foreground">Navlun Geliri</div>
                               <div className="mt-0.5 font-semibold tabular-nums text-emerald-700">
-                                {formatCurrencyTry(vc.totalIncome)}
+                                {formatMoney(vc.totalIncome)}
                               </div>
                             </div>
                             <div>
                               <div className="text-muted-foreground">Yol & Bakım Gideri</div>
                               <div className="mt-0.5 font-semibold tabular-nums text-rose-700">
-                                {formatCurrencyTry(vc.totalExpense)}
+                                {formatMoney(vc.totalExpense)}
                               </div>
                             </div>
                           </div>
@@ -1804,7 +1822,7 @@ export function FinanceCenterPage() {
                               </CardDescription>
                             </div>
                             <span className="text-sm font-bold tabular-nums text-slate-900">
-                              {formatCurrencyTry(dc.totalExpense)}
+                              {formatMoney(dc.totalExpense)}
                             </span>
                           </div>
                         </CardHeader>
@@ -1883,8 +1901,8 @@ export function FinanceCenterPage() {
                           </div>
                           <div className="text-xs text-muted-foreground tabular-nums">
                             {new Date(tx.transactionDate).toLocaleDateString('tr-TR')} · Matrah:{' '}
-                            {formatCurrencyTry(tx.netAmount)} + KDV (%{tx.vatRate}):{' '}
-                            {formatCurrencyTry(tx.vatAmount)}
+                            {formatCurrency(tx.netAmount, normalizeCurrency(tx.currency, 'TRY'))} + KDV (%{tx.vatRate}):{' '}
+                            {formatCurrency(tx.vatAmount, normalizeCurrency(tx.currency, 'TRY'))}
                             {tx.odometerKm ? ` · ${formatCompactNumber(tx.odometerKm)} km` : ''}
                           </div>
                           {tx.description && (
@@ -1894,7 +1912,7 @@ export function FinanceCenterPage() {
 
                         <div className="flex flex-wrap items-center gap-2">
                           <div className="mr-2 text-right font-bold tabular-nums text-foreground">
-                            {formatCurrencyTry(tx.amount)}
+                            {formatCurrency(tx.amount, normalizeCurrency(tx.currency, 'TRY'))}
                           </div>
                           {tx.receiptUrl && (
                             <Button
@@ -1905,7 +1923,7 @@ export function FinanceCenterPage() {
                                 setPreviewReceipt({
                                   url: tx.receiptUrl!,
                                   title: `${tx.category} — ${tx.submittedByName || 'Şoför'}`,
-                                  subtitle: `${new Date(tx.transactionDate).toLocaleDateString('tr-TR')} · ${formatCurrencyTry(tx.amount)}`,
+                                  subtitle: `${new Date(tx.transactionDate).toLocaleDateString('tr-TR')} · ${formatCurrency(tx.amount, normalizeCurrency(tx.currency, 'TRY'))}`,
                                 })
                               }
                             >
@@ -1967,19 +1985,19 @@ export function FinanceCenterPage() {
                   <div>
                     <div className="text-xs text-slate-400">Toplam Gelir</div>
                     <div className="mt-1 text-lg font-semibold tabular-nums text-emerald-400">
-                      {formatCurrencyTry(data.masterCard.totalIncome)}
+                      {formatMoney(data.masterCard.totalIncome)}
                     </div>
                   </div>
                   <div>
                     <div className="text-xs text-slate-400">Toplam Gider</div>
                     <div className="mt-1 text-lg font-semibold tabular-nums text-rose-400">
-                      {formatCurrencyTry(data.masterCard.totalExpense)}
+                      {formatMoney(data.masterCard.totalExpense)}
                     </div>
                   </div>
                   <div>
                     <div className="text-xs text-slate-400">Net Kazanç Bakiyesi</div>
                     <div className="mt-1 text-lg font-bold tabular-nums text-white">
-                      {formatCurrencyTry(data.masterCard.netBalance)}
+                      {formatMoney(data.masterCard.netBalance)}
                     </div>
                   </div>
                 </div>
@@ -2120,12 +2138,12 @@ export function FinanceCenterPage() {
             {/* Tutar ve KDV */}
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label>Brüt Tutar (KDV Dahil ₺)</Label>
+                <Label>Brüt Tutar (KDV Dahil {symbol})</Label>
                 <Input
                   type="number"
                   min="1"
                   step="0.01"
-                  placeholder="Örn. 12500"
+                  placeholder={currency === 'EUR' ? 'Örn. 450' : 'Örn. 12500'}
                   value={txForm.amount}
                   onChange={(e) => setTxForm((prev) => ({ ...prev, amount: e.target.value }))}
                 />
@@ -2152,11 +2170,11 @@ export function FinanceCenterPage() {
             {liveVatPreview && (
               <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700 tabular-nums">
                 <span>
-                  Matrah (Net): <strong>{formatCurrencyTry(liveVatPreview.netAmount)}</strong>
+                  Matrah (Net): <strong>{formatMoney(liveVatPreview.netAmount)}</strong>
                 </span>
                 <span>
                   KDV (%{liveVatPreview.vatRate}):{' '}
-                  <strong>{formatCurrencyTry(liveVatPreview.vatAmount)}</strong>
+                  <strong>{formatMoney(liveVatPreview.vatAmount)}</strong>
                 </span>
               </div>
             )}

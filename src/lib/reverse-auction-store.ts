@@ -21,6 +21,17 @@ import {
   type LoadPaymentMethod,
   type LoadPaymentTerm,
 } from '@/lib/payment-terms';
+import {
+  formatAmountInWords,
+  formatCurrency,
+  getActiveCurrency,
+  normalizeCurrency,
+  type AppCurrency,
+} from '@/lib/currency';
+import {
+  DEFAULT_FALLBACK_EUR_TO_TRY,
+  convertCurrencyAmount,
+} from '@/lib/exchange-rates';
 
 export type MarketplaceRole = 'customer' | 'driver' | 'company';
 export type LoadStatus = 'open' | 'assigned' | 'in_transit' | 'completed';
@@ -85,6 +96,8 @@ export interface AuctionLoad {
   paid_at?: string | null;
   pickup_pin?: string | null;
   delivery_pin?: string | null;
+  currency?: AppCurrency;
+  budget_amount?: number | null;
 }
 
 export interface AuctionBid {
@@ -93,6 +106,10 @@ export interface AuctionBid {
   bidder_id: string;
   bidder_role: 'driver' | 'company';
   amount: number;
+  currency?: AppCurrency;
+  targetCurrency?: AppCurrency;
+  exchangeRate?: number;
+  convertedAmount?: number;
   estimated_delivery: string;
   vehicle_info: string;
   note: string;
@@ -120,6 +137,7 @@ export interface AuctionContract {
   customerId: string;
   carrierId: string;
   price: number;
+  currency?: AppCurrency;
   templateVersion: number;
   contentHtml: string;
   content: string;
@@ -189,6 +207,10 @@ function buildAuctionContractFromBid(params: {
 
   const paymentMethod = normalizeLoadPaymentMethod(params.load.payment_method);
   const paymentTerm = normalizeLoadPaymentTerm(params.load.payment_term, paymentMethod);
+  const currency = normalizeCurrency(params.bid.currency ?? params.load.currency, 'TRY');
+  const targetCurrency = normalizeCurrency(params.bid.targetCurrency ?? params.load.currency, currency);
+  const vatSuffix = currency === 'EUR' ? '+ VAT' : '+ KDV';
+  const formattedPrice = `${formatCurrency(params.bid.amount, currency)} ${vatSuffix} (${formatAmountInWords(params.bid.amount, currency)})`;
 
   const partyDetails: ContractPartyDetails = {
     contractDate: formatTurkishDate(createdAt),
@@ -209,7 +231,11 @@ function buildAuctionContractFromBid(params: {
     deliveryAddress: params.load.destination,
     cargoType: `${params.load.cargo_type} (${params.load.cargo_info})`,
     weightKg: `${params.load.weight.toLocaleString('tr-TR')} kg`,
-    agreedPrice: `${params.bid.amount.toLocaleString('tr-TR')} TL + KDV`,
+    agreedPrice: formattedPrice,
+    currency,
+    targetCurrency,
+    exchangeRate: params.bid.exchangeRate ?? 1,
+    convertedPrice: params.bid.convertedAmount ?? params.bid.amount,
     targetDate: params.load.target_date,
     paymentMethod,
     paymentTerm,
@@ -234,6 +260,7 @@ function buildAuctionContractFromBid(params: {
     customerId: params.customer.id,
     carrierId: params.carrier.id,
     price: params.bid.amount,
+    currency,
     templateVersion: params.template.version,
     contentHtml: renderedHtml,
     content: renderedText,
@@ -734,6 +761,7 @@ export function getRankedBidsForLoad(bids: AuctionBid[], loadId: string): Ranked
   const sorted = sortBidsReverseAuction(
     forLoad.map((b) => ({
       ...b,
+      convertedAmount: b.convertedAmount ?? b.amount,
       createdAt: b.created_at,
     }))
   );
@@ -743,6 +771,10 @@ export function getRankedBidsForLoad(bids: AuctionBid[], loadId: string): Ranked
     bidder_id: b.bidder_id,
     bidder_role: b.bidder_role,
     amount: b.amount,
+    currency: b.currency,
+    targetCurrency: b.targetCurrency,
+    exchangeRate: b.exchangeRate,
+    convertedAmount: b.convertedAmount ?? b.amount,
     estimated_delivery: b.estimated_delivery,
     vehicle_info: b.vehicle_info,
     note: b.note,
@@ -773,7 +805,7 @@ export function getBidderLiveStanding(
     myBid,
     rank: myBid ? myBid.rank : null,
     totalBids: ranked.length,
-    leaderAmount: ranked.length > 0 ? ranked[0].amount : null,
+    leaderAmount: ranked.length > 0 ? (ranked[0].convertedAmount ?? ranked[0].amount) : null,
   };
 }
 
@@ -783,6 +815,8 @@ export function submitOrUpdateBid(
     load_id: string;
     bidder_id: string;
     amount: number;
+    currency?: AppCurrency;
+    eurToTry?: number;
     estimated_delivery: string;
     note: string;
     vehicle_info?: string;
@@ -814,6 +848,15 @@ export function submitOrUpdateBid(
     throw new Error('Geçerli bir teklif tutarı girin.');
   }
 
+  const targetCurrency = normalizeCurrency(load.currency, 'TRY');
+  const bidCurrency = normalizeCurrency(params.currency ?? targetCurrency, targetCurrency);
+  const conv = convertCurrencyAmount(
+    params.amount,
+    bidCurrency,
+    targetCurrency,
+    params.eurToTry ?? DEFAULT_FALLBACK_EUR_TO_TRY
+  );
+
   const now = new Date().toISOString();
   const existing = state.bids.find(
     (b) => b.load_id === params.load_id && b.bidder_id === params.bidder_id && b.status === 'pending'
@@ -825,7 +868,11 @@ export function submitOrUpdateBid(
       b.id === existing.id
         ? {
             ...b,
-            amount: Math.round(params.amount),
+            amount: conv.amount,
+            currency: conv.currency,
+            targetCurrency: conv.targetCurrency,
+            exchangeRate: conv.exchangeRate,
+            convertedAmount: conv.convertedAmount,
             estimated_delivery: params.estimated_delivery.trim() || b.estimated_delivery,
             note: params.note.trim() || b.note,
             vehicle_info: params.vehicle_info?.trim() || b.vehicle_info,
@@ -844,7 +891,11 @@ export function submitOrUpdateBid(
       load_id: params.load_id,
       bidder_id: bidder.id,
       bidder_role: bidder.role === 'company' ? 'company' : 'driver',
-      amount: Math.round(params.amount),
+      amount: conv.amount,
+      currency: conv.currency,
+      targetCurrency: conv.targetCurrency,
+      exchangeRate: conv.exchangeRate,
+      convertedAmount: conv.convertedAmount,
       estimated_delivery: params.estimated_delivery.trim() || '24 Saat',
       vehicle_info: defaultVehicle,
       note: params.note.trim(),
@@ -1217,6 +1268,8 @@ export function createCustomerLoad(
     target_date: string;
     payment_method?: LoadPaymentMethod;
     payment_term?: LoadPaymentTerm;
+    currency?: AppCurrency;
+    budget_amount?: number | null;
   }
 ): ReverseAuctionState {
   const customer = state.users.find((u) => u.id === params.customer_id);
@@ -1243,6 +1296,11 @@ export function createCustomerLoad(
     target_date: params.target_date,
     payment_method: paymentMethod,
     payment_term: paymentTerm,
+    currency: normalizeCurrency(params.currency, getActiveCurrency()),
+    budget_amount:
+      typeof params.budget_amount === 'number' && Number.isFinite(params.budget_amount) && params.budget_amount > 0
+        ? Math.round(params.budget_amount)
+        : null,
     status: 'open',
     accepted_bid_id: null,
     assigned_vehicle_id: null,

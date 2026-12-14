@@ -35,6 +35,7 @@ import {
   type StaffMember,
 } from '@/lib/enterprise-admin-store';
 import { formatTurkishDateTime } from '@/lib/service-contract';
+import { useCurrency } from '@/hooks/useCurrency';
 
 interface AdminRbacDepartmentsProps {
   state: EnterpriseAdminState;
@@ -51,6 +52,7 @@ export function AdminRbacDepartments({
   onUpdateState,
   onRecordAudit,
 }: AdminRbacDepartmentsProps) {
+  const { formatWhole } = useCurrency();
   const [subTab, setSubTab] = useState<RbacSubTab>('departments_rbac');
   const [selectedStaffId, setSelectedStaffId] = useState<string>(
     state.staff[1]?.id ?? state.staff[0]?.id ?? ''
@@ -884,7 +886,7 @@ export function AdminRbacDepartments({
                         id="cmp-disc"
                         value={campDiscount}
                         onChange={(e) => setCampDiscount(e.target.value)}
-                        placeholder="1.000 TL Navlun İndirimi"
+                        placeholder={`${formatWhole(1000)} Navlun İndirimi`}
                         required
                       />
                     </div>

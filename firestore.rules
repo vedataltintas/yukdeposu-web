@@ -9,6 +9,13 @@ service cloud.firestore {
       );
     }
 
+    function isValidCurrency(data) {
+      return (!('currency' in data) || data.currency in ['TRY', 'EUR']) &&
+             (!('targetCurrency' in data) || data.targetCurrency in ['TRY', 'EUR']) &&
+             (!('exchangeRate' in data) || (data.exchangeRate is number && data.exchangeRate > 0 && data.exchangeRate < 10000)) &&
+             (!('convertedAmount' in data) || (data.convertedAmount is number && data.convertedAmount > 0));
+    }
+
     match /admins/{userId} {
       allow get: if request.auth != null && (request.auth.uid == userId || isAdmin());
       allow list, write: if isAdmin();
@@ -55,6 +62,7 @@ service cloud.firestore {
                        request.resource.data.status == 'open' &&
                        !('assignedCarrierId' in request.resource.data) &&
                        request.resource.data.weightKg is number && request.resource.data.weightKg > 0 &&
+                       isValidCurrency(request.resource.data) &&
                        (!(request.resource.data.get('paymentTerm', 'UPFRONT') in ['INVOICE_PLUS_15', 'INVOICE_PLUS_30']) || isAdmin() || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isCorporateVerified', false) == true);
       allow update: if request.auth != null &&
                        request.resource.data.customerId == resource.data.customerId &&
@@ -99,9 +107,11 @@ service cloud.firestore {
                          request.resource.data.offerId == offerId &&
                          request.resource.data.requestId == requestId &&
                          request.resource.data.bidderId == request.auth.uid &&
-                         request.resource.data.amount is number && request.resource.data.amount > 0;
+                         request.resource.data.amount is number && request.resource.data.amount > 0 &&
+                         isValidCurrency(request.resource.data);
         allow update: if request.auth != null &&
                          request.resource.data.bidderId == resource.data.bidderId &&
+                         isValidCurrency(request.resource.data) &&
                          (isAdmin() || request.auth.uid == resource.data.bidderId || get(/databases/$(database)/documents/load_requests/$(requestId)).data.customerId == request.auth.uid);
         allow delete: if isAdmin();
       }
@@ -125,6 +135,7 @@ service cloud.firestore {
                        request.resource.data.customerId != request.auth.uid &&
                        request.resource.data.status == 'pending' &&
                        request.resource.data.price is number && request.resource.data.price > 0 &&
+                       isValidCurrency(request.resource.data) &&
                        (isAdmin() || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('companyId', '') == '');
       allow update: if request.auth != null &&
                        request.resource.data.carrierId == resource.data.carrierId &&
@@ -135,7 +146,7 @@ service cloud.firestore {
 
     match /contracts/{contractId} {
       allow read: if request.auth != null && (isAdmin() || resource.data.customerId == request.auth.uid || resource.data.carrierId == request.auth.uid);
-      allow create: if request.auth != null && request.resource.data.customerId == request.auth.uid && request.resource.data.price is number && request.resource.data.price > 0;
+      allow create: if request.auth != null && request.resource.data.customerId == request.auth.uid && request.resource.data.price is number && request.resource.data.price > 0 && isValidCurrency(request.resource.data);
       allow update: if request.auth != null &&
                        request.resource.data.customerId == resource.data.customerId &&
                        request.resource.data.carrierId == resource.data.carrierId &&
@@ -246,7 +257,8 @@ service cloud.firestore {
                        request.resource.data.title is string &&
                        request.resource.data.totalIncome is number &&
                        request.resource.data.totalExpense is number &&
-                       request.resource.data.netBalance is number;
+                       request.resource.data.netBalance is number &&
+                       isValidCurrency(request.resource.data);
       allow update: if request.auth != null &&
                        (isAdmin() || resource.data.ownerId == request.auth.uid) &&
                        request.resource.data.cardId == resource.data.cardId &&
@@ -267,6 +279,7 @@ service cloud.firestore {
                        request.resource.data.type in ['INCOME', 'EXPENSE', 'ADVANCE'] &&
                        request.resource.data.source in ['PLATFORM_SETTLEMENT', 'EXTERNAL_FREIGHT', 'MANUAL_ENTRY'] &&
                        request.resource.data.amount is number && request.resource.data.amount > 0 &&
+                       isValidCurrency(request.resource.data) &&
                        request.resource.data.vatRate is number && request.resource.data.vatRate >= 0 && request.resource.data.vatRate <= 100 &&
                        request.resource.data.transactionDate is timestamp &&
                        request.resource.data.status in ['APPROVED', 'PENDING_APPROVAL'] &&
@@ -287,6 +300,47 @@ service cloud.firestore {
                        request.resource.data.createdAt == resource.data.createdAt &&
                        request.resource.data.status in ['APPROVED', 'PENDING_APPROVAL'];
       allow delete: if request.auth != null && (isAdmin() || resource.data.ownerId == request.auth.uid);
+    }
+
+    match /exchange_rates/{docId} {
+      allow read: if true;
+      allow create: if request.auth != null &&
+                       docId == 'daily' &&
+                       request.resource.data.eurToTry is number &&
+                       request.resource.data.eurToTry > 1 &&
+                       request.resource.data.eurToTry < 10000 &&
+                       request.resource.data.source in ['TCMB_AUTO', 'ADMIN_MANUAL'] &&
+                       request.resource.data.isManualOverride is bool &&
+                       (
+                         isAdmin() ||
+                         (request.resource.data.source == 'TCMB_AUTO' && request.resource.data.isManualOverride == false)
+                       );
+      allow update: if request.auth != null &&
+                       docId == 'daily' &&
+                       request.resource.data.eurToTry is number &&
+                       request.resource.data.eurToTry > 1 &&
+                       request.resource.data.eurToTry < 10000 &&
+                       request.resource.data.source in ['TCMB_AUTO', 'ADMIN_MANUAL'] &&
+                       request.resource.data.isManualOverride is bool &&
+                       (
+                         isAdmin() ||
+                         (
+                           resource.data.get('isManualOverride', false) == false &&
+                           request.resource.data.source == 'TCMB_AUTO' &&
+                           request.resource.data.isManualOverride == false
+                         )
+                       );
+      allow delete: if isAdmin();
+    }
+
+    match /exchange_rate_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() &&
+                       request.resource.data.changedByUid == request.auth.uid &&
+                       request.resource.data.newRate is number &&
+                       request.resource.data.newRate > 1 &&
+                       request.resource.data.newRate < 10000;
+      allow update, delete: if false;
     }
   }
 }

@@ -46,6 +46,7 @@ import { isDriverRole } from '@/lib/identifiers';
 import { getCurrentGpsPosition } from '@/lib/native-shell';
 import { useAuth } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
+import { useCurrency } from '@/hooks/useCurrency';
 import { toast } from 'sonner';
 
 interface FleetVehicle {
@@ -226,6 +227,7 @@ async function compressImageToDataUrl(file: File): Promise<string> {
 export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'location' | 'assign' }) {
   const { role, dbUser } = useAuth();
   const { lang, t } = useLanguage();
+  const { formatWhole: formatMoneyWhole } = useCurrency();
   const qc = useQueryClient();
 
   const [plate, setPlate] = useState('');
@@ -1495,13 +1497,13 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                                 <span>
                                   {t('Ciro', 'Revenue')}:{' '}
                                   <span className="font-semibold text-foreground">
-                                    {dInfo.revenueTl.toLocaleString(numLocale)} TL
+                                    {formatMoneyWhole(dInfo.revenueTl)}
                                   </span>
                                 </span>
                                 <span>
                                   {t('Taşıma Hacmi', 'Volume')}:{' '}
                                   <span className="font-semibold text-foreground">
-                                    {dInfo.freightVolumeTl.toLocaleString(numLocale)} TL
+                                    {formatMoneyWhole(dInfo.freightVolumeTl)}
                                   </span>
                                   {dInfo.freightVolumeKg > 0
                                     ? ` (${dInfo.freightVolumeKg.toLocaleString(numLocale)} kg)`
@@ -1574,7 +1576,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                     {t('Toplam Ciro', 'Total Revenue')}
                   </div>
                   <div className="text-xl font-bold tabular-nums text-foreground">
-                    {displayTotalRevenueTl.toLocaleString(numLocale)} TL
+                    {formatMoneyWhole(displayTotalRevenueTl)}
                   </div>
                 </div>
                 <div className="rounded-lg border bg-muted/20 p-3.5 space-y-1">
@@ -1583,7 +1585,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                     {t('Toplam Taşıma Hacmi', 'Total Freight Volume')}
                   </div>
                   <div className="text-xl font-bold tabular-nums text-foreground">
-                    {displayTotalVolumeTl.toLocaleString(numLocale)} TL
+                    {formatMoneyWhole(displayTotalVolumeTl)}
                   </div>
                   {totalDriverVolumeKg > 0 && (
                     <div className="text-xs text-muted-foreground tabular-nums">
@@ -1644,7 +1646,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                         <div className="sm:col-span-3 text-xs tabular-nums">
                           <div className="text-muted-foreground">{t('Taşıma Hacmi', 'Freight Volume')}</div>
                           <div className="font-semibold text-foreground">
-                            {info.freightVolumeTl.toLocaleString(numLocale)} TL
+                            {formatMoneyWhole(info.freightVolumeTl)}
                             {info.freightVolumeKg > 0
                               ? ` · ${info.freightVolumeKg.toLocaleString(numLocale)} kg`
                               : ''}
@@ -1653,7 +1655,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                         <div className="sm:col-span-2 text-xs tabular-nums">
                           <div className="text-muted-foreground">{t('Yaptığı Ciro', 'Revenue')}</div>
                           <div className="font-semibold text-emerald-700 dark:text-emerald-400">
-                            {info.revenueTl.toLocaleString(numLocale)} TL
+                            {formatMoneyWhole(info.revenueTl)}
                           </div>
                         </div>
                         <div className="sm:col-span-3 flex items-center justify-between gap-2 text-xs">
@@ -1721,7 +1723,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <span className="font-semibold text-sm tabular-nums text-foreground">
-                              {c.price.toLocaleString(numLocale)} TL
+                              {formatMoneyWhole(c.price)}
                             </span>
                             {!c.carrierApprovedAt && (
                               <Button
@@ -2535,7 +2537,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                         {t('Yaptığı Ciro', 'Revenue')}
                       </div>
                       <div className="mt-0.5 text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                        {selectedDriverInfo.revenueTl.toLocaleString(numLocale)} TL
+                        {formatMoneyWhole(selectedDriverInfo.revenueTl)}
                       </div>
                     </div>
                     <div className="rounded-md bg-muted/40 p-2">
@@ -2543,7 +2545,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                         {t('Taşıma Hacmi', 'Freight Volume')}
                       </div>
                       <div className="mt-0.5 text-sm font-bold tabular-nums text-foreground">
-                        {selectedDriverInfo.freightVolumeTl.toLocaleString(numLocale)} TL
+                        {formatMoneyWhole(selectedDriverInfo.freightVolumeTl)}
                       </div>
                       {selectedDriverInfo.freightVolumeKg > 0 && (
                         <div className="text-[10px] text-muted-foreground tabular-nums">
@@ -2600,7 +2602,7 @@ export function CarrierFleetPage({ mode = 'fleet' }: { mode?: 'fleet' | 'locatio
                                 {c.loadTitle}
                               </div>
                               <div className="text-[11px] text-muted-foreground tabular-nums">
-                                {c.price.toLocaleString(numLocale)} TL ·{' '}
+                                {formatMoneyWhole(c.price)} ·{' '}
                                 {c.carrierApprovedAt
                                   ? t('Taşıyıcı onaylı', 'Carrier approved')
                                   : t('Taşıyıcı onayı bekliyor', 'Awaiting carrier approval')}

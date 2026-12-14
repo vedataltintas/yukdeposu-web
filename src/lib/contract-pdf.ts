@@ -14,12 +14,16 @@ import {
   normalizeLoadPaymentTerm,
 } from '@/lib/payment-terms';
 
+import { formatCurrencyPdf, normalizeCurrency, type AppCurrency } from '@/lib/currency';
+import { formatExchangeRateTr } from '@/lib/exchange-rates';
+
 export interface ContractPdfInput {
   contractId: string;
   requestCode: string;
   tripCode?: string | null;
   loadTitle: string;
   price: number;
+  currency?: AppCurrency;
   templateVersion?: number;
   contentHtml?: string | null;
   contentText: string;
@@ -223,8 +227,16 @@ export async function generateContractPdf(input: ContractPdfInput): Promise<Gene
     d.paymentSummaryLabel || getPaymentBadgeLabel(resolvedPayMethod, resolvedPayTerm, 'tr');
   const paymentTermText =
     d.paymentTermLabel || getPaymentTermShortLabel(resolvedPayMethod, resolvedPayTerm, 'tr');
+  const resolvedCurrency = normalizeCurrency(input.currency ?? d.currency, 'TRY');
+  const resolvedTargetCurrency = normalizeCurrency(d.targetCurrency ?? resolvedCurrency, resolvedCurrency);
+  const hasCrossCurrency =
+    resolvedCurrency !== resolvedTargetCurrency &&
+    typeof d.exchangeRate === 'number' &&
+    d.exchangeRate > 1 &&
+    typeof d.convertedPrice === 'number' &&
+    d.convertedPrice > 0;
   const hasBankTransferDetails = resolvedPayMethod === 'BANK_TRANSFER';
-  const summaryBoxHeight = hasBankTransferDetails ? 124 : 110;
+  const summaryBoxHeight = 110 + (hasBankTransferDetails ? 14 : 0) + (hasCrossCurrency ? 14 : 0);
 
   doc.setDrawColor(203, 213, 225);
   doc.setFillColor(248, 250, 252);
@@ -256,7 +268,7 @@ export async function generateContractPdf(input: ContractPdfInput): Promise<Gene
   doc.setFont(fontFamily, 'bold');
   doc.setTextColor(15, 23, 42);
   doc.text(
-    `Kabul Edilen Tutar: ${d.agreedPrice || `${input.price.toLocaleString('tr-TR')} TL`}`,
+    `Kabul Edilen Tutar: ${trimCol(d.agreedPrice || formatCurrencyPdf(input.price, resolvedCurrency), 36)}`,
     rightColX,
     cursorY + 74
   );
@@ -267,18 +279,32 @@ export async function generateContractPdf(input: ContractPdfInput): Promise<Gene
   doc.setFont(fontFamily, 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(30, 58, 138);
+  let extraLineY = cursorY + 97;
   doc.text(
     `Ödeme Şekli & Vade: ${trimCol(`${paymentSummaryText} (${paymentTermText})`, 78)}`,
     leftColX,
-    cursorY + 97
+    extraLineY
   );
 
+  if (hasCrossCurrency) {
+    extraLineY += 14;
+    doc.setFont(fontFamily, 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(15, 23, 42);
+    const fxLine = `Çapraz Döviz Kuru: 1 EUR = ${formatExchangeRateTr(d.exchangeRate!)} TRY · Karşılık: ${formatCurrencyPdf(
+      d.convertedPrice!,
+      resolvedTargetCurrency
+    )}`;
+    doc.text(trimCol(fxLine, 96), leftColX, extraLineY);
+  }
+
   if (hasBankTransferDetails) {
+    extraLineY += 14;
     doc.setFont(fontFamily, 'normal');
     doc.setFontSize(8);
     doc.setTextColor(51, 65, 85);
     const bankLine = `Taşıyıcı Hesabı: ${d.carrierBankAccountHolder || d.carrierTitle || '-'} · ${d.carrierBankName || '-'} · ${formatIbanSpaced(d.carrierIban)}`;
-    doc.text(trimCol(bankLine, 96), leftColX, cursorY + 112);
+    doc.text(trimCol(bankLine, 96), leftColX, extraLineY);
   }
 
   cursorY += summaryBoxHeight + 16;

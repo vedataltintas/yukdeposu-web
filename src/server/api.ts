@@ -423,6 +423,120 @@ apiRouter.get('/public/maps-config', (_req, res) => {
   res.json({ apiKey, configured: Boolean(apiKey) });
 });
 
+// ==================== TCMB GÜNLÜK DÖVİZ KURU SERVİSİ ====================
+
+const TCMB_TODAY_XML_URL = 'https://www.tcmb.gov.tr/kurlar/today.xml';
+const TCMB_CACHE_TTL_MS = 15 * 60 * 1000;
+
+interface TcmbRateSnapshot {
+  eurToTry: number;
+  usdToTry: number | null;
+  tcmbBulletinDate: string;
+  fetchedAt: string;
+}
+
+let cachedTcmbRate: { snapshot: TcmbRateSnapshot; expiresAt: number } | null = null;
+
+function parseTcmbCurrencySelling(xml: string, code: 'EUR' | 'USD'): number | null {
+  const blockRegex = new RegExp(
+    `<Currency[^>]*CurrencyCode="${code}"[^>]*>([\\s\\S]*?)<\\/Currency>`,
+    'i'
+  );
+  const blockMatch = blockRegex.exec(xml);
+  if (!blockMatch) return null;
+  const block = blockMatch[1];
+
+  const forexMatch = /<ForexSelling>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/ForexSelling>/i.exec(block);
+  const banknoteMatch = /<BanknoteSelling>\s*([0-9]+(?:\.[0-9]+)?)\s*<\/BanknoteSelling>/i.exec(block);
+  const raw = forexMatch?.[1] || banknoteMatch?.[1];
+  if (!raw) return null;
+
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed) || parsed <= 1 || parsed >= 10000) return null;
+  return Math.round(parsed * 10000) / 10000;
+}
+
+function parseTcmbBulletinDate(xml: string): string {
+  const tarihMatch = /<Tarih_Date[^>]*Tarih="([0-9./-]{8,16})"/i.exec(xml);
+  if (tarihMatch?.[1]) return tarihMatch[1];
+  const dateMatch = /<Tarih_Date[^>]*Date="([0-9./-]{8,16})"/i.exec(xml);
+  if (dateMatch?.[1]) return dateMatch[1];
+  return new Intl.DateTimeFormat('tr-TR', { timeZone: 'Europe/Istanbul' }).format(new Date());
+}
+
+apiRouter.get('/exchange-rates/tcmb', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const force = req.query.force === '1' || req.query.force === 'true';
+
+  if (!force && cachedTcmbRate && Date.now() < cachedTcmbRate.expiresAt) {
+    return res.json({
+      ok: true,
+      cached: true,
+      ...cachedTcmbRate.snapshot,
+    });
+  }
+
+  try {
+    const tcmbRes = await fetchWithTimeout(
+      TCMB_TODAY_XML_URL,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/xml, text/xml;q=0.9, */*;q=0.8',
+          'User-Agent': 'YukDeposu-Web/1.0 (https://yukdeposu.com)',
+        },
+      },
+      6000
+    );
+
+    if (!tcmbRes.ok) {
+      return res.json({
+        ok: false,
+        unavailable: true,
+        error: `TCMB servisi HTTP ${tcmbRes.status} döndürdü.`,
+        ...(cachedTcmbRate ? cachedTcmbRate.snapshot : {}),
+      });
+    }
+
+    const xml = await tcmbRes.text();
+    const eurToTry = parseTcmbCurrencySelling(xml, 'EUR');
+    if (!eurToTry) {
+      return res.json({
+        ok: false,
+        unavailable: true,
+        error: 'TCMB bülteninde geçerli EUR kuru bulunamadı.',
+        ...(cachedTcmbRate ? cachedTcmbRate.snapshot : {}),
+      });
+    }
+
+    const usdToTry = parseTcmbCurrencySelling(xml, 'USD');
+    const tcmbBulletinDate = parseTcmbBulletinDate(xml);
+    const snapshot: TcmbRateSnapshot = {
+      eurToTry,
+      usdToTry,
+      tcmbBulletinDate,
+      fetchedAt: new Date().toISOString(),
+    };
+    cachedTcmbRate = {
+      snapshot,
+      expiresAt: Date.now() + TCMB_CACHE_TTL_MS,
+    };
+
+    return res.json({
+      ok: true,
+      cached: false,
+      ...snapshot,
+    });
+  } catch {
+    return res.json({
+      ok: false,
+      unavailable: true,
+      error: 'TCMB günlük kur servisine şu an erişilemiyor (hafta sonu / resmi tatil veya ağ zaman aşımı).',
+      ...(cachedTcmbRate ? cachedTcmbRate.snapshot : {}),
+    });
+  }
+});
+
 // ==================== BDDK PAZARYERİ ÖDEME ALTYAPISI (SUNUCU TARAFI) ====================
 
 interface ServerGatewaySecrets {

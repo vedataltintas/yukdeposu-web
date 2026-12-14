@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { RecaptchaVerifier, type ConfirmationResult } from 'firebase/auth';
 import {
   Eye,
@@ -21,20 +21,13 @@ import {
   CardDescription,
   CardHeader,
 } from '@/components/ui/card';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { LanguageSwitcher } from '@/components/LanguageSwitcher';
+import { QuickDemoLoginSection } from '@/components/QuickDemoLoginSection';
 import { useAuth, type SelectableRole } from '@/hooks/useAuth';
 import { useLanguage } from '@/hooks/useLanguage';
-import { DEMO_SIGNUP_ENABLED } from '@/lib/demo-signup';
 import { ensureFirebaseReady, getFirebaseAuth } from '@/lib/firebase';
 import { mapFirebaseAuthErrorMessage } from '@/lib/i18n';
 import { toast } from 'sonner';
@@ -117,22 +110,17 @@ export function AuthPage() {
     sendPasswordReset,
     sendPhoneOtp,
     verifyPhoneOtp,
-    signUpDemoAccount,
   } = useAuth();
   const { lang, t, dict } = useLanguage();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const initialMode: AuthMode = searchParams.get('mode') === 'register' ? 'register' : 'login';
 
   const [activeTab, setActiveTab] = useState<AuthMethodTab>('phone');
   const [googleBusy, setGoogleBusy] = useState(false);
 
-  // Temporary Demo registration state
-  const [demoDialogOpen, setDemoDialogOpen] = useState(false);
-  const [demoRole, setDemoRole] = useState<SelectableRole>('musteri');
-  const [demoFullName, setDemoFullName] = useState('');
-  const [demoBusy, setDemoBusy] = useState(false);
-
   // Email/Password state
-  const [emailMode, setEmailMode] = useState<AuthMode>('login');
+  const [emailMode, setEmailMode] = useState<AuthMode>(initialMode);
   const [emailAddress, setEmailAddress] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -143,7 +131,7 @@ export function AuthPage() {
   const [resetBusy, setResetBusy] = useState(false);
 
   // Phone (SMS OTP + Country Code + Invisible reCAPTCHA) state
-  const [phoneMode, setPhoneMode] = useState<AuthMode>('login');
+  const [phoneMode, setPhoneMode] = useState<AuthMode>(initialMode);
   const [countryCode, setCountryCode] = useState('+90');
   const [phoneDigits, setPhoneDigits] = useState('');
   const [phoneFullName, setPhoneFullName] = useState('');
@@ -155,6 +143,13 @@ export function AuthPage() {
 
   const recaptchaHostRef = useRef<HTMLDivElement | null>(null);
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+
+  useEffect(() => {
+    if (searchParams.get('mode') === 'register') {
+      setEmailMode('register');
+      setPhoneMode('register');
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     if (!loading && user && role) {
@@ -233,28 +228,6 @@ export function AuthPage() {
       toast.error(mapFirebaseAuthErrorMessage(err, lang));
     } finally {
       setGoogleBusy(false);
-    }
-  };
-
-  const handleDemoRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setDemoBusy(true);
-    try {
-      const created = await signUpDemoAccount({
-        role: demoRole,
-        fullName: demoFullName,
-      });
-      setDemoDialogOpen(false);
-      toast.success(
-        t(
-          `Demo hesabınız oluşturuldu (${created.fullName}). Normal üye gibi tüm işlemleri yapabilirsiniz.`,
-          `Demo account created (${created.fullName}). You now have full member access.`
-        )
-      );
-    } catch (err) {
-      toast.error(mapFirebaseAuthErrorMessage(err, lang));
-    } finally {
-      setDemoBusy(false);
     }
   };
 
@@ -445,7 +418,7 @@ export function AuthPage() {
   );
 
   return (
-    <div className="container mx-auto flex min-h-[80vh] items-center justify-center px-4 py-8 sm:py-10">
+    <div className="container mx-auto flex min-h-[80vh] flex-col items-center justify-center gap-6 px-4 py-8 sm:py-10">
       <Card className="w-full max-w-lg shadow-card">
         <CardHeader className="relative text-center space-y-2.5 pb-4">
           <div className="flex items-center justify-end">
@@ -466,14 +439,14 @@ export function AuthPage() {
         </CardHeader>
 
         <CardContent className="space-y-5">
-          {/* Primary Google Sign-In + Quick Demo Button */}
+          {/* Primary Google Sign-In + Quick Jump to Instant Guest Demo */}
           <div className="flex flex-col sm:flex-row gap-2.5">
             <Button
               type="button"
               variant="hero"
               size="lg"
               className="flex-1"
-              disabled={googleBusy || demoBusy || loading}
+              disabled={googleBusy || loading}
               onClick={handleGoogleSignIn}
             >
               {googleBusy || loading ? (
@@ -487,18 +460,20 @@ export function AuthPage() {
               )}
             </Button>
 
-            {DEMO_SIGNUP_ENABLED && (
-              <Button
-                type="button"
-                variant="outline"
-                size="lg"
-                className="sm:w-auto border-primary/40 bg-primary/5 text-primary hover:bg-primary/10 font-semibold"
-                disabled={googleBusy || demoBusy || loading}
-                onClick={() => setDemoDialogOpen(true)}
-              >
-                <FlaskConical className="h-4 w-4" /> Demo
-              </Button>
-            )}
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              className="sm:w-auto border-primary/40 bg-primary/5 text-primary hover:bg-primary/10 font-semibold"
+              disabled={googleBusy || loading}
+              onClick={() => {
+                document
+                  .getElementById('auth-quick-demo')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }}
+            >
+              <FlaskConical className="h-4 w-4" /> {t('Kayıtsız Demo', 'Guest Demo')}
+            </Button>
           </div>
 
           <div className="relative flex items-center py-1">
@@ -895,71 +870,9 @@ export function AuthPage() {
         </CardContent>
       </Card>
 
-      {DEMO_SIGNUP_ENABLED && (
-        <Dialog open={demoDialogOpen} onOpenChange={setDemoDialogOpen}>
-          <DialogContent className="sm:max-w-md">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <FlaskConical className="h-4 w-4 text-primary" />
-                {t('Hızlı Demo Üye Kaydı', 'Quick Demo Registration')}
-              </DialogTitle>
-              <DialogDescription>
-                {t(
-                  'Evrak, vergi no veya telefon doğrulaması istenmeden demo hesap oluşturup normal üye gibi tüm site işlemlerini yapabilirsiniz.',
-                  'Create a demo account with no documents or verification required and use all platform features like a regular member.'
-                )}
-              </DialogDescription>
-            </DialogHeader>
-
-            <form onSubmit={handleDemoRegister} className="space-y-4">
-              {renderRoleSelector(demoRole, setDemoRole)}
-
-              <div className="space-y-1.5">
-                <Label htmlFor="demo-fullname">
-                  {t('Ad Soyad (İsteğe bağlı)', 'Full Name (Optional)')}
-                </Label>
-                <Input
-                  id="demo-fullname"
-                  maxLength={100}
-                  value={demoFullName}
-                  onChange={(e) => setDemoFullName(e.target.value)}
-                  placeholder={t(
-                    'Boş bırakırsanız otomatik atanır (ör. Demo Müşteri)',
-                    'Auto-generated if left blank (e.g. Demo Customer)'
-                  )}
-                />
-              </div>
-
-              <div className="rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
-                {t(
-                  'Demo hesap için hiçbir evrak talep edilmez; ilan oluşturma, teklif verme, pazarlık, sözleşme ve filo yönetimi dahil tüm özellikler açıktır.',
-                  'No documents are requested for demo accounts; load posting, bidding, negotiation, contracts, and fleet management are all enabled.'
-                )}
-              </div>
-
-              <Button
-                type="submit"
-                variant="hero"
-                size="lg"
-                className="w-full"
-                disabled={demoBusy || loading}
-              >
-                {demoBusy ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />{' '}
-                    {t('Demo Hesap Oluşturuluyor...', 'Creating Demo Account...')}
-                  </>
-                ) : (
-                  <>
-                    <UserPlus className="h-4 w-4" />{' '}
-                    {t('Demo Hesap Oluştur ve Giriş Yap', 'Create Demo Account & Sign In')}
-                  </>
-                )}
-              </Button>
-            </form>
-          </DialogContent>
-        </Dialog>
-      )}
+      <div id="auth-quick-demo" className="w-full max-w-lg flex justify-center [&>section]:max-w-lg">
+        <QuickDemoLoginSection variant="auth" />
+      </div>
     </div>
   );
 }
